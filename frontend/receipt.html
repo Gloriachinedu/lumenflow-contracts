@@ -377,6 +377,19 @@
 
     #loading, #not-found, #receipt-content { display: none; }
 
+    /* Visually hidden but available to screen readers */
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
     /* ── Skip link ───────────────────────────────────────────────────────── */
     .skip-link {
       position: absolute;
@@ -594,8 +607,10 @@
   <div id="receipt-content">
     <div class="receipt-header">
       <h1>Payment Receipt</h1>
-      <span id="status-badge" class="badge" role="status" aria-live="polite"></span>
+      <span id="status-badge" class="badge" role="status"></span>
     </div>
+    <!-- Dedicated live region for in-place status change announcements (issue #1650) -->
+    <div id="status-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
     <div class="field">
       <label>Order ID</label>

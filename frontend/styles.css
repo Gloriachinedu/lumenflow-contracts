@@ -40,6 +40,8 @@
   --color-badge-refunded-text:  #b45309;
   --color-badge-partial-bg:     #fff8e1;
   --color-badge-partial-text:   #92600a;
+  --color-badge-pending-bg:     #eff4ff;
+  --color-badge-pending-text:   #1e3fad;
   --color-badge-unknown-bg:     #f0f0f0;
   --color-badge-unknown-text:   #595959;
 
@@ -94,6 +96,8 @@
     --color-badge-refunded-text:  #f59e0b;
     --color-badge-partial-bg:     #2e2200;
     --color-badge-partial-text:   #d4a017;
+    --color-badge-pending-bg:     #0a1230;
+    --color-badge-pending-text:   #6b8fff;
     --color-badge-unknown-bg:     #2a2a40;
     --color-badge-unknown-text:   #a0a0b8;
 
@@ -145,6 +149,8 @@
   --color-badge-refunded-text:  #f59e0b;
   --color-badge-partial-bg:     #2e2200;
   --color-badge-partial-text:   #d4a017;
+  --color-badge-pending-bg:     #0a1230;
+  --color-badge-pending-text:   #6b8fff;
   --color-badge-unknown-bg:     #2a2a40;
   --color-badge-unknown-text:   #a0a0b8;
 
@@ -194,6 +200,8 @@
   --color-badge-refunded-text:  #b45309;
   --color-badge-partial-bg:     #fff8e1;
   --color-badge-partial-text:   #92600a;
+  --color-badge-pending-bg:     #eff4ff;
+  --color-badge-pending-text:   #1e3fad;
   --color-badge-unknown-bg:     #f0f0f0;
   --color-badge-unknown-text:   #595959;
 
@@ -422,11 +430,27 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   font-weight: 600;
   padding: 0.25rem 0.6rem;
   border-radius: 999px;
+  border: 1px solid transparent;
+  transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
 }
 .badge-completed { background: var(--color-badge-completed-bg); color: var(--color-badge-completed-text); }
 .badge-refunded  { background: var(--color-badge-refunded-bg);  color: var(--color-badge-refunded-text);  }
 .badge-partial   { background: var(--color-badge-partial-bg);   color: var(--color-badge-partial-text);   }
+.badge-pending   { background: var(--color-badge-pending-bg);   color: var(--color-badge-pending-text);   }
 .badge-unknown   { background: var(--color-badge-unknown-bg);   color: var(--color-badge-unknown-text);   }
+
+/* ── Screen-reader-only utility (for aria-live announcer regions) ───────────── */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 
 /* ── Alerts ─────────────────────────────────────────────────────────────────── */
 .alert {
