@@ -15,17 +15,102 @@ Each entry includes the function signature, a description, a parameter table, re
 
 ## Table of Contents
 
-1. [Versioning](#versioning)
-2. [Admin](#admin)
-3. [Merchant API Keys](#merchant-api-keys)
-4. [Merchant Management](#merchant-management)
-5. [Payment Processing](#payment-processing)
-6. [Payment History Queries](#payment-history-queries)
-7. [Refunds](#refunds)
-8. [Multi-Signature Payments](#multi-signature-payments)
-9. [Subscriptions](#subscriptions)
-10. [Payment Requests](#payment-requests)
-11. [Data Types](#data-types)
+1. [Error Responses](#error-responses)
+2. [Versioning](#versioning)
+3. [Admin](#admin)
+4. [Merchant API Keys](#merchant-api-keys)
+5. [Merchant Management](#merchant-management)
+6. [Payment Processing](#payment-processing)
+7. [Payment History Queries](#payment-history-queries)
+8. [Refunds](#refunds)
+9. [Multi-Signature Payments](#multi-signature-payments)
+10. [Subscriptions](#subscriptions)
+11. [Payment Requests](#payment-requests)
+12. [Data Types](#data-types)
+
+---
+
+## Error Responses
+
+All API error responses use the [RFC 7807 Problem Details](https://www.rfc-editor.org/rfc/rfc7807) format with the media type `application/problem+json`. Every error response has the same JSON shape, regardless of which endpoint or error code produced it.
+
+### Problem Details fields
+
+| Field      | Type     | Required | Description |
+|------------|----------|----------|-------------|
+| `type`     | `String` | Yes      | A URI pointing to documentation for this error. See the [problem type URIs](#problem-type-uris) table below. |
+| `title`    | `String` | Yes      | A short, human-readable summary of the problem type. Stable for a given `type`. |
+| `status`   | `u32`    | Yes      | The HTTP status code generated for this occurrence of the problem. |
+| `detail`   | `String` | Yes      | A human-readable explanation specific to this occurrence of the problem. |
+| `instance` | `String` | Yes      | The correlation ID for the request (also returned in the `X-Correlation-ID` response header). Use this value when contacting support or searching logs. |
+
+### Example error payload
+
+```http
+HTTP/1.1 404 Not Found
+Content-Type: application/problem+json
+X-Correlation-ID: 01HZX9F2C4A7B8E1D3F5061728394A5B
+
+{
+  "type": "https://docs.lumenflow.io/errors/payment-not-found",
+  "title": "Payment Not Found",
+  "status": 404,
+  "detail": "No payment exists with order_id \"ORDER-001\".",
+  "instance": "01HZX9F2C4A7B8E1D3F5061728394A5B"
+}
+```
+
+### Problem type URIs
+
+Each error code maps to a stable documentation URI. Clients should branch on `type` (not on `title` or `detail`, which are human-readable and may change).
+
+| Problem type URI | Error code | Name | HTTP status |
+|------------------|------------|------|-------------|
+| `https://docs.lumenflow.io/errors/unauthorized` | 1 | `Unauthorized` | 401 |
+| `https://docs.lumenflow.io/errors/admin-already-set` | 2 | `AdminAlreadySet` | 409 |
+| `https://docs.lumenflow.io/errors/invalid-admin-address` | 3 | `InvalidAdminAddress` | 400 |
+| `https://docs.lumenflow.io/errors/invalid-nonce` | 4 | `InvalidNonce` | 400 |
+| `https://docs.lumenflow.io/errors/merchant-not-found` | 10 | `MerchantNotFound` | 404 |
+| `https://docs.lumenflow.io/errors/merchant-already-registered` | 11 | `MerchantAlreadyRegistered` | 409 |
+| `https://docs.lumenflow.io/errors/merchant-inactive` | 12 | `MerchantInactive` | 403 |
+| `https://docs.lumenflow.io/errors/payment-not-found` | 20 | `PaymentNotFound` | 404 |
+| `https://docs.lumenflow.io/errors/payment-already-exists` | 21 | `PaymentAlreadyExists` | 409 |
+| `https://docs.lumenflow.io/errors/invalid-amount` | 22 | `InvalidAmount` | 400 |
+| `https://docs.lumenflow.io/errors/invalid-signature` | 23 | `InvalidSignature` | 400 |
+| `https://docs.lumenflow.io/errors/payment-expired` | 24 | `PaymentExpired` | 410 |
+| `https://docs.lumenflow.io/errors/insufficient-balance` | 25 | `InsufficientBalance` | 402 |
+| `https://docs.lumenflow.io/errors/token-not-allowed` | 26 | `TokenNotAllowed` | 400 |
+| `https://docs.lumenflow.io/errors/refund-not-found` | 30 | `RefundNotFound` | 404 |
+| `https://docs.lumenflow.io/errors/refund-already-exists` | 31 | `RefundAlreadyExists` | 409 |
+| `https://docs.lumenflow.io/errors/refund-window-expired` | 32 | `RefundWindowExpired` | 410 |
+| `https://docs.lumenflow.io/errors/refund-exceeds-original` | 33 | `RefundExceedsOriginal` | 400 |
+| `https://docs.lumenflow.io/errors/refund-not-approved` | 34 | `RefundNotApproved` | 409 |
+| `https://docs.lumenflow.io/errors/refund-already-completed` | 35 | `RefundAlreadyCompleted` | 409 |
+| `https://docs.lumenflow.io/errors/too-many-refunds` | 36 | `TooManyRefunds` | 429 |
+| `https://docs.lumenflow.io/errors/multisig-not-found` | 40 | `MultisigNotFound` | 404 |
+| `https://docs.lumenflow.io/errors/multisig-already-signed` | 41 | `MultisigAlreadySigned` | 409 |
+| `https://docs.lumenflow.io/errors/multisig-already-executed` | 42 | `MultisigAlreadyExecuted` | 409 |
+| `https://docs.lumenflow.io/errors/insufficient-signatures` | 43 | `InsufficientSignatures` | 400 |
+| `https://docs.lumenflow.io/errors/multisig-already-cancelled` | 44 | `MultisigAlreadyCancelled` | 409 |
+| `https://docs.lumenflow.io/errors/invalid-input` | 50 | `InvalidInput` | 400 |
+| `https://docs.lumenflow.io/errors/arbiter-already-assigned` | 51 | `ArbiterAlreadyAssigned` | 409 |
+| `https://docs.lumenflow.io/errors/arbiter-not-assigned` | 52 | `ArbiterNotAssigned` | 409 |
+| `https://docs.lumenflow.io/errors/dispute-already-resolved` | 53 | `DisputeAlreadyResolved` | 409 |
+| `https://docs.lumenflow.io/errors/batch-size-exceeded` | 54 | `BatchSizeExceeded` | 400 |
+| `https://docs.lumenflow.io/errors/subscription-plan-already-exists` | 60 | `SubscriptionPlanAlreadyExists` | 409 |
+| `https://docs.lumenflow.io/errors/subscription-already-exists` | 61 | `SubscriptionAlreadyExists` | 409 |
+| `https://docs.lumenflow.io/errors/subscription-plan-not-found` | 62 | `SubscriptionPlanNotFound` | 404 |
+| `https://docs.lumenflow.io/errors/subscription-not-found` | 63 | `SubscriptionNotFound` | 404 |
+| `https://docs.lumenflow.io/errors/subscription-not-active` | 64 | `SubscriptionNotActive` | 409 |
+| `https://docs.lumenflow.io/errors/subscription-max-cycles-reached` | 65 | `SubscriptionMaxCyclesReached` | 409 |
+| `https://docs.lumenflow.io/errors/subscription-interval-not-elapsed` | 66 | `SubscriptionIntervalNotElapsed` | 409 |
+| `https://docs.lumenflow.io/errors/contract-paused` | 70 | `ContractPaused` | 503 |
+
+For the full error catalogue, including conditions and remediation guidance, see [docs/errors.md](errors.md).
+
+### SDK error mapping
+
+The SDK error mapper consumes the `type` field to produce typed exceptions. Applications should not parse `title` or `detail`; instead, match on `type` (or the SDK exception class derived from it) and log `instance` for correlation.
 
 ---
 
