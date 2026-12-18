@@ -2833,11 +2833,15 @@ impl PaymentProcessingContract {
         r.status = RefundStatus::Completed;
         storage::set_refund(&env, &r);
 
-        // Update merchant stats
+        // Update merchant stats (issue #1651): total_refunded / refund_count
         let mut merchant_stats = storage::get_merchant_stats(&env, &payment.merchant_address);
         merchant_stats.total_refunds += 1;
         merchant_stats.total_refund_volume =
             merchant_stats.total_refund_volume.saturating_add(r.amount);
+        merchant_stats.total_refunded = merchant_stats
+            .total_refunded
+            .saturating_add(refund_amount);
+        merchant_stats.refund_count = merchant_stats.refund_count.saturating_add(1);
         storage::set_merchant_stats(&env, &payment.merchant_address, &merchant_stats);
 
         let mut stats = storage::get_global_stats(&env);
@@ -3036,6 +3040,16 @@ impl PaymentProcessingContract {
         dispute.resolution = Some(resolution.clone());
         storage::set_dispute(&env, &dispute);
 
+        // Update merchant stats (issue #1651): resolved_dispute_count, atomically
+        // with the dispute status change.
+        if let Some(payment) = storage::get_payment(&env, &dispute.order_id) {
+            let mut merchant_stats =
+                storage::get_merchant_stats(&env, &payment.merchant_address);
+            merchant_stats.resolved_dispute_count =
+                merchant_stats.resolved_dispute_count.saturating_add(1);
+            storage::set_merchant_stats(&env, &payment.merchant_address, &merchant_stats);
+        }
+
         if force_refund {
             let refund = storage::get_refund(&env, &dispute.refund_id)
                 .ok_or(PaymentError::RefundNotFound)?;
@@ -3064,12 +3078,16 @@ impl PaymentProcessingContract {
             stats.total_refund_volume = stats.total_refund_volume.saturating_add(refund_amount);
             storage::set_global_stats(&env, &stats);
 
-            // Update merchant stats
+            // Update merchant stats (issue #1651): total_refunded / refund_count
             let mut merchant_stats = storage::get_merchant_stats(&env, &payment.merchant_address);
             merchant_stats.total_refunds += 1;
             merchant_stats.total_refund_volume = merchant_stats
                 .total_refund_volume
                 .saturating_add(refund_amount);
+            merchant_stats.total_refunded = merchant_stats
+                .total_refunded
+                .saturating_add(refund_amount);
+            merchant_stats.refund_count = merchant_stats.refund_count.saturating_add(1);
             storage::set_merchant_stats(&env, &payment.merchant_address, &merchant_stats);
 
             // Interaction: forced token transfer from merchant to payer
@@ -3219,6 +3237,10 @@ impl PaymentProcessingContract {
                 merchant_stats.total_refund_volume = merchant_stats
                     .total_refund_volume
                     .saturating_add(refund_amount);
+                merchant_stats.total_refunded = merchant_stats
+                    .total_refunded
+                    .saturating_add(refund_amount);
+                merchant_stats.refund_count = merchant_stats.refund_count.saturating_add(1);
                 storage::set_merchant_stats(&env, &payment.merchant_address, &merchant_stats);
 
                 token_client.transfer(&payment.merchant_address, &payment.payer, &refund_amount);

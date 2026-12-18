@@ -428,6 +428,9 @@ pub fn get_merchant_stats(env: &Env, merchant: &Address) -> MerchantStats {
             total_volume: 0,
             total_refunds: 0,
             total_refund_volume: 0,
+            total_refunded: 0,
+            refund_count: 0,
+            resolved_dispute_count: 0,
         })
 }
 
@@ -435,6 +438,23 @@ pub fn set_merchant_stats(env: &Env, merchant: &Address, stats: &MerchantStats) 
     env.storage()
         .instance()
         .set(&DataKey::MS(merchant.clone()), stats);
+}
+
+/// Record a refund against `merchant`'s stats: increments `total_refunded` by
+/// `amount` and `refund_count` by 1, then persists the updated stats.
+pub fn record_merchant_refund(env: &Env, merchant: &Address, amount: i128) {
+    let mut stats = get_merchant_stats(env, merchant);
+    stats.total_refunded = stats.total_refunded.saturating_add(amount);
+    stats.refund_count = stats.refund_count.saturating_add(1);
+    set_merchant_stats(env, merchant, &stats);
+}
+
+/// Record a resolved dispute against `merchant`'s stats: increments
+/// `resolved_dispute_count` by 1, then persists the updated stats.
+pub fn record_merchant_dispute_resolved(env: &Env, merchant: &Address) {
+    let mut stats = get_merchant_stats(env, merchant);
+    stats.resolved_dispute_count = stats.resolved_dispute_count.saturating_add(1);
+    set_merchant_stats(env, merchant, &stats);
 }
 
 // NOTE: `MS` (merchant stats) and `GlobalStats` live in *instance* storage, whose
