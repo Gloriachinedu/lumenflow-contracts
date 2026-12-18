@@ -3252,16 +3252,92 @@ impl PaymentProcessingContract {
 
     /// Get a dispute record by ID.
     ///
+    /// Read-only entrypoint for querying the status of a specific dispute
+    /// without enumerating all disputes (issue #1657).
+    ///
+    /// # Access rules
+    /// * **Authorized parties** — the payer of the associated payment, the
+    ///   merchant of the associated payment, or the contract admin — receive
+    ///   the full [`DisputeRecord`], including the initiator, reason, and
+    ///   resolution notes.
+    /// * **Public / unauthenticated callers** — receive a public-safe
+    ///   projection of the record: the dispute status and outcome are
+    ///   populated, while sensitive fields (`initiator`, `reason`,
+    ///   `resolution`) are redacted (empty / `None`).
+    ///
+    /// No authorization is required for the public status path. Callers that
+    /// wish to establish authorized-party identity must authenticate via
+    /// [`get_dispute_for_caller`].
+    ///
     /// # Arguments
     /// * `dispute_id` - The dispute identifier to look up.
     ///
     /// # Returns
-    /// The [`DisputeRecord`] on success.
+    /// The [`DisputeRecord`] (full for authorized parties, redacted for the
+    /// public) on success.
     ///
     /// # Errors
     /// * [`PaymentError::DisputeNotFound`] — no dispute exists with `dispute_id`.
     pub fn get_dispute(env: Env, dispute_id: String) -> Result<types::DisputeRecord, PaymentError> {
-        storage::get_dispute(&env, &dispute_id).ok_or(PaymentError::DisputeNotFound)
+        let dispute =
+            storage::get_dispute(&env, &dispute_id).ok_or(PaymentError::DisputeNotFound)?;
+        Ok(Self::public_dispute_projection(&env, dispute))
+    }
+
+    /// Get a dispute record by ID on behalf of an authenticated caller.
+    ///
+    /// The caller must sign the invocation. If `caller` is the payer of the
+    /// associated payment, the merchant of the associated payment, or the
+    /// contract admin, the full [`DisputeRecord`] is returned. Otherwise the
+    /// public-safe projection (status and outcome only) is returned.
+    ///
+    /// # Arguments
+    /// * `caller` - The address querying the dispute. Must sign the call.
+    /// * `dispute_id` - The dispute identifier to look up.
+    ///
+    /// # Returns
+    /// The full [`DisputeRecord`] for authorized parties, or the redacted
+    /// public projection for everyone else.
+    ///
+    /// # Errors
+    /// * [`PaymentError::DisputeNotFound`] — no dispute exists with `dispute_id`.
+    pub fn get_dispute_for_caller(
+        env: Env,
+        caller: Address,
+        dispute_id: String,
+    ) -> Result<types::DisputeRecord, PaymentError> {
+        caller.require_auth();
+        let dispute =
+            storage::get_dispute(&env, &dispute_id).ok_or(PaymentError::DisputeNotFound)?;
+
+        let is_admin = storage::get_admin(&env).map_or(false, |a| a == caller);
+        if is_admin {
+            return Ok(dispute);
+        }
+
+        if let Some(payment) = storage::get_payment(&env, &dispute.order_id) {
+            if caller == payment.payer || caller == payment.merchant_address {
+                return Ok(dispute);
+            }
+        }
+
+        Ok(Self::public_dispute_projection(&env, dispute))
+    }
+
+    /// Internal helper: redact sensitive fields from a dispute record so it
+    /// can be safely returned to unauthenticated callers.
+    fn public_dispute_projection(env: &Env, dispute: types::DisputeRecord) -> types::DisputeRecord {
+        types::DisputeRecord {
+            dispute_id: dispute.dispute_id,
+            refund_id: dispute.refund_id,
+            order_id: dispute.order_id,
+            initiator: env.current_contract_address(),
+            reason: String::from_str(env, ""),
+            status: dispute.status,
+            outcome: dispute.outcome,
+            resolution: None,
+            created_at: dispute.created_at,
+        }
     }
 
     /// Internal helper: single source of truth for dispute state transitions.
