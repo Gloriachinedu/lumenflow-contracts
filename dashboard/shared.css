@@ -94,6 +94,49 @@
   box-sizing: border-box;
 }
 
+/* ── Skip-to-main-content link (WCAG 2.4.1) ───────────────────────────────── */
+.skip-link {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1000;
+  padding: 10px 16px;
+  background: var(--color-accent);
+  color: var(--color-accent-text);
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-decoration: none;
+  border-radius: 0 0 var(--radius) 0;
+  box-shadow: var(--shadow-card);
+  /* Visually hidden until focused */
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.skip-link:hover {
+  background: var(--color-accent-hover);
+}
+
+/* Suppress the focus outline on the programmatic focus target */
+#main-content:focus {
+  outline: none;
+}
+
 /* ── Theme toggle utility ─────────────────────────────────────────────────── */
 .theme-toggle {
   background: var(--color-surface-alt);

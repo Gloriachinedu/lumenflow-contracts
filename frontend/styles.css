@@ -213,6 +213,39 @@
 /* ── Reset ─────────────────────────────────────────────────────────────────── */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
+/* ── Skip to main content link (WCAG 2.4.1) ─────────────────────────────────── */
+.skip-link {
+  position: absolute;
+  top: -100px;
+  left: 0;
+  z-index: 10000;
+  padding: 0.75rem 1.25rem;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  background: var(--color-primary);
+  color: var(--color-primary-text);
+  font-size: 1rem;
+  font-weight: 700;
+  text-decoration: none;
+  border-radius: 0 0 8px 0;
+  box-shadow: 0 2px 8px var(--color-shadow-strong);
+  transition: top 0.15s;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  top: 0;
+  left: 0;
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Suppress the focus outline on the main landmark when targeted by the skip link */
+#main-content:focus {
+  outline: none;
+}
+
 /* ── Base ───────────────────────────────────────────────────────────────────── */
 body {
   font-family: system-ui, -apple-system, sans-serif;
