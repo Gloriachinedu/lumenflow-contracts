@@ -256,7 +256,7 @@ jobs:
           path: |
             lumenflow-cli-${{ github.ref_name }}-${{ matrix.target }}.${{ matrix.archive_ext }}
             lumenflow-cli-${{ github.ref_name }}-${{ matrix.target }}.${{ matrix.archive_ext }}.sha256
-          retention-days: 1
+          retention-days: 30
 
   release:
     name: Build & Publish Release
