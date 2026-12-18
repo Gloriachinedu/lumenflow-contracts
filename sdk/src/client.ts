@@ -361,6 +361,14 @@ export interface ClientConfig {
    * bypass retry immediately.
    */
   retryConfig?: Partial<RetryConfig>;
+  /**
+   * Optional Stellar Turret endpoint URL used for off-chain pre-flight checks.
+   *
+   * When configured, {@link LumenFlowClient.validateBatchPayment} delegates
+   * batch payload validation to this Turret instead of performing the check
+   * on-chain.
+   */
+  turretEndpoint?: string;
 }
 
 /**
@@ -394,6 +402,7 @@ export class LumenFlowClient {
   private skipVersionCheck: boolean;
   private strictVersionCheck: boolean;
   private retryConfig: RetryConfig;
+  private turretEndpoint?: string;
 
   /**
    * Creates a new {@link LumenFlowClient}.
@@ -418,6 +427,7 @@ export class LumenFlowClient {
     this.skipVersionCheck = config.skipVersionCheck ?? false;
     this.strictVersionCheck = config.strictVersionCheck ?? false;
     this.retryConfig = { ...DEFAULT_RETRY_CONFIG, ...config.retryConfig };
+    this.turretEndpoint = config.turretEndpoint;
   }
 
   /**
@@ -425,6 +435,23 @@ export class LumenFlowClient {
    */
   getRetryConfig(): RetryConfig {
     return { ...this.retryConfig };
+  }
+
+  /**
+   * Returns the configured Stellar Turret endpoint URL, if any.
+   */
+  getTurretEndpoint(): string | undefined {
+    return this.turretEndpoint;
+  }
+
+  /**
+   * Sets or clears the Stellar Turret endpoint used for off-chain pre-flight
+   * checks such as {@link validateBatchPayment}.
+   *
+   * @param endpoint - The Turret endpoint URL, or `undefined` to disable.
+   */
+  setTurretEndpoint(endpoint: string | undefined): void {
+    this.turretEndpoint = endpoint;
   }
 
   /**
@@ -955,6 +982,61 @@ export class LumenFlowClient {
       merchant_public_key: p.merchantPublicKey,
     }));
     await this.invoke("batch_payment", [
+      new Address(payer),
+      paymentsSc,
+    ]);
+  }
+
+  /**
+   * Validates a batch payment payload before submission.
+   *
+   * When a Stellar Turret endpoint is configured on this client (via
+   * {@link ClientConfig.turretEndpoint} or {@link setTurretEndpoint}), the
+   * validation is delegated to the Turret's off-chain `validate_batch_payment`
+   * function. Otherwise, the check is performed on-chain via simulation.
+   *
+   * @param payer - Stellar address of the account funding the batch.
+   * @param payments - The batch payment items to validate.
+   * @returns A Promise resolving to the validation result.
+   */
+  async validateBatchPayment(
+    payer: string,
+    payments: BatchPaymentItem[]
+  ): Promise<any> {
+    if (this.turretEndpoint) {
+      const response = await fetch(this.turretEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          function: "validate_batch_payment",
+          payer,
+          payments: payments.map(p => ({
+            orderId: p.orderId,
+            merchantAddress: p.merchantAddress,
+            tokenAddress: p.tokenAddress,
+            amount: p.amount.toString(),
+            memo: p.memo,
+          })),
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(
+          `Turret validation failed with status ${response.status}`
+        );
+      }
+      return await response.json();
+    }
+
+    const paymentsSc = payments.map(p => ({
+      order_id: p.orderId,
+      merchant_address: new Address(p.merchantAddress),
+      token_address: new Address(p.tokenAddress),
+      amount: p.amount,
+      memo: p.memo,
+      signature: p.signature,
+      merchant_public_key: p.merchantPublicKey,
+    }));
+    return await this.call("validate_batch_payment", [
       new Address(payer),
       paymentsSc,
     ]);
