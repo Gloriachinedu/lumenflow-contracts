@@ -216,6 +216,9 @@
       .badge-partial   { background: #2a1f00; color: #fbbf24; }
       .verified-badge  { color: #a78bfa; }
       .verified-badge::after { background: #e8e8f0; color: #1a1a2e; }
+      .qr-section__title { color: #b0b0cc; }
+      .qr-section__hint { color: #b0b0cc; }
+      .qr-section__code { background: #fff; border-color: #2e2e4a; }
       .refund-item { background: #12122a; border-color: #2e2e4a; }
       .refund-item .refund-reason { color: #b0b0cc; }
       .btn-primary { background: #7c5af5; }
@@ -340,6 +343,46 @@
       /* WCAG AA: #5b3fd6 on #fafafa = 5.2:1 (was #6c47ff = 4.1:1) */
       color: #5b3fd6;
       text-decoration: underline;
+    }
+
+    /* ── Payment verification QR code (issue #1665) ──────────────────────── */
+    .qr-section {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.5rem;
+      margin: 1.25rem 0;
+      text-align: center;
+    }
+    .qr-section__title {
+      font-size: 0.85rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #4a4a4a;
+    }
+    .qr-section__hint {
+      font-size: 0.78rem;
+      color: #595959;
+    }
+    .qr-section__code {
+      background: #fff;
+      padding: 0.5rem;
+      border: 1px solid #e8ecf0;
+      border-radius: 8px;
+      line-height: 0;
+    }
+    .qr-image {
+      display: block;
+      width: 180px;
+      height: 180px;
+      max-width: 100%;
+      image-rendering: pixelated;
+    }
+    .qr-download-btn {
+      flex: 0 0 auto;
+      min-height: 40px;
+      padding: 0.5rem 1rem;
     }
 
     .actions {
@@ -486,8 +529,26 @@
       /* ── Keep key payment fields together — no orphaned rows ── */
       .field,
       .refund-item,
-      .refunds-section {
+      .refunds-section,
+      .qr-section {
         break-inside: avoid;
+      }
+
+      /* Keep the QR code visible and printable (issue #1665) */
+      .qr-section {
+        display: flex !important;
+      }
+      .qr-section__code {
+        background: #fff !important;
+        border: 1px solid #000 !important;
+      }
+      .qr-image {
+        display: block !important;
+        width: 140px !important;
+        height: 140px !important;
+      }
+      .qr-download-btn {
+        display: none !important;
       }
 
       /* ── Page setup ── */
@@ -636,6 +697,29 @@
     <div class="field">
       <label>Payment Date</label>
       <div class="value" id="field-date"></div>
+    </div>
+
+    <hr class="divider" />
+
+    <!-- Payment verification QR code (issue #1665) -->
+    <div id="receipt-qr-section" class="qr-section">
+      <h2 class="qr-section__title">Payment Verification QR</h2>
+      <p class="qr-section__hint">Scan to verify this payment instantly.</p>
+      <div class="qr-section__code">
+        <img
+          id="receipt-qr"
+          class="qr-image"
+          alt="Payment verification QR code"
+          width="180"
+          height="180"
+        />
+      </div>
+      <button
+        type="button"
+        id="download-qr-btn"
+        class="btn btn-outline no-print qr-download-btn"
+        aria-label="Download QR code as PNG"
+      ><span aria-hidden="true">⬇</span> Download QR</button>
     </div>
 
     <hr class="divider" />
@@ -1048,8 +1132,65 @@
 
     document.getElementById('receipt-content').style.display = 'block';
 
+    // Render the payment verification QR code (issue #1665).
+    renderReceiptQr(payment.order_id);
+
     // Initialise inline refund section (issue #1280).
     initRefundSection(payment);
+  }
+
+  // ── Payment verification QR code (issue #1665) ─────────────────────────────
+
+  /**
+   * Builds the verification URL encoded into the receipt QR code.
+   * @param {string} orderId
+   * @returns {string}
+   */
+  function buildReceiptQrUrl(orderId) {
+    return `https://lumenflow.app/receipt?order_id=${encodeURIComponent(orderId)}`;
+  }
+
+  /**
+   * Generates the receipt QR code client-side (pure JS, no server round-trip)
+   * and wires up the PNG download button.
+   * @param {string} orderId
+   */
+  async function renderReceiptQr(orderId) {
+    const img = document.getElementById('receipt-qr');
+    const btn = document.getElementById('download-qr-btn');
+    if (!img || !orderId) return;
+
+    const url = buildReceiptQrUrl(orderId);
+    img.alt = `Payment verification QR code for ${url}`;
+    img.dataset.qrUrl = url;
+
+    try {
+      // SRI note: dynamic ES module imports cannot carry an `integrity` attribute.
+      // The pinned version below is the trust anchor; see docs/SRI.md for the
+      // process to regenerate/verify CDN dependency hashes on upgrade.
+      const QRCode = await import('https://cdn.jsdelivr.net/npm/qrcode@1.5.3/+esm');
+      const dataUrl = await QRCode.toDataURL(url, {
+        errorCorrectionLevel: 'M',
+        margin: 2,
+        width: 360,
+      });
+      img.src = dataUrl;
+
+      if (btn) {
+        btn.addEventListener('click', () => {
+          const a = document.createElement('a');
+          a.href = dataUrl;
+          a.download = `lumenflow-receipt-qr-${orderId}.png`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        });
+      }
+    } catch (err) {
+      console.warn('[LumenFlow] QR code generation failed:', err);
+      const section = document.getElementById('receipt-qr-section');
+      if (section) section.style.display = 'none';
+    }
   }
 
   function copyLink() {

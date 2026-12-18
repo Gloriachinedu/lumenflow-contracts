@@ -1,6 +1,7 @@
   import { CONTRACT_ID, RPC_URL, formatAmount, formatDate, renderModeBanner, formatTokenAmount, convertToXlm, getTokenMetadata, copyButtonHtml, initCopyButtons } from './lumenflow-shared.js';
   import { validateOrderId } from './validation.js';
   import { receiptCache } from './receipt-cache.js';
+  import QRCode from 'https://cdn.jsdelivr.net/npm/qrcode@1.5.3/+esm';
 
   // ── Routing ────────────────────────────────────────────────────────────────
   // Supports both:
@@ -163,9 +164,79 @@
     };
   }
 
+  // ── Verification QR code ───────────────────────────────────────────────────
+
+  function buildVerificationUrl(orderId) {
+    return `https://lumenflow.app/receipt?order_id=${encodeURIComponent(orderId)}`;
+  }
+
+  /**
+   * Renders a client-side QR code encoding the verification URL into the
+   * receipt's QR container, sets accessible alt text, and wires the PNG
+   * download button. Works for both demo and live-contract render paths.
+   */
+  async function renderVerificationQr(orderId) {
+    const container = document.getElementById('qr-code-container');
+    if (!container) return;
+
+    const url = buildVerificationUrl(orderId);
+    container.innerHTML = '';
+
+    const canvas = document.createElement('canvas');
+    canvas.className = 'qr-canvas';
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', url);
+    container.appendChild(canvas);
+
+    try {
+      await QRCode.toCanvas(canvas, url, { width: 200, margin: 1 });
+    } catch {
+      // Fallback: render as an <img> with alt text so the URL is still exposed.
+      const img = document.createElement('img');
+      img.className = 'qr-canvas';
+      img.alt = url;
+      img.src = await QRCode.toDataURL(url, { width: 200, margin: 1 });
+      container.innerHTML = '';
+      container.appendChild(img);
+    }
+
+    const downloadBtn = document.getElementById('qr-download-btn');
+    if (downloadBtn) {
+      downloadBtn.onclick = () => {
+        const source = container.querySelector('canvas') || container.querySelector('img');
+        if (!source) return;
+        const filename = `lumenflow-receipt-${orderId}.png`;
+        const triggerDownload = (href) => {
+          const a = document.createElement('a');
+          a.href = href;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        };
+
+        if (source.tagName === 'CANVAS') {
+          if (typeof source.toBlob === 'function') {
+            source.toBlob((blob) => {
+              if (!blob) return;
+              const objectUrl = URL.createObjectURL(blob);
+              triggerDownload(objectUrl);
+              setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+            }, 'image/png');
+          } else {
+            triggerDownload(source.toDataURL('image/png'));
+          }
+        } else {
+          triggerDownload(source.src);
+        }
+      };
+    }
+  }
+
   // ── Render ─────────────────────────────────────────────────────────────────
 
   function renderReceipt({ payment, merchant, refunds }) {
+    renderVerificationQr(payment.order_id);
     const orderIdEl = document.getElementById('field-order-id');
     orderIdEl.innerHTML = `<code>${escapeHtml(payment.order_id)}</code>${copyButtonHtml(payment.order_id, 'Copy order ID')}`;
 
