@@ -115,6 +115,58 @@ pub struct MerchantTierChangedEvent {
     pub rolling_volume: i128,
 }
 
+// ── Merchant limit notifications (issue #1649) ────────────────────────────────
+
+/// The configured limit that a merchant is approaching.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MerchantLimitKind {
+    /// The merchant's `max_payment_amount` limit.
+    PaymentAmount,
+    /// The merchant's rate limit quota.
+    RateLimit,
+}
+
+/// Data payload for `lumenflow/merchant_limit_approaching`.
+///
+/// Emitted when a merchant's usage of a configured limit reaches the
+/// notification threshold (80 % by default) so the merchant can adjust their
+/// integration or request a limit increase.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MerchantLimitApproachingEvent {
+    /// The merchant approaching the limit.
+    pub merchant: Address,
+    /// Which limit is being approached.
+    pub limit_kind: MerchantLimitKind,
+    /// Current usage against the limit.
+    pub current_usage: i128,
+    /// The configured limit value.
+    pub configured_limit: i128,
+    /// Threshold percentage at which the notification was triggered (e.g. 80).
+    pub threshold_percent: u32,
+}
+
+/// Per-merchant usage tracking for limit notifications.
+///
+/// Records the current usage against each configured limit along with
+/// deduplication flags so that a notification is only emitted once per
+/// threshold crossing.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MerchantLimitUsage {
+    /// The merchant this usage record belongs to.
+    pub merchant: Address,
+    /// Current usage against the `max_payment_amount` limit.
+    pub payment_amount_usage: i128,
+    /// Current usage against the rate limit quota.
+    pub rate_limit_usage: i128,
+    /// Whether the payment-amount threshold notification has already been sent.
+    pub payment_amount_notified: bool,
+    /// Whether the rate-limit threshold notification has already been sent.
+    pub rate_limit_notified: bool,
+}
+
 // ── Payment ───────────────────────────────────────────────────────────────────
 
 #[contracttype]
