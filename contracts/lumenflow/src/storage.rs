@@ -1190,13 +1190,18 @@ pub fn set_subscription_reserve(env: &Env, subscriber: &Address, token: &Address
 
 // ── Escrow ────────────────────────────────────────────────────────────────────
 
+/// Look up a time-locked escrow record by its `order_id` (escrow ID).
+///
+/// Reads from persistent storage and extends the entry's TTL on a successful
+/// read, mirroring [`get_escrow_hold`]. Returns `None` if no escrow exists for
+/// the given ID.
 pub fn get_escrow(env: &Env, order_id: &String) -> Option<EscrowRecord> {
     let key = DataKey::Escrow(order_id.clone());
     let value = env.storage().persistent().get(&key);
     if value.is_some() {
         env.storage()
             .persistent()
-            .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+            .extend_ttl(&key, ESCROW_TTL_LEDGERS, ESCROW_TTL_LEDGERS);
     }
     value
 }
