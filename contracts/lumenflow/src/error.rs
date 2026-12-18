@@ -192,7 +192,9 @@ pub enum PaymentError {
     EmergencyAlreadyApproved = 109,
 
     // Disputes
-    /// The requested dispute was not found. Remediation: Verify the dispute ID.
+    /// The requested dispute was not found. Remediation: Verify the dispute ID (e.g. via
+    /// `get_dispute` or by listing disputes for the payment) and ensure the dispute has been
+    /// raised before querying its status.
     DisputeNotFound = 110,
     /// A dispute with the given ID already exists. Remediation: Use a unique dispute ID.
     DisputeAlreadyExists = 111,

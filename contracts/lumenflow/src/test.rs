@@ -10769,3 +10769,145 @@ fn test_refund_to_clawback_frozen_address_fails() {
     assert_eq!(p.refunded_amount, 0);
     assert!(matches!(p.status, PaymentStatus::Completed));
 }
+
+// ── Dispute status query tests (issue #1657) ──────────────────────────────────
+
+/// Helper: create a payment and open a dispute against it.
+fn open_dispute(
+    env: &Env,
+    client: &PaymentProcessingContractClient,
+    merchant: &Address,
+    payer: &Address,
+    token: &Address,
+    order_id: &str,
+    dispute_id: &str,
+    amount: i128,
+) {
+    make_payment(env, client, merchant, payer, token, order_id, amount);
+    client.open_dispute(
+        payer,
+        &str(env, dispute_id),
+        &str(env, order_id),
+        &str(env, "item not received"),
+    );
+}
+
+/// Payer can query the dispute record they opened.
+#[test]
+fn test_get_dispute_by_payer_returns_record() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    open_dispute(
+        &env,
+        &client,
+        &merchant,
+        &payer,
+        &token,
+        "DISP_PAY_ORD",
+        "DISP_PAY_1",
+        1_000,
+    );
+
+    let record = client.get_dispute(&payer, &str(&env, "DISP_PAY_1"));
+    assert_eq!(record.dispute_id, str(&env, "DISP_PAY_1"));
+    assert_eq!(record.payment_id, str(&env, "DISP_PAY_ORD"));
+    assert_eq!(record.payer, payer);
+    assert_eq!(record.merchant, merchant);
+    assert_eq!(record.amount, 1_000);
+    assert_eq!(record.reason, str(&env, "item not received"));
+}
+
+/// Merchant can query a dispute opened against one of their payments.
+#[test]
+fn test_get_dispute_by_merchant_returns_record() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    open_dispute(
+        &env,
+        &client,
+        &merchant,
+        &payer,
+        &token,
+        "DISP_MER_ORD",
+        "DISP_MER_1",
+        750,
+    );
+
+    let record = client.get_dispute(&merchant, &str(&env, "DISP_MER_1"));
+    assert_eq!(record.dispute_id, str(&env, "DISP_MER_1"));
+    assert_eq!(record.payment_id, str(&env, "DISP_MER_ORD"));
+    assert_eq!(record.merchant, merchant);
+    assert_eq!(record.amount, 750);
+}
+
+/// Admin can query any dispute record.
+#[test]
+fn test_get_dispute_by_admin_returns_record() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+    open_dispute(
+        &env,
+        &client,
+        &merchant,
+        &payer,
+        &token,
+        "DISP_ADM_ORD",
+        "DISP_ADM_1",
+        1_250,
+    );
+
+    let record = client.get_dispute(&admin, &str(&env, "DISP_ADM_1"));
+    assert_eq!(record.dispute_id, str(&env, "DISP_ADM_1"));
+    assert_eq!(record.payment_id, str(&env, "DISP_ADM_ORD"));
+    assert_eq!(record.amount, 1_250);
+}
+
+/// Unknown dispute IDs return DisputeNotFound.
+#[test]
+fn test_get_dispute_unknown_id_returns_not_found() {
+    let (env, client, _admin, _merchant, payer, _token) = setup_payment_env();
+    let result = client.try_get_dispute(&payer, &str(&env, "DISP_MISSING"));
+    assert_eq!(result, Err(Ok(PaymentError::DisputeNotFound)));
+}
+
+/// Public (unauthenticated) dispute status query returns only the outcome and
+/// gates sensitive fields.
+#[test]
+fn test_get_dispute_public_status_gates_sensitive_fields() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    open_dispute(
+        &env,
+        &client,
+        &merchant,
+        &payer,
+        &token,
+        "DISP_PUB_ORD",
+        "DISP_PUB_1",
+        900,
+    );
+
+    // Public query does not require auth and exposes only the outcome.
+    let public = client.get_dispute_status(&str(&env, "DISP_PUB_1"));
+    assert_eq!(public.dispute_id, str(&env, "DISP_PUB_1"));
+    assert_eq!(public.status, client.get_dispute(&payer, &str(&env, "DISP_PUB_1")).status);
+    // Sensitive fields are not present on the public view.
+    assert!(public.reason.is_none());
+    assert!(public.evidence.is_none());
+}
+
+/// Unrelated callers cannot read the full dispute record.
+#[test]
+fn test_get_dispute_unrelated_caller_unauthorized() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    open_dispute(
+        &env,
+        &client,
+        &merchant,
+        &payer,
+        &token,
+        "DISP_UNAUTH_ORD",
+        "DISP_UNAUTH_1",
+        500,
+    );
+
+    let stranger = Address::generate(&env);
+    let result = client.try_get_dispute(&stranger, &str(&env, "DISP_UNAUTH_1"));
+    assert_eq!(result, Err(Ok(PaymentError::Unauthorized)));
+}

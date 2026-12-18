@@ -46,3 +46,7 @@ export type {
   PathPaymentPayload,
 } from './types';
 export { processPaymentCrossAsset, buildPathPaymentPayload } from './client';
+
+// Dispute status query (public-safe dispute record)
+export type { DisputeRecord, PublicDisputeStatus } from './types';
+export { getDispute, toPublicDisputeStatus } from './client';
