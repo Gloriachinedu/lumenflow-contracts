@@ -13,6 +13,8 @@ pub mod invariant_refund;
 mod test;
 #[cfg(test)]
 mod test_error_codes;
+#[cfg(test)]
+mod rate_limit_tests;
 
 use soroban_sdk::{contract, contractimpl, crypto::Hash, token, xdr::ToXdr, Address, Bytes, Env, String, Vec};
 
