@@ -1510,6 +1510,33 @@ setInterval(refreshHealth, HEALTH_POLL_INTERVAL_MS);
 // ── Accessibility: ensure the live region exists on load ─────────────────────
 announce('Merchant dashboard loaded');
 
+// ── PWA: service worker registration + install prompt capture ────────────────
+(function registerDashboardServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+
+  const register = () => {
+    try {
+      navigator.serviceWorker
+        .register('/dashboard/sw.js', { scope: '/dashboard/' })
+        .catch((err) => console.warn('Dashboard service worker registration failed:', err));
+    } catch (err) {
+      console.warn('Dashboard service worker registration failed:', err);
+    }
+  };
+
+  if (document.readyState === 'complete') {
+    register();
+  } else {
+    window.addEventListener('load', register, { once: true });
+  }
+})();
+
+// Capture the install prompt for a future install button (no UI added here).
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  window.__lumenflowInstallPrompt = e;
+});
+
 // ── Initialise ────────────────────────────────────────────────────────────────
 
 // Restore wallet from localStorage (e.g. page refresh)
