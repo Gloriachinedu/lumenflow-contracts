@@ -295,14 +295,54 @@ pub struct PaymentPage {
 
 /// A pending commitment created by `commit_merchant_registration`.
 /// Stored until the merchant calls `reveal_merchant_registration`.
+///
+/// # Multisig flow usage
+///
+/// `MerchantCommitment` participates in the multisig payment flow as the
+/// commit-reveal anchor for merchant registration:
+///
+/// 1. **Construction** — the merchant builds a pre-image by concatenating the
+///    XDR-encoded `merchant_address` bytes, the UTF-8 `name` bytes, and a
+///    random `nonce` (all as `Bytes`), then hashes the result with SHA-256 to
+///    produce `commitment_hash`. Only the hash is submitted on-chain via
+///    `commit_merchant_registration`; the pre-image stays off-chain.
+/// 2. **Storage** — the contract persists this struct keyed by
+///    `merchant_address` until the merchant calls
+///    `reveal_merchant_registration`, at which point the stored commitment is
+///    read back and validated.
+/// 3. **Verification** — on reveal, the contract recomputes the SHA-256 hash
+///    of the supplied pre-image and compares it against `commitment_hash`.
+///    A mismatch aborts the reveal. The commitment is also checked against
+///    `committed_at_ledger` to ensure the reveal occurs within the allowed
+///    window, preventing stale commitments from being reused.
+///
+/// Multisig signers can therefore verify a merchant's registration by
+/// inspecting the on-chain commitment and independently recomputing the hash
+/// from the revealed pre-image.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MerchantCommitment {
     /// The address that submitted the commitment.
+    ///
+    /// This is the merchant's Stellar `Address` (XDR-encoded when hashed into
+    /// the commitment pre-image). It is also the storage key under which the
+    /// pending commitment is held, and the address that must authorize the
+    /// subsequent `reveal_merchant_registration` call in the multisig flow.
     pub merchant_address: Address,
     /// SHA-256 hash of the pre-image: `merchant_address_bytes ++ name_bytes ++ nonce_bytes`.
+    ///
+    /// Stored as raw `Bytes` (32 bytes, the SHA-256 digest). The pre-image is
+    /// never stored on-chain; it is supplied by the merchant at reveal time
+    /// and re-hashed to verify this commitment. Any mismatch between the
+    /// recomputed digest and this value causes the reveal to fail.
     pub commitment_hash: Bytes,
     /// Ledger sequence at which this commitment was submitted.
+    ///
+    /// Recorded as a `u32` ledger sequence number (not a Unix timestamp). Used
+    /// during verification to enforce the commit-reveal window: a reveal is
+    /// only accepted if the current ledger sequence is within the configured
+    /// expiry relative to this value, preventing stale or replayed commitments
+    /// from being revealed in the multisig flow.
     pub committed_at_ledger: u32,
 }
 
