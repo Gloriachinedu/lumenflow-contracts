@@ -540,7 +540,27 @@ pub struct DisputeRecord {
     pub outcome: Option<DisputeOutcome>,
     /// Optional resolution or escalation notes written by the admin.
     pub resolution: Option<String>,
+    /// Unix timestamp when the dispute was opened. This is the field referred
+    /// to as `opened_at` in the issue text; `list_disputes` sorts by this
+    /// value ascending (oldest first).
     pub created_at: u64,
+}
+
+/// Paginated result returned by `list_disputes`.
+///
+/// Contains the disputes matching the requested optional `DisputeStatus`
+/// filter, sorted by `DisputeRecord::created_at` ascending (oldest first).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DisputePage {
+    /// The disputes on the requested page.
+    pub disputes: Vec<DisputeRecord>,
+    /// Total number of disputes matching the filter before pagination.
+    pub total: u32,
+    /// The 1-based page number that was requested.
+    pub page: u32,
+    /// The maximum number of records per page that was requested.
+    pub limit: u32,
 }
 
 // ── Fee module ────────────────────────────────────────────────────────────────
