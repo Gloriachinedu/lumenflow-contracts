@@ -329,6 +329,12 @@ pub struct MerchantStats {
     /// Aggregate volume of executed refunds for this merchant. Uses saturating
     /// arithmetic to avoid runtime panics when approaching i128::MAX.
     pub total_refund_volume: i128,
+    /// Aggregate amount refunded to payers for this merchant (issue #1651).
+    pub total_refunded: i128,
+    /// Number of refunds issued for this merchant (issue #1651).
+    pub refund_count: u32,
+    /// Number of disputes resolved for this merchant (issue #1651).
+    pub resolved_dispute_count: u32,
 }
 
 // ── Escrow ────────────────────────────────────────────────────────────────────
