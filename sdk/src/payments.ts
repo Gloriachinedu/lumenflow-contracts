@@ -12,6 +12,7 @@
 
 import { PaymentEvent } from './types';
 import {
+  LumenFlowError,
   LumenFlowValidationError,
   validateProcessPaymentInput,
   validateRegisterMerchantInput,
@@ -102,6 +103,111 @@ export async function registerMerchant(
   }
 
   return rpc.registerMerchant({ name: params.name, address: params.address });
+}
+
+/** Parameters accepted by `cancelPendingPayment`. */
+export interface CancelPendingPaymentParams {
+  /** Stellar account address of the payer cancelling the payment. */
+  payer: string;
+  /** Merchant order identifier of the pending payment to cancel. */
+  orderId: string;
+}
+
+/** Options for `cancelPendingPayment`. */
+export interface CancelPendingPaymentOptions {
+  /** Contract ID to invoke. */
+  contractId?: string;
+  /** Soroban RPC URL. Defaults to testnet. */
+  serverUrl?: string;
+}
+
+/**
+ * Cancels a pending payment request on behalf of the payer.
+ *
+ * Invokes the contract's `cancel_pending_payment` entrypoint, which requires
+ * payer authorization and only succeeds while the payment is in `Pending`
+ * state. If the payment has already been processed the contract returns
+ * `PaymentError::AlreadyProcessed`, surfaced here as a `LumenFlowError`.
+ *
+ * @param params  - Payer address and order id of the payment to cancel.
+ * @param options - Optional contract ID / RPC URL overrides.
+ * @returns The RPC submission result.
+ * @throws {LumenFlowValidationError} When `payer` or `orderId` is invalid.
+ * @throws {LumenFlowError} When the RPC call fails or the contract rejects it.
+ *
+ * @example
+ * ```typescript
+ * import { cancelPendingPayment } from '@lumenflow/sdk';
+ *
+ * await cancelPendingPayment(
+ *   { payer: 'GABC...payerAddress', orderId: 'order-123' },
+ *   { contractId: 'CABC...' },
+ * );
+ * ```
+ */
+export async function cancelPendingPayment(
+  params: CancelPendingPaymentParams,
+  options: CancelPendingPaymentOptions = {},
+): Promise<unknown> {
+  if (typeof params.payer !== 'string' || params.payer.trim() === '') {
+    throw new LumenFlowValidationError('payer', 'payer must be a non-empty string');
+  }
+  if (typeof params.orderId !== 'string' || params.orderId.trim() === '') {
+    throw new LumenFlowValidationError('orderId', 'orderId must be a non-empty string');
+  }
+
+  const serverUrl = options.serverUrl ?? 'https://soroban-testnet.stellar.org';
+  const contractId = options.contractId;
+
+  if (!contractId) {
+    throw new LumenFlowValidationError(
+      'contractId',
+      'cancelPendingPayment: contractId is required',
+    );
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(serverUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: '1',
+        method: 'simulateTransaction',
+        params: {
+          transaction: {
+            contract_id: contractId,
+            function: 'cancel_pending_payment',
+            args: [params.payer, params.orderId],
+          },
+        },
+      }),
+    });
+  } catch (err) {
+    throw new LumenFlowError(
+      `cancelPendingPayment: RPC request failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  if (!response.ok) {
+    throw new LumenFlowError(
+      `cancelPendingPayment: RPC request failed with status ${response.status}`,
+    );
+  }
+
+  const body = (await response.json()) as {
+    result?: { retval?: unknown };
+    error?: { message?: string };
+  };
+
+  if (body.error) {
+    throw new LumenFlowError(
+      `cancelPendingPayment: ${body.error.message ?? 'RPC error'}`,
+    );
+  }
+
+  return body.result?.retval;
 }
 
 /** Object returned by `subscribeToPayments`. Call `unsubscribe()` to close. */

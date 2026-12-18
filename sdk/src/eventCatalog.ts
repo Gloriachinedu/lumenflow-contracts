@@ -97,6 +97,10 @@ export const EVENT_CATALOG: readonly CatalogEntry[] = [
     ['admin', 'address'],
   ]),
   entry('payment_archived', false, [['order_id', 'string']]),
+  entry('payment_cancelled_by_payer', true, [
+    ['order_id', 'string'],
+    ['payer', 'address'],
+  ]),
   entry('payment_request_paid', false, [['request_id', 'string']]),
   entry('subscription_created', false, [
     ['subscription_id', 'string'],
