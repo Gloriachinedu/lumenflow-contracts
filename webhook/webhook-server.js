@@ -55,6 +55,13 @@ const {
   createCsrfToken,
   setCsrfCookie,
 } = require('../sdk/dist/security/csrfProtection');
+const {
+  encryptPIIFields,
+  PII_FIELDS,
+} = require('../sdk/dist/security/dataEncryption');
+const {
+  minimizePayload,
+} = require('../sdk/dist/security/fieldMinimization');
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -80,6 +87,33 @@ const SIGNATURE_TOLERANCE_MS = parseInt(
 // Per-merchant outbound delivery rate limit.
 const RATE_LIMIT_MAX = parseInt(process.env.RATE_LIMIT_MAX || '100', 10);
 const RATE_LIMIT_WINDOW_MS = parseInt(process.env.RATE_LIMIT_WINDOW_MS || '60000', 10);
+
+// Merchant public key used to encrypt PII fields (payer address, memo) in
+// outbound webhook payloads.  May be supplied globally via MERCHANT_PUBLIC_KEY
+// or per-merchant via MERCHANT_PUBLIC_KEYS (JSON map of merchantId -> key).
+const MERCHANT_PUBLIC_KEY = process.env.MERCHANT_PUBLIC_KEY;
+const MERCHANT_PUBLIC_KEYS = (() => {
+  if (!process.env.MERCHANT_PUBLIC_KEYS) return {};
+  try {
+    return JSON.parse(process.env.MERCHANT_PUBLIC_KEYS);
+  } catch (err) {
+    console.error('[config] Invalid MERCHANT_PUBLIC_KEYS JSON:', err.message);
+    return {};
+  }
+})();
+
+/**
+ * Resolves the merchant public key for a given merchant id.
+ *
+ * @param {string} [merchantId]
+ * @returns {string|undefined}
+ */
+function resolveMerchantPublicKey(merchantId) {
+  if (merchantId && MERCHANT_PUBLIC_KEYS[merchantId]) {
+    return MERCHANT_PUBLIC_KEYS[merchantId];
+  }
+  return MERCHANT_PUBLIC_KEY;
+}
 
 if (!CONTRACT_ID) throw new Error('CONTRACT_ID environment variable is required.');
 if (!WEBHOOK_URL) throw new Error('WEBHOOK_URL environment variable is required.');
@@ -412,8 +446,31 @@ if (REDIS_URL) {
  * @returns {Promise<void>}
  */
 async function deliverWithRetry(eventName, data, ledger, pagingToken, merchantId) {
-  const payload = JSON.stringify({ event: eventName, data, ledger });
   const rateLimitKey = merchantId || 'default';
+
+  // Minimize the payload to only the fields relevant to this event type, then
+  // encrypt PII fields (payer address, memo) with the merchant's public key.
+  const minimized = minimizePayload(eventName, data);
+  const merchantPublicKey = resolveMerchantPublicKey(merchantId);
+  let outboundData = minimized;
+  let encryptedFields = [];
+
+  if (merchantPublicKey) {
+    const encrypted = encryptPIIFields(minimized, merchantPublicKey, PII_FIELDS);
+    outboundData = encrypted.data;
+    encryptedFields = encrypted.encryptedFields || [];
+  } else {
+    console.warn(
+      `[encryption] No merchant public key configured — PII fields in ${eventName} will be sent in plaintext`,
+    );
+  }
+
+  const payload = JSON.stringify({
+    event: eventName,
+    data: outboundData,
+    ledger,
+    encryptedFields,
+  });
 
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
     // Apply per-merchant rate limiting before each outbound attempt.  If the
@@ -767,6 +824,7 @@ module.exports = {
   deliverWithRetry,
   applySecurityHeaders,
   SECURITY_HEADERS,
+  resolveMerchantPublicKey,
 };
 
 // ---------------------------------------------------------------------------

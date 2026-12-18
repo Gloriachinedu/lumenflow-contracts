@@ -26,6 +26,12 @@ import {
 } from '../webhookRelay';
 import { Logger, LogLevel } from '../logging';
 import { redact } from '../logRedaction';
+import {
+  generateKeyPair,
+  encryptForMerchant,
+  decryptForMerchant,
+  EncryptedEnvelope,
+} from '../security/dataEncryption';
 
 const noSleep = () => Promise.resolve();
 
@@ -474,5 +480,119 @@ describe('WebhookRelay — optional CSRF token propagation', () => {
     for (const headers of headersPerCall) {
       expect(headers?.['x-csrf-token']).toBe('csrf-token-retry');
     }
+  });
+});
+
+describe('WebhookRelay — PII field-level encryption', () => {
+  const PAYER = 'GPAYERADDRESS1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const MEMO = 'invoice-42-private-memo';
+
+  function piiEvent(overrides: Partial<RelayEvent> = {}): RelayEvent {
+    return event({
+      value: {
+        order_id: 'ORDER-1',
+        amount: 1000,
+        payer_address: PAYER,
+        memo: MEMO,
+        internal_debug: 'not-relevant-to-event',
+      },
+      ...overrides,
+    });
+  }
+
+  it('encrypts PII fields and minimizes non-relevant fields before delivery', async () => {
+    const merchant = generateKeyPair();
+    const { fn, calls } = scriptedWebhook([], 200);
+    const relay = new WebhookRelay({
+      deliver: fn,
+      sleep: noSleep,
+      encryption: { merchantPublicKey: merchant.publicKey },
+    });
+
+    const outcome = await relay.relay(piiEvent());
+
+    expect(outcome.status).toBe('delivered');
+    expect(calls).toHaveLength(1);
+
+    const delivered = calls[0].value as Record<string, unknown>;
+    const serialised = JSON.stringify(delivered);
+    expect(serialised).not.toContain(PAYER);
+    expect(serialised).not.toContain(MEMO);
+    expect(delivered.payer_address).toBeDefined();
+    expect(delivered.memo).toBeDefined();
+    expect((delivered.payer_address as EncryptedEnvelope).ciphertext).toBeDefined();
+    expect((delivered.memo as EncryptedEnvelope).ciphertext).toBeDefined();
+    // Field minimization removes fields not relevant to the event type.
+    expect(delivered.internal_debug).toBeUndefined();
+    // Non-PII relevant fields remain in plaintext.
+    expect(delivered.order_id).toBe('ORDER-1');
+    expect(delivered.amount).toBe(1000);
+  });
+
+  it('allows the merchant to decrypt PII with their private key', async () => {
+    const merchant = generateKeyPair();
+    const { fn, calls } = scriptedWebhook([], 200);
+    const relay = new WebhookRelay({
+      deliver: fn,
+      sleep: noSleep,
+      encryption: { merchantPublicKey: merchant.publicKey },
+    });
+
+    await relay.relay(piiEvent());
+
+    const delivered = calls[0].value as Record<string, unknown>;
+    expect(decryptForMerchant(delivered.payer_address as EncryptedEnvelope, merchant.privateKey)).toBe(
+      PAYER,
+    );
+    expect(decryptForMerchant(delivered.memo as EncryptedEnvelope, merchant.privateKey)).toBe(MEMO);
+  });
+
+  it('round-trips encrypt → deliver → decrypt → verify', async () => {
+    const merchant = generateKeyPair();
+    const received: RelayEvent[] = [];
+    const deliver = jest.fn(async (e: RelayEvent) => {
+      received.push(e);
+      return { status: 200 };
+    });
+    const relay = new WebhookRelay({
+      deliver,
+      sleep: noSleep,
+      encryption: { merchantPublicKey: merchant.publicKey },
+    });
+
+    await relay.relay(piiEvent());
+
+    expect(received).toHaveLength(1);
+    const payload = received[0].value as Record<string, unknown>;
+    const decryptedPayer = decryptForMerchant(
+      payload.payer_address as EncryptedEnvelope,
+      merchant.privateKey,
+    );
+    const decryptedMemo = decryptForMerchant(payload.memo as EncryptedEnvelope, merchant.privateKey);
+
+    expect(decryptedPayer).toBe(PAYER);
+    expect(decryptedMemo).toBe(MEMO);
+    // The envelope must not be decryptable with a different merchant key.
+    const other = generateKeyPair();
+    expect(() =>
+      decryptForMerchant(payload.payer_address as EncryptedEnvelope, other.privateKey),
+    ).toThrow();
+  });
+
+  it('leaves payloads untouched when no merchant public key is configured', async () => {
+    const { fn, calls } = scriptedWebhook([], 200);
+    const relay = new WebhookRelay({ deliver: fn, sleep: noSleep });
+
+    await relay.relay(piiEvent());
+
+    const delivered = calls[0].value as Record<string, unknown>;
+    expect(delivered.payer_address).toBe(PAYER);
+    expect(delivered.memo).toBe(MEMO);
+  });
+
+  it('produces envelopes compatible with encryptForMerchant', async () => {
+    const merchant = generateKeyPair();
+    const envelope = encryptForMerchant(PAYER, merchant.publicKey);
+    expect(decryptForMerchant(envelope, merchant.privateKey)).toBe(PAYER);
   });
 });

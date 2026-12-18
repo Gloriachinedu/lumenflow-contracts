@@ -31,6 +31,7 @@ Looking at this task, I need to add structured logging to `webhookRelay.ts`. The
  */
 
 import { redactLogFields } from './logRedaction';
+import { encryptPiiFields, minimizeWebhookPayload } from './dataEncryption';
 
 export interface RelayEvent {
   /** Horizon paging token — the preferred idempotency key. */
@@ -171,6 +172,12 @@ export interface WebhookRelayOptions {
   logLevel?: LogLevel;
   /** Custom log sink — override in tests to capture entries. */
   logSink?: LogSink;
+  /**
+   * Merchant public key (PEM / base64 SPKI) used to encrypt PII fields
+   * (payer address, memo) in outbound webhook payloads. When omitted, payloads
+   * are delivered unencrypted for backward compatibility.
+   */
+  merchantPublicKey?: string;
 }
 
 export class WebhookDeliveryError extends Error {
@@ -249,6 +256,7 @@ export class WebhookRelay {
   private readonly correlationId: string;
   private readonly logLevel: LogLevel;
   private readonly logSink: LogSink;
+  private readonly merchantPublicKey?: string;
 
   constructor(options: WebhookRelayOptions) {
     this.deliver = options.deliver;
@@ -260,6 +268,20 @@ export class WebhookRelay {
     this.correlationId = options.correlationId ?? generateCorrelationId();
     this.logLevel = options.logLevel ?? 'info';
     this.logSink = options.logSink ?? defaultLogSink;
+    this.merchantPublicKey = options.merchantPublicKey;
+  }
+
+  /**
+   * Build the payload actually delivered downstream: fields irrelevant to the
+   * event type are removed via field minimization, and PII fields are encrypted
+   * with the merchant public key when one is configured.
+   */
+  private buildPayload(event: RelayEvent): RelayEvent {
+    const minimized = minimizeWebhookPayload(event);
+    if (!this.merchantPublicKey) {
+      return minimized;
+    }
+    return encryptPiiFields(minimized, this.merchantPublicKey);
   }
 
   /** The correlation id used for every log line emitted by this relay. */
@@ -323,7 +345,7 @@ export class WebhookRelay {
       let response: DeliveryResponse | undefined;
       let threw = false;
       try {
-        response = await this.deliver(this.withCsrf(event));
+        response = await this.deliver(this.withCsrf(this.buildPayload(event)));
       } catch {
         threw = true;
       }
@@ -444,7 +466,7 @@ export class WebhookRelay {
     const outcomes: RelayOutcome[] = [];
     try {
       for (const event of events) {
-        outcomes.push(await this.relay(event));
+        outcomes.push(await this.relay(this.buildPayload(event)));
       }
       this.log('info', 'relayBatch', Date.now() - startedAt, {
         status: 'completed',

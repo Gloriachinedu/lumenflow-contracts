@@ -32,6 +32,8 @@ export * from "./signPaymentPayload";
 export * from "./wallet";
 export * from "./eventCatalog";
 export * from "./security";
+export * from "./security/dataEncryption";
+export * from "./security/fieldMinimization";
 export * from "./lazyRoute";
 export * from "./refundRecovery";
 
