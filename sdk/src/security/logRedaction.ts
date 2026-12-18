@@ -20,53 +20,49 @@ export const REDACTED = "[REDACTED]";
 const normalizeKey = (k: string): string =>
   k.toLowerCase().replace(/[-\s]+/g, "_");
 
-/** Object keys whose value is always replaced, regardless of its shape. */
-const SECRET_KEYS = new Set(
-  [
-    "password",
-    "passwd",
-    "secret",
-    "secretkey",
-    "secret_key",
-    "apikey",
-    "api_key",
-    "token",
-    "access_token",
-    "refresh_token",
-    "auth_token",
-    "authorization",
-    "cookie",
-    "set-cookie",
-    "sessionid",
-    "session_id",
-    "privatekey",
-    "private_key",
-    "seed",
-    "mnemonic",
-    "adminkey",
-    "admin_key",
-    "merchantkey",
-    "merchant_key",
-    "payerkey",
-    "payer_key",
-    "sourceaccount",
-    "source_account",
-    "rawpayload",
-    "raw_payload",
-    "payload",
-    "body",
-    "requestbody",
-    "request_body",
-    "responsebody",
-    "response_body",
-    "signingkey",
-    "signing_key",
-    "stellar_secret",
-    "stellarsecret",
-    "webhook_secret",
-    "webhooksecret",
-  ].map(normalizeKey)
-);
+/**
+ * Canonical list of object keys whose value is always replaced, regardless of
+ * its shape. Keys are normalized (lowercased, `-`/whitespace → `_`) so
+ * camelCase, snake_case and kebab-case variants all match
+ * (e.g. `privateKey`, `private_key`, `private-key`, `Authorization`).
+ */
+export const SENSITIVE_KEYS: readonly string[] = [
+  // Core sensitive fields (issue #1667)
+  "privateKey",
+  "secret",
+  "signature",
+  "authorization",
+  "password",
+  // Aliases and related credentials
+  "passwd",
+  "secretKey",
+  "apiKey",
+  "token",
+  "accessToken",
+  "refreshToken",
+  "authToken",
+  "cookie",
+  "set-cookie",
+  "sessionId",
+  "seed",
+  "mnemonic",
+  "adminKey",
+  "merchantKey",
+  "payerKey",
+  "sourceAccount",
+  "rawPayload",
+  "payload",
+  "body",
+  "requestBody",
+  "responseBody",
+  "signingKey",
+  "stellarSecret",
+  "webhookSecret",
+];
+
+/** Normalized set of {@link SENSITIVE_KEYS} used for lookups. */
+const SECRET_KEYS = new Set(SENSITIVE_KEYS.map(normalizeKey));
+=======
 
 const PATTERNS: RegExp[] = [
   // Stellar secret seed (S + 55 base32 chars)
@@ -80,9 +76,9 @@ const PATTERNS: RegExp[] = [
   // AWS access key IDs
   /\bAKIA[0-9A-Z]{16}\b/g,
   // key=value / key: value assignments for a secret-looking name
-  /\b(password|passwd|secret|api[_-]?key|auth[_-]?token|access[_-]?token|private[_-]?key|signing[_-]?key)\b(\s*[:=]\s*)("?)[^\s"',}]{6,}\3/gi,
-  // JSON-style "privateKey": "..." / "rawPayload": "..." assignments
-  /"(private[_-]?key|signing[_-]?key|raw[_-]?payload|secret[_-]?key)"\s*:\s*"[^"]*"/gi,
+  /\b(password|passwd|secret|signature|api[_-]?key|auth[_-]?token|access[_-]?token|private[_-]?key|signing[_-]?key)\b(\s*[:=]\s*)("?)[^\s"',}]{6,}\3/gi,
+  // JSON-style "privateKey": "..." / "rawPayload": "..." / "signature": "..." assignments
+  /"(private[_-]?key|signing[_-]?key|raw[_-]?payload|secret[_-]?key|signature|authorization|password|secret)"\s*:\s*"[^"]*"/gi,
 ];
 
 /** Redact secrets found inside a single string. */
@@ -152,4 +148,18 @@ export function redactingLogger<A extends unknown[]>(
   sink: (...args: A) => void
 ): (...args: A) => void {
   return (...args: A) => sink(...(args.map((a) => redactSecrets(a)) as A));
+}
+
+/**
+ * Canonical safe logging helper: sanitizes every argument (strings, objects,
+ * arrays, headers, interpolated values) before writing to `sink`.
+ *
+ *   safeLog(console.error, "webhook failed", { authorization: token });
+ *   safeLog(console.info, `signature=${sig}`);
+ */
+export function safeLog<A extends unknown[]>(
+  sink: (...args: A) => void,
+  ...args: A
+): void {
+  sink(...(args.map((a) => redactSecrets(a)) as A));
 }
