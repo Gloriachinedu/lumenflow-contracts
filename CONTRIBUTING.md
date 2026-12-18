@@ -136,6 +136,54 @@ We pin the Rust toolchain to a specific stable version in `rust-toolchain.toml` 
 2. Update the `toolchain` version and the `Verify toolchain version` step in `.github/workflows/ci.yml`.
 3. Update this document if the recommended setup changes.
 
+### Node.js Compatibility Matrix
+
+The SDK and repository scripts are tested against the active Node.js LTS releases. The
+currently supported versions are **Node.js 18, 20, and 22**, and CI runs both the SDK
+test suite and the script checks on every one of them:
+
+| Node.js LTS | SDK tests (`sdk/`) | Script checks (`check:i18n`, `check:roadmap`) |
+|-------------|--------------------|-----------------------------------------------|
+| 18          | ✅                 | ✅                                            |
+| 20          | ✅                 | ✅                                            |
+| 22          | ✅                 | ✅                                            |
+
+The matrix is defined in `.github/workflows/compat-matrix.yml`:
+
+- the `sdk-matrix` job runs `npm ci && npm run build && npm test` in `sdk/` for each
+  Node.js version in the matrix;
+- the script jobs run `npm ci && npm run check:i18n && npm run check:roadmap` at the
+  repository root for each Node.js version in the matrix.
+
+#### Updating the matrix for a new Node.js LTS
+
+When a new Node.js LTS release becomes active (and the oldest supported version reaches
+end-of-life), update the matrix in the same PR:
+
+1. Add the new LTS version to the `node-version` lists in `.github/workflows/compat-matrix.yml`
+   (both the `sdk-matrix` job and the script jobs).
+2. Drop the oldest EOL version from those lists.
+3. Update the version comments/notes in the workflow file and in the table above.
+4. Verify `sdk/package.json` (`engines` and `devDependencies`) is compatible with the new
+   version, and confirm the scripts in `scripts/` (`check-i18n-locales.mjs`,
+   `check-roadmap-tracking.mjs`) run cleanly on it.
+5. Open a `ci:` PR referencing the relevant issue (e.g. `ci: add Node.js 24 to compat matrix`).
+
+#### Running the checks locally
+
+Run the same checks CI runs, using the Node.js version you want to verify:
+
+```bash
+# Script checks (repository root)
+npm ci && npm run check:i18n && npm run check:roadmap
+
+# SDK tests
+cd sdk && npm ci && npm run build && npm test
+```
+
+Use a version manager such as `nvm` (`nvm use 18`, `nvm use 20`, `nvm use 22`) to repeat
+the checks across all supported LTS versions.
+
 ### GitHub Actions Pinning Policy
 
 All `uses:` entries in workflow files **must** reference a full commit SHA, not a mutable tag or branch:
