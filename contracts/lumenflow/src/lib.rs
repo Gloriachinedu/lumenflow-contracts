@@ -2671,6 +2671,7 @@ impl PaymentProcessingContract {
             reason,
             status: RefundStatus::Pending,
             created_at: now,
+            payment_created_at: Some(payment.paid_at),
         };
         storage::set_refund(&env, &refund);
         storage::add_order_refund_id(&env, &order_id, &refund_id);
