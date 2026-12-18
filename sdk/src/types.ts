@@ -162,12 +162,34 @@ export enum DisputeOutcome {
   FavorMerchant = "FavorMerchant",
 }
 
+export enum DisputeStatus {
+  Open = "Open",
+  UnderReview = "UnderReview",
+  Resolved = "Resolved",
+  Escalated = "Escalated",
+}
+
 export interface DisputeRecord {
+  disputeId: string;
+  orderId: string;
   refundId: string;
-  payer: string;
-  evidence: string;
+  initiator: string;
+  reason: string;
+  status: DisputeStatus;
   outcome?: DisputeOutcome;
+  resolution?: string;
   createdAt: bigint;
+  /** @deprecated Use `initiator` instead. Kept for backward compatibility. */
+  payer?: string;
+  /** @deprecated Evidence is no longer stored on the dispute record. */
+  evidence?: string;
+}
+
+export interface DisputePage {
+  disputes: DisputeRecord[];
+  total: number;
+  page: number;
+  limit: number;
 }
 
 export interface MultisigPayment {
