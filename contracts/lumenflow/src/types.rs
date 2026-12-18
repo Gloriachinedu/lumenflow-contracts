@@ -204,6 +204,10 @@ pub struct RefundRecord {
     pub reason: String,
     pub status: RefundStatus,
     pub created_at: u64,
+    /// Timestamp at which the linked payment record was created. Optional for
+    /// backwards compatibility with refund records serialized before this
+    /// field existed (issue #1640).
+    pub payment_created_at: Option<u64>,
 }
 
 // ── Multisig ──────────────────────────────────────────────────────────────────
