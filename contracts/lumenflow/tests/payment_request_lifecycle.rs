@@ -299,6 +299,99 @@ fn test_cancel_nonexistent_request_returns_payment_not_found() {
     assert_eq!(result, Err(Ok(PaymentError::PaymentNotFound)));
 }
 
+// ── Payer-initiated cancellation (issue #1647) ───────────────────────────────
+
+/// A payer can cancel their own pending payment request; afterwards the request
+/// is no longer payable.
+#[test]
+fn test_payer_cancel_pending_payment_removes_request() {
+    let (env, client, _admin, merchant, payer, token) = setup();
+
+    let request_id = String::from_str(&env, "REQ_PAYER_CANCEL_001");
+
+    client.create_payment_request(
+        &merchant,
+        &request_id,
+        &token,
+        &500_i128,
+        &String::from_str(&env, "Payer cancellable invoice"),
+        &86_400,
+    );
+
+    // Payer cancels their own pending payment
+    client.cancel_pending_payment(&payer, &request_id);
+
+    // AC: request is no longer payable
+    let pay_after_cancel = client.try_pay_payment_request(&payer, &request_id);
+    assert_eq!(
+        pay_after_cancel,
+        Err(Ok(PaymentError::PaymentNotFound)),
+        "request should not be payable after payer cancellation"
+    );
+
+    // A second cancellation attempt also reports the request is gone
+    let second_cancel = client.try_cancel_pending_payment(&payer, &request_id);
+    assert_eq!(second_cancel, Err(Ok(PaymentError::PaymentNotFound)));
+}
+
+/// Payer cancellation of a payment that has already been processed returns
+/// AlreadyProcessed.
+#[test]
+fn test_payer_cancel_already_processed_payment_returns_already_processed() {
+    let (env, client, _admin, merchant, payer, token) = setup();
+
+    let request_id = String::from_str(&env, "REQ_PAYER_CANCEL_002");
+
+    client.create_payment_request(
+        &merchant,
+        &request_id,
+        &token,
+        &500_i128,
+        &String::from_str(&env, "Already paid invoice"),
+        &86_400,
+    );
+
+    // Payer pays the request, moving it out of Pending
+    client.pay_payment_request(&payer, &request_id);
+
+    // AC: cancelling a non-pending payment returns AlreadyProcessed
+    let result = client.try_cancel_pending_payment(&payer, &request_id);
+    assert_eq!(
+        result,
+        Err(Ok(PaymentError::AlreadyProcessed)),
+        "cancelling a processed payment must return AlreadyProcessed"
+    );
+}
+
+/// Payer cancellation of a payment that was already cancelled by the merchant
+/// returns AlreadyProcessed.
+#[test]
+fn test_payer_cancel_merchant_cancelled_payment_returns_already_processed() {
+    let (env, client, _admin, merchant, payer, token) = setup();
+
+    let request_id = String::from_str(&env, "REQ_PAYER_CANCEL_003");
+
+    client.create_payment_request(
+        &merchant,
+        &request_id,
+        &token,
+        &500_i128,
+        &String::from_str(&env, "Merchant cancelled invoice"),
+        &86_400,
+    );
+
+    // Merchant cancels the request first
+    client.cancel_payment_request(&merchant, &request_id);
+
+    // AC: payer cancellation of a non-pending payment returns AlreadyProcessed
+    let result = client.try_cancel_pending_payment(&payer, &request_id);
+    assert_eq!(
+        result,
+        Err(Ok(PaymentError::AlreadyProcessed)),
+        "cancelling a cancelled payment must return AlreadyProcessed"
+    );
+}
+
 // ── AC3: create → TTL expires → pay attempt fails with RequestExpired ─────────
 
 /// After the TTL elapses a pay attempt must fail with PaymentExpired and the

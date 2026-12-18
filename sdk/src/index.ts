@@ -46,3 +46,7 @@ export type {
   PathPaymentPayload,
 } from './types';
 export { processPaymentCrossAsset, buildPathPaymentPayload } from './client';
+
+// Payer-initiated cancellation of pending payments
+export { cancelPendingPayment } from './client';
+export type { PaymentCancelledByPayerEvent } from './types';

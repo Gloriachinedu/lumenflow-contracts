@@ -410,6 +410,22 @@ the admin bulk-cleanup call.
 
 ---
 
+### `payment_cancelled_by_payer`
+Emitted when a payer cancels their own pending payment request before the
+merchant processes it.
+
+| Field | Description |
+|---|---|
+| **Trigger** | Successful call to `cancel_pending_payment`. |
+| **Topics** | `["lumenflow", "payment_cancelled_by_payer"]` |
+| **Data** | `(order_id: String, payer: Address)` |
+
+**Data Details:**
+- `order_id`: The unique identifier for the cancelled order.
+- `payer`: The `Address` of the payer who cancelled the pending payment.
+
+---
+
 ### `escrow_expiry_warning`
 Emitted when an escrow record is approaching its `unlock_at` timestamp and will
 soon be auto-cancelled. This gives merchants a chance to release funds

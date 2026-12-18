@@ -228,6 +228,12 @@ export interface PaymentPage {
   total: number;
 }
 
+/** Event emitted when a payer cancels their own pending payment request. */
+export interface PaymentCancelledByPayerEvent {
+  orderId: string;
+  payer: string;
+}
+
 /** Event types emitted by the smart contract that can be subscribed to. */
 export type LumenFlowEventType =
   | "PaymentReceived"
@@ -236,7 +242,8 @@ export type LumenFlowEventType =
   | "DisputeOpened"
   | "DisputeResolved"
   | "MerchantRegistered"
-  | "SubscriptionCharged";
+  | "SubscriptionCharged"
+  | "PaymentCancelledByPayer";
 
 /** Map of event type to its decoded payload shape. */
 export interface LumenFlowEventPayloadMap {
@@ -247,6 +254,7 @@ export interface LumenFlowEventPayloadMap {
   DisputeResolved: DisputeRecord;
   MerchantRegistered: Merchant;
   SubscriptionCharged: Subscription;
+  PaymentCancelledByPayer: PaymentCancelledByPayerEvent;
 }
 
 /**

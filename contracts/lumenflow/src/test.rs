@@ -10769,3 +10769,118 @@ fn test_refund_to_clawback_frozen_address_fails() {
     assert_eq!(p.refunded_amount, 0);
     assert!(matches!(p.status, PaymentStatus::Completed));
 }
+
+// ── Payer-initiated pending payment cancellation tests (issue #1647) ─────────
+
+/// A payer can cancel their own pending payment; status transitions to
+/// Cancelled and `PaymentCancelledByPayerEvent` is emitted.
+#[test]
+fn test_cancel_pending_payment_by_payer_succeeds() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+
+    env.as_contract(&client.address, || {
+        let payment = PaymentOrder {
+            order_id: str(&env, "CANCEL_PENDING_001"),
+            merchant_address: merchant.clone(),
+            payer: payer.clone(),
+            token: token.clone(),
+            amount: 1_000,
+            version: 1,
+            status: PaymentStatus::Pending,
+            paid_at: env.ledger().timestamp(),
+            refunded_amount: 0,
+            memo: str(&env, "pending payment"),
+            tags: None,
+            platform_fee: 0,
+        };
+        storage::set_payment(&env, &payment);
+        storage::add_merchant_payment_id(&env, &merchant, &payment.order_id).unwrap();
+        storage::add_payer_payment_id(&env, &payer, &payment.order_id).unwrap();
+    });
+
+    client.cancel_pending_payment(&payer, &str(&env, "CANCEL_PENDING_001"));
+
+    let payment = client.get_payment_by_id(&payer, &str(&env, "CANCEL_PENDING_001"));
+    assert_eq!(payment.status, PaymentStatus::Cancelled);
+
+    let events = env.events().all();
+    assert!(
+        find_event(&env, &events, "payment_cancelled_by_payer"),
+        "payment_cancelled_by_payer event must be emitted"
+    );
+}
+
+/// A caller other than the payer cannot cancel a pending payment.
+#[test]
+fn test_cancel_pending_payment_unauthorized_caller_fails() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+
+    env.as_contract(&client.address, || {
+        let payment = PaymentOrder {
+            order_id: str(&env, "CANCEL_PENDING_002"),
+            merchant_address: merchant.clone(),
+            payer: payer.clone(),
+            token: token.clone(),
+            amount: 1_000,
+            version: 1,
+            status: PaymentStatus::Pending,
+            paid_at: env.ledger().timestamp(),
+            refunded_amount: 0,
+            memo: str(&env, "pending payment"),
+            tags: None,
+            platform_fee: 0,
+        };
+        storage::set_payment(&env, &payment);
+        storage::add_merchant_payment_id(&env, &merchant, &payment.order_id).unwrap();
+        storage::add_payer_payment_id(&env, &payer, &payment.order_id).unwrap();
+    });
+
+    let stranger = Address::generate(&env);
+    let result = client.try_cancel_pending_payment(&stranger, &str(&env, "CANCEL_PENDING_002"));
+    assert_eq!(result, Err(Ok(PaymentError::Unauthorized)));
+
+    // Payment must remain Pending after the failed attempt.
+    let payment = client.get_payment_by_id(&payer, &str(&env, "CANCEL_PENDING_002"));
+    assert_eq!(payment.status, PaymentStatus::Pending);
+}
+
+/// Cancelling a payment that is no longer Pending returns AlreadyProcessed.
+#[test]
+fn test_cancel_pending_payment_already_processed_fails() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+
+    env.as_contract(&client.address, || {
+        let payment = PaymentOrder {
+            order_id: str(&env, "CANCEL_PENDING_003"),
+            merchant_address: merchant.clone(),
+            payer: payer.clone(),
+            token: token.clone(),
+            amount: 1_000,
+            version: 1,
+            status: PaymentStatus::Completed,
+            paid_at: env.ledger().timestamp(),
+            refunded_amount: 0,
+            memo: str(&env, "completed payment"),
+            tags: None,
+            platform_fee: 0,
+        };
+        storage::set_payment(&env, &payment);
+        storage::add_merchant_payment_id(&env, &merchant, &payment.order_id).unwrap();
+        storage::add_payer_payment_id(&env, &payer, &payment.order_id).unwrap();
+    });
+
+    let result = client.try_cancel_pending_payment(&payer, &str(&env, "CANCEL_PENDING_003"));
+    assert_eq!(result, Err(Ok(PaymentError::AlreadyProcessed)));
+
+    let payment = client.get_payment_by_id(&payer, &str(&env, "CANCEL_PENDING_003"));
+    assert_eq!(payment.status, PaymentStatus::Completed);
+}
+
+/// Cancelling a non-existent order returns PaymentNotFound.
+#[test]
+fn test_cancel_pending_payment_not_found_fails() {
+    let (env, client, _admin, _merchant, payer, _token) = setup_payment_env();
+
+    let result = client.try_cancel_pending_payment(&payer, &str(&env, "CANCEL_PENDING_MISSING"));
+    assert_eq!(result, Err(Ok(PaymentError::PaymentNotFound)));
+}
