@@ -1,4 +1,4 @@
-import { ClientConfig, NETWORK_PRESETS } from "./types";
+import { ClientConfig, NETWORK_PRESETS, TurretConfig } from "./types";
 
 export class ConfigValidationError extends Error {
   constructor(message: string) {
@@ -50,4 +50,46 @@ export function resolveNetworkConfig(config: ClientConfig): {
  */
 export function resolveStrictMode(config: ClientConfig): boolean {
   return config.strict === true;
+}
+
+/**
+ * Resolve the optional Stellar Turret configuration from a ClientConfig.
+ *
+ * When `turretEndpoint` is unset (or empty), returns `undefined` so callers
+ * fall back to on-chain pre-flight checks. When provided, the endpoint must be
+ * a well-formed http(s) URL.
+ *
+ * @throws ConfigValidationError when `turretEndpoint` is provided but invalid.
+ */
+export function resolveTurretConfig(config: ClientConfig): TurretConfig | undefined {
+  const endpoint = config.turretEndpoint;
+
+  if (endpoint === undefined || endpoint === null) {
+    return undefined;
+  }
+
+  if (typeof endpoint !== "string" || endpoint.trim() === "") {
+    throw new ConfigValidationError(
+      "ClientConfig.turretEndpoint must be a non-empty URL string when provided."
+    );
+  }
+
+  const trimmed = endpoint.trim();
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new ConfigValidationError(
+      `ClientConfig.turretEndpoint is not a valid URL: "${trimmed}".`
+    );
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new ConfigValidationError(
+      `ClientConfig.turretEndpoint must use http or https protocol: "${trimmed}".`
+    );
+  }
+
+  return { endpoint: trimmed };
 }

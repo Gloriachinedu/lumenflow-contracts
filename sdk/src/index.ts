@@ -46,3 +46,17 @@ export type {
   PathPaymentPayload,
 } from './types';
 export { processPaymentCrossAsset, buildPathPaymentPayload } from './client';
+
+// Stellar Turret integration (off-chain pre-flight validation)
+export type {
+  TurretConfig,
+  TurretValidationResult,
+  TurretBatchPaymentPayload,
+} from './turret';
+export {
+  configureTurret,
+  getTurretConfig,
+  isTurretEnabled,
+  validateBatchPaymentWithTurret,
+  validateBatchPayment,
+} from './turret';

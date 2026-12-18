@@ -7,6 +7,7 @@ import {
   validateTokenAddress,
   validateMerchantName,
   validateStellarAddress,
+  validateBatchPayment,
 } from './validation';
 import { LumenFlowError, LumenFlowValidationError, PaymentErrorCode } from './errors';
 
@@ -149,5 +150,114 @@ describe('helper functions', () => {
     expect(isValidAddress('C12345')).toBe(false);
     expect(isValidAddress('')).toBe(false);
     expect(isValidAddress(undefined)).toBe(false);
+  });
+});
+
+describe('validateBatchPayment', () => {
+  const batchPayload = {
+    orderId: 'ORDER_BATCH_1',
+    tokenAddress: VALID_TOKEN,
+    payerAddress: VALID_ADDRESS,
+    payments: [
+      { merchantAddress: VALID_ADDRESS, amount: 10 },
+      { merchantAddress: VALID_ADDRESS, amount: 25 },
+    ],
+  };
+
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  it('calls the Turret endpoint when configured and accepts a successful response', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ valid: true, errors: [] }),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await validateBatchPayment(batchPayload, {
+      turretEndpoint: 'https://turret.example.com/validate',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://turret.example.com/validate');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual(batchPayload);
+    expect(result.valid).toBe(true);
+    expect(result.usedTurret).toBe(true);
+  });
+
+  it('falls back to local validation when no Turret endpoint is configured', async () => {
+    const fetchMock = jest.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await validateBatchPayment(batchPayload);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.valid).toBe(true);
+    expect(result.usedTurret).toBe(false);
+  });
+
+  it('reports local validation failures when no Turret endpoint is configured', async () => {
+    const result = await validateBatchPayment({
+      ...batchPayload,
+      payments: [{ merchantAddress: 'INVALID', amount: 10 }],
+    });
+
+    expect(result.valid).toBe(false);
+    expect(result.usedTurret).toBe(false);
+    expect(result.errors.length).toBeGreaterThan(0);
+  });
+
+  it('falls back to local validation when the Turret returns an HTTP error', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ valid: false, errors: ['internal error'] }),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await validateBatchPayment(batchPayload, {
+      turretEndpoint: 'https://turret.example.com/validate',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.valid).toBe(true);
+    expect(result.usedTurret).toBe(false);
+  });
+
+  it('falls back to local validation when the Turret request throws', async () => {
+    const fetchMock = jest.fn().mockRejectedValue(new Error('network down'));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await validateBatchPayment(batchPayload, {
+      turretEndpoint: 'https://turret.example.com/validate',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.valid).toBe(true);
+    expect(result.usedTurret).toBe(false);
+  });
+
+  it('surfaces Turret-reported validation errors', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ valid: false, errors: ['amount exceeds limit'] }),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await validateBatchPayment(batchPayload, {
+      turretEndpoint: 'https://turret.example.com/validate',
+    });
+
+    expect(result.valid).toBe(false);
+    expect(result.usedTurret).toBe(true);
+    expect(result.errors).toContain('amount exceeds limit');
   });
 });
