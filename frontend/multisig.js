@@ -122,6 +122,123 @@ async function callExecuteMultisig(paymentId) {
   return { success: false, error: 'Wallet integration required.' };
 }
 
+async function callGetPendingMultisigPayments(signer, page = 0, pageSize = 20) {
+  if (!CONTRACT_ID) {
+    await new Promise(r => setTimeout(r, 300));
+    return { success: true, payments: [], total: 0, page, pageSize };
+  }
+  try {
+    await import('https://cdn.jsdelivr.net/npm/@stellar/stellar-sdk@12/+esm');
+    throw new Error('Connect a wallet to sign transactions. Set window.LUMENFLOW_CONTRACT_ID and integrate Freighter.');
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+}
+
+// ── Pending payments ──────────────────────────────────────────────────────────
+
+let pendingPage = 0;
+const PENDING_PAGE_SIZE = 20;
+
+function getCurrentSigner() {
+  const input = document.getElementById('current-signer');
+  return input ? input.value.trim() : '';
+}
+
+async function loadPendingPayments(page = pendingPage) {
+  const signer = getCurrentSigner();
+  const listEl = document.getElementById('pending-list');
+  const alertEl = document.getElementById('pending-alert');
+  if (!listEl) return;
+
+  if (!signer) {
+    if (alertEl) {
+      alertEl.textContent = 'Enter your signer address to view pending payments.';
+      alertEl.className = 'alert alert-error';
+      alertEl.style.display = 'block';
+    }
+    listEl.innerHTML = '';
+    return;
+  }
+
+  if (alertEl) alertEl.style.display = 'none';
+  listEl.innerHTML = '<li class="pending-loading">Loading pending payments…</li>';
+
+  const result = await callGetPendingMultisigPayments(signer, page, PENDING_PAGE_SIZE);
+
+  if (!result.success) {
+    listEl.innerHTML = '';
+    if (alertEl) {
+      alertEl.textContent = result.error || 'Failed to load pending payments.';
+      alertEl.className = 'alert alert-error';
+      alertEl.style.display = 'block';
+    }
+    return;
+  }
+
+  pendingPage = page;
+  renderPendingPayments(result.payments || [], result.total || 0);
+}
+
+function renderPendingPayments(payments, total) {
+  const listEl = document.getElementById('pending-list');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+
+  if (payments.length === 0) {
+    const li = document.createElement('li');
+    li.className = 'pending-empty';
+    li.textContent = 'No payments awaiting your signature.';
+    listEl.appendChild(li);
+  } else {
+    payments.forEach(p => {
+      const li = document.createElement('li');
+      li.className = 'pending-item';
+
+      const idEl = document.createElement('span');
+      idEl.className = 'pending-id';
+      idEl.textContent = p.paymentId || p.payment_id || '';
+
+      const amountEl = document.createElement('span');
+      amountEl.className = 'pending-amount';
+      amountEl.textContent = `${p.amount ?? ''} ${p.tokenAddress || p.token_address || ''}`.trim();
+
+      const merchantEl = document.createElement('span');
+      merchantEl.className = 'pending-merchant';
+      merchantEl.textContent = p.merchantAddress || p.merchant_address || '';
+
+      const btn = document.createElement('button');
+      btn.className = 'sign-btn';
+      btn.textContent = 'Sign';
+      btn.addEventListener('click', () => signPayment(p.paymentId || p.payment_id));
+
+      li.appendChild(idEl);
+      li.appendChild(amountEl);
+      li.appendChild(merchantEl);
+      li.appendChild(btn);
+      listEl.appendChild(li);
+    });
+  }
+
+  const pagerEl = document.getElementById('pending-pager');
+  if (pagerEl) {
+    const totalPages = Math.max(1, Math.ceil(total / PENDING_PAGE_SIZE));
+    pagerEl.textContent = `Page ${pendingPage + 1} of ${totalPages} (${total} pending)`;
+  }
+  const prevBtn = document.getElementById('pending-prev');
+  const nextBtn = document.getElementById('pending-next');
+  if (prevBtn) prevBtn.disabled = pendingPage <= 0;
+  if (nextBtn) nextBtn.disabled = (pendingPage + 1) * PENDING_PAGE_SIZE >= total;
+}
+
+function pendingPrevPage() {
+  if (pendingPage > 0) loadPendingPayments(pendingPage - 1);
+}
+
+function pendingNextPage() {
+  loadPendingPayments(pendingPage + 1);
+}
+
 // ── Submit ────────────────────────────────────────────────────────────────────
 
 async function submitForm() {
@@ -274,3 +391,6 @@ function closeConfirmModal() {
 
 // ── Init ──────────────────────────────────────────────────────────────────────
 updateThresholdLabel();
+if (document.getElementById('pending-list')) {
+  loadPendingPayments(0);
+}

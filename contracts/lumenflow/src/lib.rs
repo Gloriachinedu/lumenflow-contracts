@@ -26,7 +26,7 @@ use helper::{
 use types::{
     BatchPaymentItem, DisputeOutcome, DisputeStatus, EscrowRecord, EscrowStatus, GlobalStats,
     Merchant, MerchantCategory, MerchantCommitment, MerchantPage, MerchantStats,
-    MultisigExecutedEvent, MultisigInitiatedEvent, MultisigPayment, PaymentFilter, PaymentOrder,
+    MultisigExecutedEvent, MultisigInitiatedEvent, MultisigPayment, MultisigPaymentPage, PaymentFilter, PaymentOrder,
     PaymentPage, PaymentRequest, PaymentStatus, PaymentStatusUpdatedEvent, PaymentSummary,
     RefundRecord, RefundStatus, SignatureEntry, SortField, SortOrder, StatusFilter, Subscription,
     SubscriptionPlan, SubscriptionStatus, SuspiciousActivityReason,
@@ -3670,6 +3670,83 @@ impl PaymentProcessingContract {
             return Err(PaymentError::Unauthorized);
         }
         Ok(ms)
+    }
+
+    /// List all multisig payments awaiting `signer`'s approval, paginated.
+    ///
+    /// Returns only payments where `signer` is in the required signers list and
+    /// has not yet signed. Executed, cancelled, and expired payments are excluded.
+    ///
+    /// # Arguments
+    /// * `signer` - The signer whose pending payments are queried. Must sign the call.
+    /// * `cursor` - Optional `payment_id` of the last item from the previous page.
+    /// * `limit` - Maximum number of records to return.
+    ///
+    /// # Returns
+    /// A [`MultisigPaymentPage`] containing the matching payments.
+    ///
+    /// # Errors
+    /// * [`PaymentError::InvalidInput`] — `limit` is invalid (0 or above the max).
+    pub fn get_pending_multisig_payments(
+        env: Env,
+        signer: Address,
+        cursor: Option<String>,
+        limit: u32,
+    ) -> Result<MultisigPaymentPage, PaymentError> {
+        signer.require_auth();
+        require_valid_limit(limit)?;
+
+        let now = env.ledger().timestamp();
+        let ids = storage::get_multisig_list(&env);
+
+        let mut pending: Vec<MultisigPayment> = Vec::new(&env);
+        for id in ids.iter() {
+            if let Some(ms) = storage::get_multisig(&env, &id) {
+                if ms.executed || ms.cancelled {
+                    continue;
+                }
+                if env.ledger().timestamp() >= ms.expires_at.unwrap_or(u64::MAX) {
+                    continue;
+                }
+                if !ms.signers.contains(&signer) {
+                    continue;
+                }
+                if ms.collected.iter().any(|e| e.signer == signer) {
+                    continue;
+                }
+                pending.push_back(ms);
+            }
+        }
+        let _ = now;
+
+        let total = pending.len();
+        let start_idx = if let Some(ref cursor_id) = cursor {
+            pending
+                .iter()
+                .position(|p| p.payment_id == *cursor_id)
+                .map(|pos| pos + 1)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let mut result: Vec<MultisigPayment> = Vec::new(&env);
+        let mut next_cursor: Option<String> = None;
+        for (count, i) in (start_idx..pending.len() as usize).enumerate() {
+            if count as u32 >= limit {
+                next_cursor = result.last().map(|p| p.payment_id.clone());
+                break;
+            }
+            if let Some(p) = pending.get(i as u32) {
+                result.push_back(p);
+            }
+        }
+
+        Ok(MultisigPaymentPage {
+            payments: result,
+            next_cursor,
+            total,
+        })
     }
 
     /// Execute a multisig payment once enough signatures are collected.
