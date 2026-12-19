@@ -228,6 +228,32 @@ For the complete permission matrix, see [docs/access-control.md](access-control.
 
 ---
 
+## Tagged Source Files (PII)
+
+Source files that read, write, transmit, or otherwise handle personal or pseudonymous data must carry the following comment near the top of the file:
+
+```ts
+// DATA: PII - see docs/data-classification.md
+```
+
+The tag signals to developers and reviewers that the file requires extra scrutiny for data protection compliance (minimisation, retention, redaction, and erasure). Any file carrying the tag must also have a reviewer entry in `CODEOWNERS`; the CI lint step fails the build if a tagged file is not covered by a `CODEOWNERS` rule.
+
+The following source files are currently tagged:
+
+| File | Data handled |
+|------|--------------|
+| `sdk/src/security/dataDeletion.ts` | Off-chain payer data erasure workflow (Tier 2 / Tier 3) |
+| `sdk/src/security/dataEncryption.ts` | Encryption of stored personal data (Tier 1 / Tier 2) |
+| `sdk/src/security/fieldMinimization.ts` | Minimisation of personal data fields (Tier 1 / Tier 3) |
+| `sdk/src/security/logRedaction.ts` | Redaction of payer identifiers in logs (Tier 2) |
+| `frontend/payment-history.js` | Payer and merchant addresses, memos (Tier 2 / Tier 3) |
+| `frontend/receipt.js` | Receipt rendering with payer/merchant identifiers (Tier 2 / Tier 3) |
+| `webhook/webhook-server.js` | Webhook payloads containing payer and merchant data (Tier 2 / Tier 3) |
+
+When adding a new file that handles PII, add the tag comment, ensure a matching `CODEOWNERS` entry exists, and add the file to the table above.
+
+---
+
 ## Further Reading
 
 - [PRIVACY.md](../PRIVACY.md) — full GDPR policy and data subject rights

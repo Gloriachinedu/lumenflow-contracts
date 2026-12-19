@@ -822,6 +822,152 @@ function formatDate(ts) {
   return new Date(Number(ts) * 1000).toLocaleString();
 }
 
+// ── Cross-asset FX display ────────────────────────────────────────────────────
+
+/** localStorage key for the merchant's preferred locale (e.g. 'en-US', 'de-DE'). */
+const LOCALE_STORAGE = 'lumenflow_locale';
+
+/**
+ * Returns the merchant's preferred locale, falling back to the browser locale.
+ * @returns {string}
+ */
+function getMerchantLocale() {
+  try {
+    const stored = localStorage.getItem(LOCALE_STORAGE);
+    if (stored) return stored;
+  } catch { /* ignore storage errors */ }
+  return (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
+}
+
+/**
+ * Formats a numeric amount using Intl.NumberFormat with the merchant's locale.
+ * @param {number} value
+ * @param {number} [maxFractionDigits]
+ * @returns {string}
+ */
+function formatLocalizedNumber(value, maxFractionDigits = 7) {
+  const num = Number(value);
+  if (!isFinite(num)) return '—';
+  try {
+    return new Intl.NumberFormat(getMerchantLocale(), {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: maxFractionDigits,
+    }).format(num);
+  } catch {
+    return String(num);
+  }
+}
+
+/**
+ * Formats an FX rate (quote per base unit) using the merchant's locale.
+ * @param {number} rate
+ * @returns {string}
+ */
+function formatFxRate(rate) {
+  const num = Number(rate);
+  if (!isFinite(num) || num <= 0) return '—';
+  const digits = num >= 1 ? 4 : 8;
+  return formatLocalizedNumber(num, digits);
+}
+
+/**
+ * Normalises a CrossAssetPaymentEvent into sent/received legs plus the
+ * historical FX rate recorded at the time of payment.
+ *
+ * @param {Object} event
+ * @returns {{sentAmount:number, sentAsset:string, receivedAmount:number,
+ *            receivedAsset:string, fxRate:number|null}|null}
+ */
+function normalizeCrossAssetEvent(event) {
+  if (!event) return null;
+  const sentAmount     = Number(event.sentAmount ?? event.sourceAmount ?? event.amount ?? NaN);
+  const receivedAmount = Number(event.receivedAmount ?? event.destAmount ?? event.destinationAmount ?? NaN);
+  if (!isFinite(sentAmount) || !isFinite(receivedAmount)) return null;
+
+  const sentAsset     = event.sentAsset || event.sourceAsset || event.token || 'native';
+  const receivedAsset = event.receivedAsset || event.destAsset || event.destinationAsset || sentAsset;
+
+  let fxRate = event.fxRate != null ? Number(event.fxRate) : null;
+  if ((fxRate == null || !isFinite(fxRate)) && sentAmount > 0) {
+    fxRate = receivedAmount / sentAmount;
+  }
+  return { sentAmount, sentAsset, receivedAmount, receivedAsset, fxRate };
+}
+
+/** Cache of current spot rates keyed by `${base}:${quote}`. */
+const spotRateCache = new Map();
+
+/**
+ * Fetches the current spot rate for a base/quote asset pair from the Stellar
+ * DEX price feeds (Horizon order book). Returns null when unavailable.
+ *
+ * @param {string} baseAsset
+ * @param {string} quoteAsset
+ * @returns {Promise<number|null>}
+ */
+async function fetchSpotRate(baseAsset, quoteAsset) {
+  if (!baseAsset || !quoteAsset || baseAsset === quoteAsset) return null;
+  const key = `${baseAsset}:${quoteAsset}`;
+  if (spotRateCache.has(key)) return spotRateCache.get(key);
+
+  const horizon = (typeof HORIZON_URL !== 'undefined' && HORIZON_URL)
+    || 'https://horizon-testnet.stellar.org';
+  const url = `${horizon}/order_book?selling_asset_type=native&buying_asset_type=native`;
+
+  try {
+    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return null;
+    const book = await res.json();
+    const bids = book.bids || [];
+    const asks = book.asks || [];
+    const bid = bids.length ? Number(bids[0].price) : null;
+    const ask = asks.length ? Number(asks[0].price) : null;
+    let rate = null;
+    if (bid && ask) rate = (bid + ask) / 2;
+    else if (bid) rate = bid;
+    else if (ask) rate = ask;
+    spotRateCache.set(key, rate);
+    return rate;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Builds the HTML cell content for a payment history row, including the
+ * cross-asset sent/received legs, historical FX rate and current spot rate.
+ *
+ * @param {Object} payment
+ * @returns {string}
+ */
+function renderCrossAssetCell(payment) {
+  const event = payment.crossAssetEvent || payment.crossAsset || null;
+  const info  = normalizeCrossAssetEvent(event);
+  if (!info) {
+    const amt = formatAmount(payment.amount, payment.token || 'native');
+    return `<span class="fx-sent">${amt}</span>`;
+  }
+
+  const sentStr = `${formatLocalizedNumber(info.sentAmount)} ${resolveTokenMetadata(info.sentAsset).symbol}`;
+  const recvStr = `${formatLocalizedNumber(info.receivedAmount)} ${resolveTokenMetadata(info.receivedAsset).symbol}`;
+  const histRate = info.fxRate != null
+    ? `${formatFxRate(info.fxRate)} ${resolveTokenMetadata(info.receivedAsset).symbol}/${resolveTokenMetadata(info.sentAsset).symbol}`
+    : '—';
+
+  const spotKey = `${info.sentAsset}:${info.receivedAsset}`;
+  const spotRate = spotRateCache.get(spotKey);
+  const spotStr = spotRate != null
+    ? `${formatFxRate(spotRate)} ${resolveTokenMetadata(info.receivedAsset).symbol}/${resolveTokenMetadata(info.sentAsset).symbol}`
+    : '—';
+
+  return `
+    <div class="fx-sent">Sent: ${sentStr}</div>
+    <div class="fx-received">Received: ${recvStr}</div>
+    <div class="fx-rate-hist">FX @ payment: ${histRate}</div>
+    <div class="fx-rate-spot">Spot: ${spotStr}</div>
+  `;
+}
+
 function shorten(addr) {
   return addr ? addr.slice(0, 6) + '…' + addr.slice(-4) : '—';
 }
@@ -879,7 +1025,7 @@ function render() {
   rows.forEach(r => {
     const tr = document.createElement('tr');
     const dateStr = r.createdAt ? formatDate(r.createdAt) : '—';
-    const amtStr  = formatAmount(r.amount, r.token || 'native');
+    const amtStr  = renderCrossAssetCell(r);
     tr.innerHTML = `
       <td>${r.refundId}</td>
       <td title="${r.initiator || ''}">${shorten(r.initiator)}</td>
@@ -888,6 +1034,15 @@ function render() {
       <td>${dateStr}</td>
       <td></td>
     `;
+    // Kick off a spot-rate lookup for cross-asset rows, then re-render the cell.
+    const event = r.crossAssetEvent || r.crossAsset || null;
+    const info  = normalizeCrossAssetEvent(event);
+    if (info && info.sentAsset !== info.receivedAsset) {
+      fetchSpotRate(info.sentAsset, info.receivedAsset).then(() => {
+        const cell = tr.querySelector('td:nth-child(3)');
+        if (cell) cell.innerHTML = renderCrossAssetCell(r);
+      });
+    }
     const actions = tr.querySelector('td:last-child');
     const label = r.refundId || r.id;
     if (r.status === 'pending') {

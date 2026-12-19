@@ -1,3 +1,4 @@
+// DATA: PII - see docs/data-classification.md
 /**
  * Redaction of sensitive values before they reach application or deployment
  * logs (issue #892).
