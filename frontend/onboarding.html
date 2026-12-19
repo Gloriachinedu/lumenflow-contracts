@@ -418,6 +418,16 @@
         </select>
         <div class="err-msg" id="err-biz-category" role="alert">Please select a category.</div>
       </div>
+
+      <div class="field">
+        <label for="biz-referral">Referral Code <span style="color:#888;font-weight:400">(optional)</span></label>
+        <input type="text" id="biz-referral" name="referral_code" placeholder="e.g. MERCHANT123" maxlength="32"
+          autocomplete="off" aria-describedby="biz-referral-help err-biz-referral" />
+        <p id="biz-referral-help" style="font-size:0.78rem;color:#767676;margin:0.35rem 0 0">
+          If another merchant referred you, enter their code. Referral data is used for off-chain analytics only and is never stored on-chain.
+        </p>
+        <div class="err-msg" id="err-biz-referral" role="alert">Referral code must be 3–32 letters, numbers, or hyphens.</div>
+      </div>
     </form>
 
     <div class="wizard-nav">
@@ -490,6 +500,7 @@
     description: '',
     email: '',
     category: '',
+    referralCode: '',
     isDemo: false,
   };
 
@@ -499,7 +510,7 @@
 
   // Fields that may be persisted. Anything matching a sensitive pattern is
   // never serialized, regardless of allow-listing.
-  const AUTOSAVE_FIELDS = ['biz-name', 'biz-desc', 'biz-email', 'biz-category'];
+  const AUTOSAVE_FIELDS = ['biz-name', 'biz-desc', 'biz-email', 'biz-category', 'biz-referral'];
   const SENSITIVE_PATTERN = /private|seed|secret|mnemonic|passphrase/i;
 
   function isSensitiveField(el) {
@@ -783,6 +794,7 @@
     const desc     = document.getElementById('biz-desc').value.trim();
     const email    = document.getElementById('biz-email').value.trim();
     const category = document.getElementById('biz-category').value;
+    const referral = document.getElementById('biz-referral').value.trim();
 
     let valid = true;
 
@@ -807,6 +819,10 @@
     if (emailBad) failedFields.push('email');
     setError('err-biz-category', 'biz-category',  !category);
     if (!category) failedFields.push('category');
+    // Referral code is optional; only validate format when provided.
+    const referralBad = referral !== '' && !/^[A-Za-z0-9-]{3,32}$/.test(referral);
+    setError('err-biz-referral', 'biz-referral', referralBad);
+    if (referralBad) failedFields.push('referral');
 
     if (!valid) {
       analytics.track('business_details_validation_failed', { fields: failedFields });
@@ -817,15 +833,17 @@
         description: 'biz-desc',
         email: 'biz-email',
         category: 'biz-category',
+        referral: 'biz-referral',
       }[failedFields[0]];
       if (firstInvalidId) document.getElementById(firstInvalidId).focus();
       return;
     }
 
-    form.name        = name;
-    form.description = desc;
-    form.email       = email;
-    form.category    = category;
+    form.name         = name;
+    form.description  = desc;
+    form.email        = email;
+    form.category     = category;
+    form.referralCode = referral;
 
     goToStep(4);
   }
@@ -839,6 +857,9 @@
       { label: 'Contact Email',  value: form.email },
       { label: 'Category',       value: form.category },
     ];
+    if (form.referralCode) {
+      rows.push({ label: 'Referral Code', value: form.referralCode });
+    }
     document.getElementById('review-summary').innerHTML = rows.map(r => `
       <div class="review-row">
         <span class="review-label">${r.label}</span>
@@ -865,7 +886,10 @@
     status.textContent = 'Transaction pending — waiting for network confirmation…';
 
     const submitStart = analytics.elapsedMs();
-    analytics.track('merchant_registration_submitted', { is_demo: form.isDemo });
+    analytics.track('merchant_registration_submitted', {
+      is_demo: form.isDemo,
+      has_referral_code: Boolean(form.referralCode),
+    });
 
     // Show blocking overlay while transaction is in-flight
     if (window.LF && window.LF.showLoadingOverlay) {
@@ -884,7 +908,15 @@
       analytics.track('merchant_registration_succeeded', {
         is_demo: form.isDemo,
         duration_ms: Math.max(0, analytics.elapsedMs() - submitStart),
+        has_referral_code: Boolean(form.referralCode),
       });
+      // Referral attribution is tracked off-chain only (never on-chain).
+      if (form.referralCode) {
+        analytics.track('merchant_referral_recorded', {
+          referral_code: form.referralCode,
+          is_demo: form.isDemo,
+        });
+      }
 
       setTimeout(() => goToStep(5), 1000);
     } catch (err) {
