@@ -518,6 +518,8 @@ Commit any updated snapshot files with your change.
 
 All commit messages **must** follow the [Conventional Commits](https://www.conventionalcommits.org/) specification.
 This is enforced by the `commit-msg` git hook installed via `scripts/install_hooks.sh`.
+Because pull requests are squash-merged, the **PR title** becomes the commit message on `main`, so the
+`PR Title Lint` workflow applies the same rules to it (`.commitlintrc.json` drives both checks).
 The changelog is generated automatically from these messages on every release.
 
 #### Format
