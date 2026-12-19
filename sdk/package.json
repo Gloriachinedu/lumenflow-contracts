@@ -25,6 +25,7 @@
     "build:cjs": "tsup --format cjs",
     "build:esm": "tsup --format esm",
     "test": "jest",
+    "test:integration": "jest --config jest.integration.config.js",
     "test:cjs": "CJS_BUILD=1 jest",
     "smoke:esm": "node scripts/smoke-test-esm.mjs",
     "smoke:cjs": "node scripts/smoke-test-cjs.cjs",
