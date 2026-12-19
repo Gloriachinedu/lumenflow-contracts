@@ -253,6 +253,8 @@ pub enum DataKey {
     /// Approval set for a pending emergency withdrawal, keyed by escrow order_id.
     /// Stores the Vec<Address> of admins that have approved.
     EWA(String),
+    /// Global emergency flag suspending all merchant activity (issue #1674).
+    AllMerchantsSuspended,
 }
 
 /// The schema version this binary was compiled against.
@@ -286,6 +288,25 @@ pub fn get_paused(env: &Env) -> bool {
 
 pub fn set_paused(env: &Env, paused: bool) {
     env.storage().instance().set(&DataKey::Paused, &paused);
+}
+
+// ── Global merchant suspension (issue #1674) ──────────────────────────────────
+
+/// Returns `true` if all merchant activity has been globally suspended.
+/// Defaults to `false` when the flag has never been set.
+pub fn get_all_merchants_suspended(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::AllMerchantsSuspended)
+        .unwrap_or(false)
+}
+
+/// Set or clear the global merchant suspension flag and extend the instance TTL.
+pub fn set_all_merchants_suspended(env: &Env, suspended: bool) {
+    env.storage()
+        .instance()
+        .set(&DataKey::AllMerchantsSuspended, &suspended);
+    extend_instance_ttl(env);
 }
 
 // ── Cleanup period ────────────────────────────────────────────────────────────

@@ -121,6 +121,9 @@ pub enum PaymentError {
     CommitmentNotFound = 85,
     CommitmentExpired = 86,
     CommitmentHashMismatch = 87,
+    /// All merchant activity is halted due to a global emergency suspension.
+    /// Remediation: An admin must call `lift_global_suspension` to resume merchant operations.
+    GlobalSuspension = 88,
     Reentrancy = 90,
     Overflow = 91,
 
