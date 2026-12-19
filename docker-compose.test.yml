@@ -49,6 +49,14 @@ services:
   #   POST /mock/contract/approve_refund       – simulate approve_refund
   #   POST /mock/contract/execute_refund       – simulate execute_refund
   #   GET  /mock/contract/get_refund           – read refund state
+  #   POST /mock/contract/create_escrow        – simulate create_escrow
+  #   POST /mock/contract/release_escrow       – simulate release_escrow
+  #   POST /mock/contract/cancel_escrow        – simulate cancel_escrow
+  #   GET  /mock/contract/get_escrow           – read escrow state
+  #   POST /mock/seed/escrow                   – seed an escrow record
+  #
+  # The mock API is reachable from the Playwright run at http://localhost:8080
+  # (and from other compose services at http://mock-contract:8080).
   # ---------------------------------------------------------------------------
   mock-contract:
     image: node:20-alpine
@@ -78,6 +86,10 @@ services:
     command: npx serve . -p 3000 --no-clipboard
     ports:
       - "3000:3000"
+    environment:
+      STELLAR_HORIZON_URL: "http://stellar:8000"
+      STELLAR_RPC_URL: "http://stellar:8000/soroban/rpc"
+      MOCK_CONTRACT_URL: "http://mock-contract:8080"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3000"]
       interval: 5s

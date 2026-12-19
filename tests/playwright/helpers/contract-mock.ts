@@ -37,6 +37,18 @@ export interface MockRefund {
   initiator: string;
 }
 
+export interface MockEscrow {
+  escrow_id: string;
+  order_id: string;
+  payer_address: string;
+  merchant_address: string;
+  amount: number;
+  token_address: string;
+  unlock_at: number; // Unix timestamp
+  status: "Pending" | "Released" | "Cancelled";
+  funds_returned: boolean;
+}
+
 // ── API helpers ───────────────────────────────────────────────────────────────
 
 /** Seed the mock contract state with a completed payment. */
@@ -136,6 +148,89 @@ export async function getRefund(
     throw new Error(`get_refund failed: ${res.status()} ${await res.text()}`);
   }
   return res.json() as Promise<MockRefund>;
+}
+
+/** Seed an escrow record in the mock state. */
+export async function seedEscrow(
+  request: APIRequestContext,
+  escrow: MockEscrow
+): Promise<void> {
+  const res = await request.post(`${API_URL}/mock/seed/escrow`, {
+    data: escrow,
+  });
+  if (!res.ok()) {
+    throw new Error(
+      `Failed to seed escrow: ${res.status()} ${await res.text()}`
+    );
+  }
+}
+
+/** Create an escrow via the mock API (simulates payer action). */
+export async function createEscrow(
+  request: APIRequestContext,
+  opts: {
+    escrow_id: string;
+    order_id: string;
+    payer_address: string;
+    merchant_address: string;
+    amount: number;
+    token_address: string;
+    unlock_at: number;
+    caller: string;
+  }
+): Promise<void> {
+  const res = await request.post(`${API_URL}/mock/contract/create_escrow`, {
+    data: opts,
+  });
+  if (!res.ok()) {
+    throw new Error(
+      `create_escrow failed: ${res.status()} ${await res.text()}`
+    );
+  }
+}
+
+/** Release an escrow via the mock API (simulates merchant action). */
+export async function releaseEscrow(
+  request: APIRequestContext,
+  opts: { escrow_id: string; caller: string }
+): Promise<void> {
+  const res = await request.post(`${API_URL}/mock/contract/release_escrow`, {
+    data: opts,
+  });
+  if (!res.ok()) {
+    throw new Error(
+      `release_escrow failed: ${res.status()} ${await res.text()}`
+    );
+  }
+}
+
+/** Cancel an escrow via the mock API (simulates payer action before unlock_at). */
+export async function cancelEscrow(
+  request: APIRequestContext,
+  opts: { escrow_id: string; caller: string }
+): Promise<void> {
+  const res = await request.post(`${API_URL}/mock/contract/cancel_escrow`, {
+    data: opts,
+  });
+  if (!res.ok()) {
+    throw new Error(
+      `cancel_escrow failed: ${res.status()} ${await res.text()}`
+    );
+  }
+}
+
+/** Fetch the current escrow state from the mock. */
+export async function getEscrow(
+  request: APIRequestContext,
+  escrow_id: string
+): Promise<MockEscrow> {
+  const res = await request.get(
+    `${API_URL}/mock/contract/get_escrow?escrow_id=${escrow_id}`
+  );
+  if (!res.ok()) {
+    throw new Error(`get_escrow failed: ${res.status()} ${await res.text()}`);
+  }
+  return res.json() as Promise<MockEscrow>;
 }
 
 /** Reset all mock state between tests. */
