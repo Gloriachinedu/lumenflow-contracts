@@ -34,6 +34,19 @@ export namespace MerchantCategory {
   }
 }
 
+/**
+ * @description A registered merchant account as returned by the smart contract.
+ * @property {string} address - Stellar address of the merchant's registered wallet.
+ * @property {string} name - Human-readable merchant name.
+ * @property {string} description - Short description of the merchant's business.
+ * @property {string} contactInfo - Contact details (email, URL, etc.).
+ * @property {MerchantCategory} category - Business category of the merchant.
+ * @property {boolean} active - Whether the merchant is currently accepting payments.
+ * @property {boolean} verified - Whether the merchant has been verified by an admin.
+ * @property {bigint} registeredAt - Ledger timestamp (seconds) of registration.
+ * @property {bigint} totalReceived - Cumulative amount received across all payments.
+ * @property {bigint | null} [maxPaymentAmount] - Optional maximum payment amount enforced during `process_payment`. Maps the Rust `Option<i128>`; `null`/`undefined` means no limit.
+ */
 export interface Merchant {
   address: string;
   name: string;
@@ -52,8 +65,9 @@ export interface Merchant {
 }
 
 /**
- * Arguments for the `set_merchant_payment_limit` admin entrypoint.
- * `limit` of `null` clears the limit (no maximum).
+ * @description Arguments for the `set_merchant_payment_limit` admin entrypoint.
+ * @property {string} merchant - Address of the merchant whose limit is being set.
+ * @property {bigint | null} limit - Maximum payment amount; `null` clears the limit (no maximum).
  */
 export interface SetMerchantPaymentLimitArgs {
   merchant: string;
@@ -61,11 +75,21 @@ export interface SetMerchantPaymentLimitArgs {
 }
 
 /**
- * Merchant profile as stored by the smart contract.
- *
- * `refundWindowSecs` is the merchant-specific refund window in seconds.
- * When omitted (or `undefined`), the contract falls back to the global
- * default refund window.  Mirrors the Rust `MerchantProfile` struct.
+ * @description Merchant profile as stored by the smart contract.
+ * `refundWindowSecs` is the merchant-specific refund window in seconds; when
+ * omitted (or `undefined`), the contract falls back to the global default
+ * refund window. Mirrors the Rust `MerchantProfile` struct.
+ * @property {string} address - Stellar address of the merchant's registered wallet.
+ * @property {string} name - Human-readable merchant name.
+ * @property {string} description - Short description of the merchant's business.
+ * @property {string} contactInfo - Contact details (email, URL, etc.).
+ * @property {MerchantCategory} category - Business category of the merchant.
+ * @property {boolean} active - Whether the merchant is currently accepting payments.
+ * @property {boolean} verified - Whether the merchant has been verified by an admin.
+ * @property {bigint} registeredAt - Ledger timestamp (seconds) of registration.
+ * @property {bigint} totalReceived - Cumulative amount received across all payments.
+ * @property {bigint} [refundWindowSecs] - Merchant-specific refund window in seconds.
+ * @property {string | null} [payoutAddress] - Optional settlement address that receives payment transfers instead of `address`. `null`/`undefined` means payments go to `address`.
  */
 export interface MerchantProfile {
   address: string;
@@ -78,25 +102,86 @@ export interface MerchantProfile {
   registeredAt: bigint;
   totalReceived: bigint;
   refundWindowSecs?: bigint;
+  payoutAddress?: string | null;
 }
 
 /**
- * Arguments for the `set_refund_window` contract entrypoint.
- *
+ * @description Arguments for the `set_refund_window` contract entrypoint.
  * Callable by the merchant to configure their own refund period.
- * `refundWindowSecs` must be a non-negative number of seconds.
+ * @property {string} merchant - Address of the merchant configuring the window.
+ * @property {bigint} refundWindowSecs - Non-negative refund window in seconds.
  */
 export interface SetRefundWindowArgs {
   merchant: string;
   refundWindowSecs: bigint;
 }
 
+/**
+ * @description Arguments for the `set_payout_address` contract entrypoint.
+ * Callable by the merchant to configure a separate settlement address.
+ * @property {string} merchant - Address of the merchant configuring the payout address.
+ * @property {string | null} payoutAddress - Settlement address to receive payments; `null` clears the override and reverts to the merchant address.
+ */
+export interface SetPayoutAddressArgs {
+  merchant: string;
+  payoutAddress: string | null;
+}
+
+/**
+ * @description Arguments for the `get_payment_by_external_id` contract entrypoint.
+ * @property {string} merchant - Address of the merchant that owns the payment.
+ * @property {string} externalId - Merchant-side external order identifier.
+ */
+export interface GetPaymentByExternalIdArgs {
+  merchant: string;
+  externalId: string;
+}
+
+/**
+ * @description Arguments for the `process_payment` contract entrypoint.
+ * @property {string} orderId - Unique LumenFlow order identifier.
+ * @property {string} merchantAddress - Address of the merchant receiving the payment.
+ * @property {string} tokenAddress - Address of the token being transferred.
+ * @property {bigint} amount - Payment amount in token base units.
+ * @property {string} memo - Free-form memo attached to the payment.
+ * @property {string | null} [externalId] - Optional merchant-side external order identifier, indexed for lookup via `get_payment_by_external_id`.
+ */
+export interface ProcessPaymentArgs {
+  orderId: string;
+  merchantAddress: string;
+  tokenAddress: string;
+  amount: bigint;
+  memo: string;
+  externalId?: string | null;
+}
+
+/**
+ * @description Lifecycle status of a payment order.
+ */
 export enum PaymentStatus {
+  /** Payment completed in full with no refunds. */
   Completed = "Completed",
+  /** Payment completed and partially refunded. */
   PartiallyRefunded = "PartiallyRefunded",
+  /** Payment completed and fully refunded. */
   FullyRefunded = "FullyRefunded",
 }
 
+/**
+ * @description A payment order as stored by the smart contract.
+ * @property {string} orderId - Unique LumenFlow order identifier.
+ * @property {string} merchantAddress - Address of the merchant that received the payment.
+ * @property {string} payer - Stellar address of the payer.
+ * @property {string} token - Address of the token used for payment.
+ * @property {bigint} amount - Payment amount in token base units.
+ * @property {PaymentStatus} status - Current lifecycle status of the payment.
+ * @property {bigint} paidAt - Ledger timestamp (seconds) when the payment was made.
+ * @property {bigint} refundedAmount - Cumulative amount refunded so far.
+ * @property {string} memo - Free-form memo attached to the payment.
+ * @property {string[]} [tags] - Optional merchant-defined tags for filtering.
+ * @property {string} [note] - Optional internal note attached to the payment.
+ * @property {string | null} [externalId] - Optional merchant-side external order identifier (e.g. Shopify/SAP order ID).
+ */
 export interface PaymentOrder {
   orderId: string;
   merchantAddress: string;
@@ -109,8 +194,18 @@ export interface PaymentOrder {
   memo: string;
   tags?: string[];
   note?: string;
+  externalId?: string | null;
 }
 
+/**
+ * @description Compact summary of a payment, used in events and listings.
+ * @property {string} orderId - Unique LumenFlow order identifier.
+ * @property {string} merchantAddress - Address of the merchant that received the payment.
+ * @property {bigint} amount - Payment amount in token base units.
+ * @property {string} token - Address of the token used for payment.
+ * @property {PaymentStatus} status - Current lifecycle status of the payment.
+ * @property {bigint} paidAt - Ledger timestamp (seconds) when the payment was made.
+ */
 export interface PaymentSummary {
   orderId: string;
   merchantAddress: string;
@@ -120,6 +215,15 @@ export interface PaymentSummary {
   paidAt: bigint;
 }
 
+/**
+ * @description A payment request created by a merchant for a payer to fulfil.
+ * @property {string} requestId - Unique identifier of the payment request.
+ * @property {string} merchant - Address of the merchant requesting payment.
+ * @property {string} token - Address of the requested token.
+ * @property {bigint} amount - Requested amount in token base units.
+ * @property {string} memo - Free-form memo attached to the request.
+ * @property {bigint} expiresAt - Ledger timestamp (seconds) after which the request expires.
+ */
 export interface PaymentRequest {
   requestId: string;
   merchant: string;
@@ -129,6 +233,16 @@ export interface PaymentRequest {
   expiresAt: bigint;
 }
 
+/**
+ * @description A single signed item in a batch payment submission.
+ * @property {string} orderId - Unique LumenFlow order identifier.
+ * @property {string} merchantAddress - Address of the merchant receiving the payment.
+ * @property {string} tokenAddress - Address of the token being transferred.
+ * @property {bigint} amount - Payment amount in token base units.
+ * @property {string} memo - Free-form memo attached to the payment.
+ * @property {Buffer} signature - Payer's signature over the payment item.
+ * @property {Buffer} merchantPublicKey - Merchant's public key used to verify the signature.
+ */
 export interface BatchPaymentItem {
   orderId: string;
   merchantAddress: string;
@@ -139,14 +253,32 @@ export interface BatchPaymentItem {
   merchantPublicKey: Buffer;
 }
 
+/**
+ * @description Lifecycle status of a refund request.
+ */
 export enum RefundStatus {
+  /** Refund requested but not yet reviewed. */
   Pending = "Pending",
+  /** Refund approved by the merchant, awaiting execution. */
   Approved = "Approved",
+  /** Refund rejected by the merchant. */
   Rejected = "Rejected",
+  /** Refund executed and funds returned to the payer. */
   Completed = "Completed",
+  /** Refund disputed by the payer or merchant. */
   Disputed = "Disputed",
 }
 
+/**
+ * @description A refund record as stored by the smart contract.
+ * @property {string} refundId - Unique identifier of the refund.
+ * @property {string} orderId - Order identifier the refund applies to.
+ * @property {string} initiator - Address of the party that initiated the refund.
+ * @property {bigint} amount - Refund amount in token base units.
+ * @property {string} reason - Human-readable reason for the refund.
+ * @property {RefundStatus} status - Current lifecycle status of the refund.
+ * @property {bigint} createdAt - Ledger timestamp (seconds) when the refund was created.
+ */
 export interface RefundRecord {
   refundId: string;
   orderId: string;
@@ -157,11 +289,24 @@ export interface RefundRecord {
   createdAt: bigint;
 }
 
+/**
+ * @description Outcome of a dispute resolution.
+ */
 export enum DisputeOutcome {
+  /** Dispute resolved in favour of the payer. */
   FavorPayer = "FavorPayer",
+  /** Dispute resolved in favour of the merchant. */
   FavorMerchant = "FavorMerchant",
 }
 
+/**
+ * @description A dispute record as stored by the smart contract.
+ * @property {string} refundId - Refund identifier the dispute relates to.
+ * @property {string} payer - Address of the payer involved in the dispute.
+ * @property {string} evidence - Evidence submitted to support the dispute.
+ * @property {DisputeOutcome} [outcome] - Resolution outcome, if the dispute has been resolved.
+ * @property {bigint} createdAt - Ledger timestamp (seconds) when the dispute was opened.
+ */
 export interface DisputeRecord {
   refundId: string;
   payer: string;
@@ -170,6 +315,19 @@ export interface DisputeRecord {
   createdAt: bigint;
 }
 
+/**
+ * @description A multisig payment awaiting or having collected signatures.
+ * @property {string} paymentId - Unique identifier of the multisig payment.
+ * @property {string} merchantAddress - Address of the merchant receiving the payment.
+ * @property {string} token - Address of the token being transferred.
+ * @property {bigint} amount - Payment amount in token base units.
+ * @property {number} requiredSignatures - Number of signatures required for execution.
+ * @property {string[]} signers - Addresses of the authorised signers.
+ * @property {Buffer[]} signatures - Collected signatures.
+ * @property {string[]} signedBy - Addresses that have already signed.
+ * @property {boolean} executed - Whether the payment has been executed.
+ * @property {bigint} createdAt - Ledger timestamp (seconds) when the payment was created.
+ */
 export interface MultisigPayment {
   paymentId: string;
   merchantAddress: string;
@@ -183,23 +341,50 @@ export interface MultisigPayment {
   createdAt: bigint;
 }
 
+/**
+ * @description Field by which payment listings can be sorted.
+ */
 export enum SortField {
+  /** Sort by payment date. */
   Date = "Date",
+  /** Sort by payment amount. */
   Amount = "Amount",
 }
 
+/**
+ * @description Direction of sorting for payment listings.
+ */
 export enum SortOrder {
+  /** Ascending order (oldest/smallest first). */
   Ascending = "Ascending",
+  /** Descending order (newest/largest first). */
   Descending = "Descending",
 }
 
+/**
+ * @description Filter for payment status in payment listings.
+ */
 export enum StatusFilter {
+  /** Match payments of any status. */
   Any = "Any",
+  /** Match only completed payments. */
   Completed = "Completed",
+  /** Match only partially refunded payments. */
   PartiallyRefunded = "PartiallyRefunded",
+  /** Match only fully refunded payments. */
   FullyRefunded = "FullyRefunded",
 }
 
+/**
+ * @description Query filter for listing payments.
+ * @property {bigint} [dateStart] - Inclusive lower bound on payment timestamp.
+ * @property {bigint} [dateEnd] - Inclusive upper bound on payment timestamp.
+ * @property {bigint} [amountMin] - Inclusive minimum payment amount.
+ * @property {bigint} [amountMax] - Inclusive maximum payment amount.
+ * @property {string} [token] - Restrict to payments in this token.
+ * @property {StatusFilter} status - Required status filter.
+ * @property {string} [tag] - Restrict to payments carrying this tag.
+ */
 export interface PaymentFilter {
   dateStart?: bigint;
   dateEnd?: bigint;
@@ -222,6 +407,12 @@ export interface PaginatedPage<T> {
   total: number;
 }
 
+/**
+ * @description A page of payment orders returned by a paginated listing.
+ * @property {PaymentOrder[]} payments - Payment orders in this page.
+ * @property {string | null} [nextCursor] - Cursor for the next page, or `null` when there are no more pages.
+ * @property {number} total - Total number of payments matching the query.
+ */
 export interface PaymentPage {
   payments: PaymentOrder[];
   nextCursor?: string | null;
@@ -273,6 +464,14 @@ export interface SubscribeOptions {
   intervalMs?: number;
 }
 
+/**
+ * @description Aggregate protocol-wide statistics.
+ * @property {number} totalPayments - Total number of payments processed.
+ * @property {bigint} totalVolume - Total payment volume across all tokens.
+ * @property {number} totalRefunds - Total number of refunds processed.
+ * @property {bigint} totalRefundVolume - Total refunded volume across all tokens.
+ * @property {number} activeMerchants - Number of currently active merchants.
+ */
 export interface GlobalStats {
   totalPayments: number;
   totalVolume: bigint;
@@ -281,12 +480,27 @@ export interface GlobalStats {
   activeMerchants: number;
 }
 
+/**
+ * @description Reason a payment or account was flagged as suspicious activity.
+ */
 export enum SuspiciousActivityReason {
+  /** A single payment exceeded the large-payment threshold. */
   LargePayment = 1,
+  /** Multiple refunds occurred in a short time window. */
   RapidRefunds = 2,
+  /** Many authentication failures were recorded. */
   ManyAuthFailures = 3,
 }
 
+/**
+ * @description A recurring subscription plan offered by a merchant.
+ * @property {string} planId - Unique identifier of the plan.
+ * @property {string} merchant - Address of the merchant offering the plan.
+ * @property {string} token - Address of the token charged by the plan.
+ * @property {bigint} amount - Amount charged per cycle in token base units.
+ * @property {bigint} intervalSecs - Billing interval in seconds.
+ * @property {number} maxCycles - Maximum number of billing cycles.
+ */
 export interface SubscriptionPlan {
   planId: string;
   merchant: string;
@@ -296,12 +510,28 @@ export interface SubscriptionPlan {
   maxCycles: number;
 }
 
+/**
+ * @description Lifecycle status of a subscription.
+ */
 export enum SubscriptionStatus {
+  /** Subscription is active and will be charged each cycle. */
   Active = "Active",
+  /** Subscription was cancelled by the subscriber or merchant. */
   Cancelled = "Cancelled",
+  /** Subscription reached its maximum number of cycles. */
   Completed = "Completed",
 }
 
+/**
+ * @description A subscriber's instance of a subscription plan.
+ * @property {string} subscriptionId - Unique identifier of the subscription.
+ * @property {string} planId - Identifier of the plan being subscribed to.
+ * @property {string} subscriber - Address of the subscriber.
+ * @property {number} cyclesCharged - Number of cycles charged so far.
+ * @property {bigint} lastChargedAt - Ledger timestamp (seconds) of the last charge.
+ * @property {SubscriptionStatus} status - Current lifecycle status of the subscription.
+ * @property {bigint} createdAt - Ledger timestamp (seconds) when the subscription was created.
+ */
 export interface Subscription {
   subscriptionId: string;
   planId: string;
@@ -345,7 +575,19 @@ export interface CrossAssetPaymentParams {
   minReceive: bigint;
 }
 
-/** Event emitted after a successful cross-asset payment conversion. */
+/**
+ * @description Event emitted after a successful cross-asset payment conversion.
+ * @property {string} orderId - Unique LumenFlow order identifier.
+ * @property {string} merchantAddress - Address of the merchant receiving the payment.
+ * @property {string} payer - Address of the payer.
+ * @property {string} sendAsset - Asset the payer sent.
+ * @property {bigint} sendAmount - Amount of `sendAsset` actually spent.
+ * @property {string} destAsset - Asset the merchant received.
+ * @property {bigint} destAmount - Amount of `destAsset` actually received.
+ * @property {number} exchangeRate - Exchange rate used, expressed as destAmount / sendAmount.
+ * @property {string[]} path - Intermediate assets used for the conversion path.
+ * @property {bigint} timestamp - Ledger timestamp (seconds) of the conversion.
+ */
 export interface CrossAssetPaymentEvent {
   orderId: string;
   merchantAddress: string;

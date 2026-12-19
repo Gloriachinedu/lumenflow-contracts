@@ -411,6 +411,118 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline-offset: 2px;
   box-shadow: none;
 }
+
+/* ── Virtual scrolling list / table ─────────────────────────────────────────── */
+/* Scroll container: fixed height so only visible rows are rendered. */
+.virtual-list {
+  position: relative;
+  overflow-y: auto;
+  overflow-x: hidden;
+  max-height: 60vh;
+  min-height: 200px;
+  border: 1px solid var(--color-border-light);
+  border-radius: 8px;
+  background: var(--color-surface);
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+/* Inner spacer: its height equals totalRows * rowHeight so the scrollbar
+   reflects the full list while only a window of rows exists in the DOM. */
+.virtual-list-spacer {
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+}
+
+/* Rendered window of rows, absolutely positioned at the current scroll offset. */
+.virtual-list-viewport {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  will-change: transform;
+}
+
+/* Fixed row height keeps offset math exact and prevents layout thrash. */
+.virtual-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  height: var(--virtual-row-height, 56px);
+  min-height: var(--virtual-row-height, 56px);
+  max-height: var(--virtual-row-height, 56px);
+  padding: 0 0.75rem;
+  border-bottom: 1px solid var(--color-border-rule);
+  font-size: 0.875rem;
+  color: var(--color-text);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  contain: layout style paint;
+}
+
+.virtual-row > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Header row for virtualized tables (sticky, not part of the scroll window). */
+.virtual-row-header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  height: var(--virtual-row-height, 56px);
+  padding: 0 0.75rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+  background: var(--color-surface-2);
+  border-bottom: 1px solid var(--color-border);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+/* Active (keyboard-focused) row — visible even when scrolled into view. */
+.virtual-row.is-active,
+.virtual-row[aria-selected="true"] {
+  background: var(--color-hover-primary);
+}
+
+.virtual-row:focus-visible,
+.virtual-row.is-active:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: -3px;
+  box-shadow: none;
+}
+
+.virtual-row:hover {
+  background: var(--color-surface-2);
+}
+
+/* Placeholder shown while rows are being measured/loaded. */
+.virtual-row-skeleton {
+  height: var(--virtual-row-height, 56px);
+  background: linear-gradient(90deg, var(--color-skeleton-from), var(--color-skeleton-to), var(--color-skeleton-from));
+  background-size: 200% 100%;
+  animation: lf-skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes lf-skeleton-shimmer {
+  0%   { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .virtual-row-skeleton {
+    animation: none !important;
+    background: var(--color-skeleton-from) !important;
+  }
+}
 =======
 
 /* ── Badges ─────────────────────────────────────────────────────────────────── */
