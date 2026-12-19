@@ -28,6 +28,7 @@ CONTRACT_ID=<your-contract-id> WEBHOOK_URL=https://your-backend.example.com/hook
 | `CURSOR`       |          | `now` (or last persisted cursor)           | Starting paging token                    |
 | `MAX_RETRIES`  |          | `5`                                        | Delivery attempts before giving up       |
 | `RETRY_BASE_MS`|          | `500`                                      | Initial back-off in milliseconds         |
+| `MAX_REQUEST_BODY_BYTES` | | `65536` (64 KB)                   | Largest accepted request body; bigger requests get HTTP 413 |
 
 ## Idempotency stores
 
