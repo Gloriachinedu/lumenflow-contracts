@@ -286,6 +286,34 @@
       </div>
       <p id="trend-empty" class="trend-empty" style="display:none;">No payment data available for the selected period.</p>
     </section>
+
+    <!-- ── Referral Program Summary (Issue #1668) ─────────────────────────── -->
+    <section id="referral-section" aria-labelledby="referral-heading">
+      <h2 id="referral-heading">Referral Program</h2>
+      <p class="section-desc">
+        Track merchants who registered using your referral code. Referral data is collected
+        off-chain for analytics only and is never written on-chain.
+      </p>
+
+      <div id="referral-panel" class="referral-panel" role="status" aria-live="polite" aria-busy="true">
+        <div class="referral-summary">
+          <div class="summary-card">
+            <span class="summary-label">Referral Count</span>
+            <span id="referral-count" class="summary-value">—</span>
+          </div>
+          <div class="summary-card">
+            <span class="summary-label">Referral Status</span>
+            <span id="referral-status" class="summary-value">—</span>
+          </div>
+        </div>
+
+        <p id="referral-loading" class="referral-loading">Loading referral data…</p>
+        <p id="referral-empty" class="empty" hidden>No referrals yet. Share your referral code during onboarding to start tracking.</p>
+        <p id="referral-error" class="referral-error" role="alert" hidden></p>
+
+        <div id="referral-list" class="referral-list" hidden></div>
+      </div>
+    </section>
   </main>
 
   <!-- Wallet modal -->

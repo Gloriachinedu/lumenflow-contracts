@@ -15,7 +15,8 @@ silent no-op** — onboarding works exactly as before and nothing is collected.
 
 Related: [Merchant Onboarding Guide](merchant-onboarding.md) ·
 [Monitoring Guide](monitoring.md) · [Events Reference](events-reference.md) ·
-[Privacy Policy](../PRIVACY.md)
+[Privacy Policy](../PRIVACY.md) (see "Referral data" for how optional
+referral codes are handled)
 
 ---
 
@@ -86,15 +87,40 @@ raw funnel events).
 | `wallet_connected` | Wallet address obtained (or demo selected) | `provider`, `is_demo` |
 | `wallet_connect_failed` | Connect rejected or provider missing | `provider`, `reason` |
 | `business_details_validation_failed` | Step 3 **Continue** with invalid fields | `fields` (subset of `name`,`description`,`email`,`category`) |
-| `merchant_registration_submitted` | **Register Merchant** clicked | `is_demo` |
-| `merchant_registration_succeeded` | Registration confirmed | `is_demo`, `duration_ms` |
+| `merchant_registration_submitted` | **Register Merchant** clicked | `is_demo`, `has_referral_code` |
+| `merchant_registration_succeeded` | Registration confirmed | `is_demo`, `duration_ms`, `has_referral_code` |
 | `merchant_registration_failed` | Registration threw / rejected | `is_demo`, `reason` |
-| `onboarding_completed` | Step 5 reached | `duration_ms`, `is_demo` |
+| `referral_code_entered` | Optional referral code field changed to a non-empty value (debounced, fires once per distinct value) | `code_length` |
+| `referral_code_applied` | Referral code accepted by the off-chain registration endpoint | `code_length`, `referrer_known` |
+| `referral_code_rejected` | Referral code rejected (unknown, self-referral, or malformed) | `reason` |
+| `onboarding_completed` | Step 5 reached | `duration_ms`, `is_demo`, `has_referral_code` |
 | `onboarding_abandoned` | Tab hidden/closed before step 5 (`pagehide`) | `step`, `stage` |
 
 `reason` values currently emitted: `extension_not_found`,
-`provider_unavailable`, `connection_rejected`, `submit_error`. Treat the set as
+`provider_unavailable`, `connection_rejected`, `submit_error`,
+`referral_unknown`, `referral_self`, `referral_malformed`. Treat the set as
 open — clamp and bucket unknown values downstream.
+
+### Referral code privacy boundary
+
+The referral code is **off-chain only** and is never written to the ledger,
+never included in a contract call, and never emitted in an analytics event.
+
+- The raw code is **not** an allow-listed property. Only `has_referral_code`
+  (boolean), `code_length` (integer, clamped to 0–64), and `referrer_known`
+  (boolean) are emitted. A `referral_code` key is on the PII deny-list and is
+  stripped before dispatch, exactly like `email` or `wallet_address`.
+- The code is submitted once, over HTTPS, to the off-chain registration
+  endpoint, which resolves it to a referring merchant id server-side. The
+  client never learns or emits the referrer's identity.
+- Self-referral (a merchant entering their own code) is rejected server-side
+  and reported only as `referral_code_rejected` with `reason=referral_self`.
+- Referral codes are treated as **pseudonymous identifiers**: they are stored
+  hashed (e.g. HMAC-SHA-256 with a deployment secret) in the analytics store,
+  and the raw code is retained only in the registration record for the
+  lifetime of the referral relationship. See
+  [Privacy Policy](../PRIVACY.md) → "Referral data".
+=======
 
 ---
 
@@ -116,6 +142,29 @@ keyed by `funnel_id`. "Sessions" = distinct `funnel_id` with an
 | **Median registration latency** | Perceived confirmation wait | `median(merchant_registration_succeeded.props.duration_ms)` |
 | **Abandonment rate by stage** | Where sessions are lost | `count(onboarding_abandoned by stage) / count(onboarding_started)` |
 | **Demo share** | Fraction using demo wallet | `count(wallet_connected where is_demo) / count(wallet_connected)` |
+| **Referral attribution rate** | Share of completed onboardings that carried a referral code | `count(onboarding_completed where has_referral_code) / count(onboarding_completed)` |
+| **Referral code acceptance rate** | Entered codes that resolve to a known referrer | `count(referral_code_applied) / count(referral_code_entered)` |
+| **Referral rejection rate** | Entered codes rejected (unknown / self / malformed) | `count(referral_code_rejected) / count(referral_code_entered)` |
+| **Referral conversion rate** | Referred sessions that finish onboarding | `count(onboarding_completed where has_referral_code) / count(onboarding_started where has_referral_code)` |
+| **Referrals per referring merchant** | Referral count shown on the referring merchant's dashboard | `count(distinct funnel_id with referral_code_applied and onboarding_completed) grouped by referrer_id` |
+| **Referral status breakdown** | Status shown on the referring merchant's dashboard | `count(referrals grouped by status)` where status ∈ `pending` (code applied, onboarding not complete), `completed` (onboarding completed), `rejected` |
+
+### Referral aggregation & retention
+
+- **Aggregation.** Referral metrics are computed **server-side** from the
+  off-chain registration record joined to the hashed referral code; the
+  client-side funnel events above are used only for attribution rates and
+  conversion. The referring merchant's dashboard reads a pre-aggregated
+  `referrals_by_merchant` rollup (counts per status, refreshed at most hourly)
+  and never sees the referred merchant's identity, wallet, or business details.
+- **Retention.** Raw referral funnel events follow the standard ≤ 180-day
+  retention window. The hashed referral code and the referral status rollup are
+  retained for the lifetime of the referring merchant's account so the
+  dashboard count remains accurate; on account deletion the rollup is
+  anonymised (referrer id removed) within 30 days.
+- **No on-chain footprint.** Referral attribution is never written to the
+  ledger and does not affect `lumenflow_merchants_registered_total` or any
+  other contract-derived metric in §7.
 
 ### Funnel table (example layout)
 
@@ -194,7 +243,9 @@ submission.
 | Sink throws | Caught and logged via `console.warn`; onboarding unaffected. |
 | Unknown event name | Dropped; `OnboardingAnalytics.droppedCount()` incremented. |
 | Invalid / out-of-range prop (`step` = 9, bad `provider`) | That prop is stripped; the event is still sent without it. |
-| PII-shaped prop key (`email`, `wallet_address`, …) | Stripped before dispatch. |
+| PII-shaped prop key (`email`, `wallet_address`, `referral_code`, …) | Stripped before dispatch. |
+| Referral code entered | Only `code_length` / `has_referral_code` emitted; raw code sent solely to the off-chain registration endpoint. |
+| Referral code rejected (unknown / self / malformed) | `referral_code_rejected` emitted with bucketed `reason`; onboarding continues without a referral. |
 | `sessionStorage` unavailable (private mode) | `funnel_id` falls back to an in-memory random id; no crash. |
 | `crypto.randomUUID` unavailable | Falls back to a timestamp+random id. |
 | Double `start()` | Second call is ignored; `onboarding_started` fires once per session. |
