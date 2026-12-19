@@ -91,6 +91,29 @@
       overflow-x: auto;
     }
 
+    /* ── Virtual scrolling (issue #1695) ───────────────────────────────── */
+    .virtual-scroll {
+      position: relative;
+      max-height: 60vh;
+      overflow-y: auto;
+      overflow-x: hidden;
+      -webkit-overflow-scrolling: touch;
+      will-change: scroll-position;
+    }
+    .virtual-scroll:focus-visible { outline: 2px solid #6c47ff; outline-offset: -2px; }
+    .virtual-scroll table { table-layout: fixed; }
+    .virtual-scroll thead th { position: sticky; top: 0; z-index: 2; background: #fff; }
+    .virtual-scroll tbody tr.virtual-row { height: 3.3rem; }
+    .virtual-scroll tbody td { height: 3.3rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .virtual-spacer td { padding: 0; border: none; height: 0; }
+    .virtual-scroll tbody tr.virtual-row:focus-visible,
+    .virtual-scroll tbody tr.virtual-row[aria-selected="true"] { background: #f0ecff; outline: 2px solid #6c47ff; outline-offset: -2px; }
+    .virtual-scroll .virtual-row { cursor: pointer; }
+    @media (prefers-color-scheme: dark) {
+      .virtual-scroll thead th { background: #1e2230; }
+      .virtual-scroll tbody tr.virtual-row[aria-selected="true"] { background: #2a2440; }
+    }
+
     table {
       width: 100%;
       border-collapse: collapse;
@@ -432,6 +455,8 @@
 
 <!-- Desktop table -->
 <div class="table-wrap">
+  <div class="virtual-scroll" id="table-scroll" tabindex="0" role="region" aria-label="Scrollable payment history table" aria-describedby="virtual-list-hint">
+    <span id="virtual-list-hint" class="sr-only">Use the Up and Down arrow keys to move between payment rows.</span>
   <table id="history-table" aria-label="Payment history">
     <caption class="sr-only">Payment history records, sortable by column</caption>
     <thead>
@@ -451,6 +476,7 @@
       <tr class="skeleton-row" aria-hidden="true"><td><span class="skeleton-line"></span></td><td><span class="skeleton-line"></span></td><td><span class="skeleton-line short"></span></td><td><span class="skeleton-line short"></span></td><td><span class="skeleton-line short"></span></td></tr>
     </tbody>
   </table>
+  </div>
 </div>
 
 <!-- Mobile cards -->
@@ -486,6 +512,7 @@
 </main>
 
 <script src="payment-history.js"></script>
+<script src="virtual-list.js"></script>
 <script src="filter-keyboard.js"></script>
 <script>
   if ('serviceWorker' in navigator) {

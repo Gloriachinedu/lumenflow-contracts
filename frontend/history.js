@@ -190,6 +190,7 @@ const SKELETON_WIDTHS = [
 ];
 
 function renderSkeletonRows() {
+  teardownVirtualScaffold();
   const body = document.getElementById('history-body');
   body.innerHTML = '';
   body.className = 'skeleton-body';
@@ -225,6 +226,7 @@ function showError(msg) {
   document.getElementById('history-table').style.display = 'none';
   document.getElementById('empty-state').style.display   = 'none';
   // Clear skeleton rows so they are not present in the DOM while error shows
+  teardownVirtualScaffold();
   const body = document.getElementById('history-body');
   body.innerHTML = '';
   body.className = '';
@@ -236,70 +238,244 @@ function showTable() {
   // skeleton rows are cleared by renderRows()
 }
 
+// ── Virtual scrolling ───────────────────────────────────────────────────────
+// Only the rows inside the viewport (plus a small overscan buffer) are ever
+// mounted in the DOM, so node count stays constant regardless of list size.
+const VIRTUAL_ROW_HEIGHT = 48;
+const VIRTUAL_OVERSCAN   = 5;
+
+const virtualState = {
+  payments: [],
+  currencyMode: 'native',
+  start: 0,
+  end: 0,
+  activeIndex: -1,
+  scrollEl: null,
+  spacer: null,
+  rowsEl: null,
+  rafId: 0,
+};
+
+function getCurrencyMode() {
+  const toggle = document.getElementById('currency-display-toggle');
+  return toggle ? toggle.value : 'native';
+}
+
+function ensureVirtualScaffold() {
+  const body = document.getElementById('history-body');
+  if (!body) return null;
+  if (virtualState.scrollEl && virtualState.scrollEl.isConnected) {
+    return virtualState.scrollEl;
+  }
+
+  // The table body becomes a fixed-height scroll container. A spacer row
+  // reserves the full scroll height and the rows container holds only the
+  // currently visible window of <tr> elements.
+  body.innerHTML = '';
+  body.className = 'virtual-body';
+
+  const scrollEl = document.createElement('div');
+  scrollEl.className = 'virtual-scroll';
+  scrollEl.tabIndex = 0;
+  scrollEl.setAttribute('role', 'region');
+  scrollEl.setAttribute('aria-label', 'Payment history list');
+
+  const spacer = document.createElement('div');
+  spacer.className = 'virtual-spacer';
+
+  const rowsEl = document.createElement('div');
+  rowsEl.className = 'virtual-rows';
+  rowsEl.setAttribute('role', 'rowgroup');
+
+  scrollEl.appendChild(spacer);
+  scrollEl.appendChild(rowsEl);
+  body.appendChild(scrollEl);
+
+  scrollEl.addEventListener('scroll', () => scheduleVirtualRender(), { passive: true });
+  scrollEl.addEventListener('keydown', handleVirtualKeydown);
+
+  virtualState.scrollEl = scrollEl;
+  virtualState.spacer   = spacer;
+  virtualState.rowsEl   = rowsEl;
+  return scrollEl;
+}
+
+function teardownVirtualScaffold() {
+  if (virtualState.rafId) {
+    cancelAnimationFrame(virtualState.rafId);
+    virtualState.rafId = 0;
+  }
+  virtualState.scrollEl = null;
+  virtualState.spacer   = null;
+  virtualState.rowsEl   = null;
+  virtualState.start    = 0;
+  virtualState.end      = 0;
+  virtualState.activeIndex = -1;
+}
+
+function scheduleVirtualRender() {
+  if (virtualState.rafId) return;
+  virtualState.rafId = requestAnimationFrame(() => {
+    virtualState.rafId = 0;
+    renderVirtualWindow();
+  });
+}
+
+function buildPaymentRow(p, index) {
+  const currencyMode = virtualState.currencyMode;
+  const amountDisplay = currencyMode === 'xlm'
+    ? convertToXlm(p.amount, p.token)
+    : formatTokenAmount(p.amount, p.token);
+  const tr = document.createElement('tr');
+  tr.className = 'virtual-row';
+  tr.dataset.index = String(index);
+  tr.style.height = `${VIRTUAL_ROW_HEIGHT}px`;
+  tr.setAttribute('role', 'row');
+  if (index === virtualState.activeIndex) tr.classList.add('virtual-row-active');
+
+  // Date
+  const dateTd = document.createElement('td');
+  dateTd.dataset.label = 'Date';
+  dateTd.textContent = formatDate(p.paid_at);
+  tr.appendChild(dateTd);
+
+  // Order ID — untrusted, rendered via textContent only
+  const orderTd = document.createElement('td');
+  orderTd.dataset.label = 'Order ID';
+  const orderCode = document.createElement('code');
+  orderCode.textContent = p.order_id ?? '';
+  orderTd.appendChild(orderCode);
+  appendCopyButton(orderTd, p.order_id, 'Copy order ID');
+  tr.appendChild(orderTd);
+
+  // Merchant — untrusted, rendered via textContent only
+  const merchantTd = document.createElement('td');
+  merchantTd.dataset.label = 'Merchant';
+  const merchantCode = document.createElement('code');
+  const merchantAddress = p.merchant_address ?? '';
+  merchantCode.title = merchantAddress;
+  merchantCode.textContent = `${merchantAddress.slice(0, 8)}\u2026`;
+  merchantTd.appendChild(merchantCode);
+  appendCopyButton(merchantTd, merchantAddress, 'Copy address');
+  if (p.merchant_verified) {
+    merchantTd.appendChild(createVerifiedBadge());
+  }
+  tr.appendChild(merchantTd);
+
+  // Amount
+  const amountTd = document.createElement('td');
+  amountTd.dataset.label = 'Amount';
+  amountTd.className = 'amount-cell';
+  amountTd.textContent = amountDisplay;
+  tr.appendChild(amountTd);
+
+  // Status — untrusted, rendered via textContent only
+  const statusTd = document.createElement('td');
+  statusTd.dataset.label = 'Status';
+  statusTd.appendChild(createStatusBadge(p.status));
+  tr.appendChild(statusTd);
+
+  return tr;
+}
+
+function renderVirtualWindow() {
+  const { payments, scrollEl, spacer, rowsEl } = virtualState;
+  if (!scrollEl || !spacer || !rowsEl) return;
+
+  const total = payments.length;
+  const viewportHeight = scrollEl.clientHeight || VIRTUAL_ROW_HEIGHT * 10;
+  const scrollTop = scrollEl.scrollTop;
+
+  const firstVisible = Math.floor(scrollTop / VIRTUAL_ROW_HEIGHT);
+  const visibleCount = Math.ceil(viewportHeight / VIRTUAL_ROW_HEIGHT);
+  const start = Math.max(0, firstVisible - VIRTUAL_OVERSCAN);
+  const end = Math.min(total, firstVisible + visibleCount + VIRTUAL_OVERSCAN);
+
+  spacer.style.height = `${total * VIRTUAL_ROW_HEIGHT}px`;
+
+  // Skip DOM work when the visible window has not changed.
+  if (start === virtualState.start && end === virtualState.end && rowsEl.childElementCount === end - start) {
+    return;
+  }
+  virtualState.start = start;
+  virtualState.end = end;
+
+  const fragment = document.createDocumentFragment();
+  for (let i = start; i < end; i++) {
+    fragment.appendChild(buildPaymentRow(payments[i], i));
+  }
+  rowsEl.innerHTML = '';
+  rowsEl.appendChild(fragment);
+  // Offset the window so it sits at the correct scroll position.
+  rowsEl.style.transform = `translateY(${start * VIRTUAL_ROW_HEIGHT}px)`;
+}
+
+function scrollIndexIntoView(index) {
+  const { scrollEl, payments } = virtualState;
+  if (!scrollEl || index < 0 || index >= payments.length) return;
+  const top = index * VIRTUAL_ROW_HEIGHT;
+  const bottom = top + VIRTUAL_ROW_HEIGHT;
+  const viewTop = scrollEl.scrollTop;
+  const viewBottom = viewTop + scrollEl.clientHeight;
+  if (top < viewTop) {
+    scrollEl.scrollTop = top;
+  } else if (bottom > viewBottom) {
+    scrollEl.scrollTop = bottom - scrollEl.clientHeight;
+  }
+}
+
+function handleVirtualKeydown(e) {
+  const { payments, scrollEl } = virtualState;
+  if (!scrollEl || !payments.length) return;
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+  e.preventDefault();
+
+  let next = virtualState.activeIndex;
+  if (e.key === 'ArrowDown') next = Math.min(payments.length - 1, next + 1);
+  else if (e.key === 'ArrowUp') next = Math.max(0, next - 1);
+  else if (e.key === 'Home') next = 0;
+  else if (e.key === 'End') next = payments.length - 1;
+
+  virtualState.activeIndex = next;
+  scrollIndexIntoView(next);
+  renderVirtualWindow();
+
+  // Preserve focus on the active row so keyboard users keep their place.
+  const activeRow = virtualState.rowsEl
+    ? virtualState.rowsEl.querySelector(`tr[data-index="${next}"]`)
+    : null;
+  if (activeRow) {
+    activeRow.classList.add('virtual-row-active');
+    activeRow.setAttribute('tabindex', '-1');
+    activeRow.focus({ preventScroll: true });
+  }
+}
+
 // ── Render rows ─────────────────────────────────────────────────────────────
 function renderRows(payments) {
   const body  = document.getElementById('history-body');
   const empty = document.getElementById('empty-state');
-  body.innerHTML = '';
-  body.className = ''; // clear skeleton-body class
-  if (!payments.length) {
+  const list = Array.isArray(payments) ? payments : [];
+
+  if (!list.length) {
+    teardownVirtualScaffold();
+    body.innerHTML = '';
+    body.className = ''; // clear skeleton-body class
     empty.style.display = 'block';
     return;
   }
   empty.style.display = 'none';
-  const currencyMode = document.getElementById('currency-display-toggle')
-    ? document.getElementById('currency-display-toggle').value
-    : 'native';
-  payments.forEach(p => {
-    const amountDisplay = currencyMode === 'xlm'
-      ? convertToXlm(p.amount, p.token)
-      : formatTokenAmount(p.amount, p.token);
-    const tr = document.createElement('tr');
 
-    // Date
-    const dateTd = document.createElement('td');
-    dateTd.dataset.label = 'Date';
-    dateTd.textContent = formatDate(p.paid_at);
-    tr.appendChild(dateTd);
+  virtualState.payments = list;
+  virtualState.currencyMode = getCurrencyMode();
+  virtualState.activeIndex = -1;
 
-    // Order ID — untrusted, rendered via textContent only
-    const orderTd = document.createElement('td');
-    orderTd.dataset.label = 'Order ID';
-    const orderCode = document.createElement('code');
-    orderCode.textContent = p.order_id ?? '';
-    orderTd.appendChild(orderCode);
-    appendCopyButton(orderTd, p.order_id, 'Copy order ID');
-    tr.appendChild(orderTd);
-
-    // Merchant — untrusted, rendered via textContent only
-    const merchantTd = document.createElement('td');
-    merchantTd.dataset.label = 'Merchant';
-    const merchantCode = document.createElement('code');
-    const merchantAddress = p.merchant_address ?? '';
-    merchantCode.title = merchantAddress;
-    merchantCode.textContent = `${merchantAddress.slice(0, 8)}\u2026`;
-    merchantTd.appendChild(merchantCode);
-    appendCopyButton(merchantTd, merchantAddress, 'Copy address');
-    if (p.merchant_verified) {
-      merchantTd.appendChild(createVerifiedBadge());
-    }
-    tr.appendChild(merchantTd);
-
-    // Amount
-    const amountTd = document.createElement('td');
-    amountTd.dataset.label = 'Amount';
-    amountTd.className = 'amount-cell';
-    amountTd.textContent = amountDisplay;
-    tr.appendChild(amountTd);
-
-    // Status — untrusted, rendered via textContent only
-    const statusTd = document.createElement('td');
-    statusTd.dataset.label = 'Status';
-    statusTd.appendChild(createStatusBadge(p.status));
-    tr.appendChild(statusTd);
-
-    body.appendChild(tr);
-  });
+  const scrollEl = ensureVirtualScaffold();
+  if (!scrollEl) return;
+  scrollEl.scrollTop = 0;
+  virtualState.start = 0;
+  virtualState.end = 0;
+  renderVirtualWindow();
 }
 
 // ── Safe DOM builders for untrusted values ──────────────────────────────────
@@ -453,7 +629,17 @@ initCopyButtons(document.body);
 // ── Currency display toggle ─────────────────────────────────────────────────
 const currencyToggleEl = document.getElementById('currency-display-toggle');
 if (currencyToggleEl) {
-  currencyToggleEl.addEventListener('change', () => updateResults());
+  currencyToggleEl.addEventListener('change', () => {
+    // Re-render the visible window in place so scroll position is preserved.
+    if (virtualState.payments.length && virtualState.scrollEl) {
+      virtualState.currencyMode = getCurrencyMode();
+      virtualState.start = 0;
+      virtualState.end = 0;
+      renderVirtualWindow();
+    } else {
+      updateResults();
+    }
+  });
 }
 
 initFromUrl();

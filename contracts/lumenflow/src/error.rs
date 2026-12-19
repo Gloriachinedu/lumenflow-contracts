@@ -191,6 +191,15 @@ pub enum PaymentError {
     /// The admin has already approved this emergency withdrawal. Remediation: Wait for other admins to approve.
     EmergencyAlreadyApproved = 109,
 
+    // External ID lookup
+    /// No payment was found for the given merchant and external order ID.
+    /// Remediation: Verify the merchant address and external ID, or look up the payment by its
+    /// LumenFlow order ID instead.
+    ExternalIdNotFound = 120,
+    /// The provided payout address is invalid. Remediation: Provide a valid Stellar address
+    /// distinct from the zero/invalid placeholder values.
+    InvalidPayoutAddress = 121,
+
     // Disputes
     /// The requested dispute was not found. Remediation: Verify the dispute ID.
     DisputeNotFound = 110,

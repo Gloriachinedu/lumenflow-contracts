@@ -172,6 +172,8 @@ For batch payments (up to 10 items in one transaction), see
 
 ## API Reference
 
+> **Generated API docs:** Full TypeDoc-generated reference documentation for every exported type, interface, and enum (including JSDoc descriptions and `@property` tags from `src/types.ts`) is published at [`docs/api/index.html`](docs/api/index.html). Regenerate it locally with `npm run docs` (TypeDoc) after changing any exported type.
+
 ### Configuration
 
 #### `new LumenFlowClient(config: ClientConfig)`
@@ -347,6 +349,29 @@ console.log(merchant.name, merchant.verified, merchant.totalReceived);
 
 **Returns:** [`Merchant`](#merchant)
 
+#### `setPayoutAddress(merchantAddress: string, payoutAddress: string | null): Promise<void>`
+
+Set (or clear) a separate settlement address for the merchant. When set, all token
+transfers on payments to this merchant are sent to `payoutAddress` instead of the
+merchant's registered wallet address — useful for routing settlements to cold storage.
+Callable only by the merchant. Pass `null` to revert to the registered address.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `merchantAddress` | `string` | Merchant's Stellar address (must be the caller) |
+| `payoutAddress` | `string \| null` | Override settlement address, or `null` to clear |
+
+```typescript
+// Route settlements to a cold-storage address
+await client.setPayoutAddress(merchantAddress, coldStorageAddress);
+
+// Revert to the registered merchant address
+await client.setPayoutAddress(merchantAddress, null);
+```
+
+The current override is exposed on the merchant profile as `payoutAddress`
+(see [`Merchant`](#merchant)).
+
 #### `isRegistered(merchantAddress: string): Promise<boolean>`
 
 Check whether an address has a registered merchant profile.
@@ -383,7 +408,7 @@ await client.unverifyMerchant(adminAddress, merchantAddress);
 
 ### Payment Processing
 
-#### `processPaymentWithSignature(payer, orderId, merchantAddress, tokenAddress, amount, memo, tags, signature, merchantPublicKey): Promise<void>`
+#### `processPaymentWithSignature(payer, orderId, merchantAddress, tokenAddress, amount, memo, tags, signature, merchantPublicKey, externalId?): Promise<void>`
 
 Process a payment verified by an ed25519 merchant signature.
 
@@ -398,6 +423,7 @@ Process a payment verified by an ed25519 merchant signature.
 | `tags` | `string[] \| null` | Optional tags |
 | `signature` | `Buffer` | 64-byte ed25519 signature |
 | `merchantPublicKey` | `Buffer` | 32-byte ed25519 public key |
+| `externalId` | `string \| null` | Optional external order ID (e.g. Shopify/SAP order number) indexed for lookup via `getPaymentByExternalId` |
 
 ```typescript
 import { signPaymentPayload } from '@lumenflow/sdk';
@@ -423,7 +449,7 @@ await client.processPaymentWithSignature(
 );
 ```
 
-#### `processPaymentWithNonce(payer, orderId, merchantAddress, tokenAddress, amount, memo, tags, nonce): Promise<void>`
+#### `processPaymentWithNonce(payer, orderId, merchantAddress, tokenAddress, amount, memo, tags, nonce, externalId?): Promise<void>`
 
 Process a payment using a sequential nonce for replay protection.
 
@@ -437,6 +463,7 @@ Process a payment using a sequential nonce for replay protection.
 | `memo` | `string` | Payment memo |
 | `tags` | `string[] \| null` | Optional tags |
 | `nonce` | `bigint` | Sequential nonce starting at `0`. Increment by 1 for each payment from this payer. Reuse is rejected with `InvalidNonce`. |
+| `externalId` | `string \| null` | Optional external order ID (e.g. Shopify/SAP order number) indexed for lookup via `getPaymentByExternalId` |
 
 ```typescript
 // First payment: nonce = 0n
@@ -537,6 +564,39 @@ const summary = await client.getPaymentSummary('ORDER-001');
 ```
 
 **Returns:** [`PaymentSummary`](#paymentsummary)
+
+#### `getPaymentByExternalId(merchant: string, externalId: string): Promise<PaymentOrder>`
+
+Look up a payment by the merchant's own external order ID (e.g. a Shopify or SAP
+order number) instead of the LumenFlow `orderId`. Backed by the contract's
+`ExternalIdIndex(merchant, external_id) → order_id` secondary index. Read-only and
+requires no signer.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `merchant` | `string` | Merchant's Stellar address |
+| `externalId` | `string` | External order ID supplied when the payment was processed |
+
+```typescript
+// Store the external order ID when submitting the payment
+await client.processPaymentWithNonce(
+  payerAddress,
+  'ORDER-001',
+  merchantAddress,
+  tokenAddress,
+  10_000_000n,
+  'Shopify order #1001',
+  null,
+  0n,
+  'shopify-1001',
+);
+
+// Later, reconcile by your own order ID
+const payment = await client.getPaymentByExternalId(merchantAddress, 'shopify-1001');
+console.log(payment.orderId, payment.amount, payment.status);
+```
+
+**Returns:** [`PaymentOrder`](#paymentorder)
 
 #### `updatePaymentStatus(caller: string, orderId: string, refundedAmount: bigint): Promise<void>`
 
@@ -985,6 +1045,7 @@ interface Merchant {
   verified: boolean;
   registeredAt: bigint;
   totalReceived: bigint;
+  payoutAddress?: string;  // optional settlement override set via setPayoutAddress
 }
 ```
 
@@ -1003,6 +1064,7 @@ interface PaymentOrder {
   memo: string;
   tags?: string[];
   note?: string;
+  externalId?: string;     // optional external order ID, indexed for getPaymentByExternalId
 }
 ```
 

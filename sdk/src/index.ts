@@ -46,3 +46,7 @@ export type {
   PathPaymentPayload,
 } from './types';
 export { processPaymentCrossAsset, buildPathPaymentPayload } from './client';
+
+// External order ID lookup and merchant payout address overrides
+export type { PaymentOrder, MerchantProfile } from './types';
+export { getPaymentByExternalId } from './client';

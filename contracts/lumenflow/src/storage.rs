@@ -253,6 +253,9 @@ pub enum DataKey {
     /// Approval set for a pending emergency withdrawal, keyed by escrow order_id.
     /// Stores the Vec<Address> of admins that have approved.
     EWA(String),
+    /// Secondary index mapping (merchant, external_id) → LumenFlow order_id
+    /// for external order management system integration (issue #1694).
+    ExternalIdIndex(Address, String),
 }
 
 /// The schema version this binary was compiled against.
@@ -494,6 +497,35 @@ pub fn set_merchant(env: &Env, merchant: &Merchant) {
         .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
 }
 
+/// Return the merchant's configured payout address override, if any.
+///
+/// When `Some`, payment token transfers should be sent to this address instead
+/// of the merchant's registered wallet address (issue #1698).
+pub fn get_merchant_payout_address(env: &Env, address: &Address) -> Option<Address> {
+    get_merchant(env, address).and_then(|m| m.payout_address)
+}
+
+/// Persist a payout address override on the merchant profile.
+///
+/// Returns `PaymentError::MerchantNotFound` if the merchant is not registered.
+/// The caller is responsible for authorization (merchant only).
+pub fn set_merchant_payout_address(
+    env: &Env,
+    address: &Address,
+    payout_address: Option<Address>,
+) -> Result<(), PaymentError> {
+    let mut merchant = get_merchant(env, address).ok_or(PaymentError::MerchantNotFound)?;
+    merchant.payout_address = payout_address;
+    set_merchant(env, &merchant);
+    Ok(())
+}
+
+/// Resolve the effective payout destination for `merchant`: the configured
+/// `payout_address` override when set, otherwise the merchant's own address.
+pub fn get_effective_payout_address(env: &Env, merchant: &Address) -> Address {
+    get_merchant_payout_address(env, merchant).unwrap_or_else(|| merchant.clone())
+}
+
 /// Extend the TTL of an existing merchant profile without rewriting it.
 /// Called on merchant activity (e.g. new payments) so an active merchant's
 /// profile never archives between explicit profile updates.
@@ -581,6 +613,46 @@ pub fn remove_payment(env: &Env, order_id: &String) {
     env.storage()
         .persistent()
         .remove(&DataKey::Payment(order_id.clone()));
+}
+
+// ── External ID secondary index (issue #1694) ─────────────────────────────────
+
+/// Look up the LumenFlow `order_id` previously indexed for
+/// `(merchant, external_id)`, if any.
+pub fn get_external_id_index(
+    env: &Env,
+    merchant: &Address,
+    external_id: &String,
+) -> Option<String> {
+    let key = DataKey::ExternalIdIndex(merchant.clone(), external_id.clone());
+    let value = env.storage().persistent().get(&key);
+    if value.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+    }
+    value
+}
+
+/// Persist the `(merchant, external_id) → order_id` mapping.
+pub fn set_external_id_index(
+    env: &Env,
+    merchant: &Address,
+    external_id: &String,
+    order_id: &String,
+) {
+    let key = DataKey::ExternalIdIndex(merchant.clone(), external_id.clone());
+    env.storage().persistent().set(&key, order_id);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, PAYMENT_INDEX_TTL_LEDGERS, PAYMENT_INDEX_TTL_LEDGERS);
+}
+
+/// Remove the `(merchant, external_id)` index entry, if present.
+pub fn remove_external_id_index(env: &Env, merchant: &Address, external_id: &String) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::ExternalIdIndex(merchant.clone(), external_id.clone()));
 }
 
 pub fn get_merchant_payment_ids(env: &Env, merchant: &Address) -> Vec<String> {
