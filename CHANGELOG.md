@@ -5,9 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+> **Note:** This file is generated automatically by
+> [semantic-release](https://github.com/semantic-release/semantic-release) on each
+> release (see `.releaserc.json` and `changelog.config.js`). Do not edit released
+> sections by hand — entries are derived from conventional commit messages.
+> Changelog categories map to conventional commit types: `feat` → Added,
+> `fix` → Fixed, `perf` → Performance, `security` → Security.
+
 ## [Unreleased]
 
 ### Added
+- **[#1684]** Automated `CHANGELOG.md` generation via semantic-release. Releases now
+  derive changelog entries from conventional commit messages, with categories mapped
+  to `feat` (Added), `fix` (Fixed), `perf` (Performance), and `security` (Security).
+  Conventional commit format requirements are documented in `CONTRIBUTING.md`, and PR
+  titles are linted with `commitlint` in CI.
 - `Custom(String)` variant to `MerchantCategory` enum (max 32 chars, non-empty). Validated on merchant registration. Resolves #114.
 - Per-merchant nonce tracking in `process_payment_with_signature` to prevent signature replay attacks. The `nonce` parameter (equal to `get_merchant_nonce() + 1`) is included in the signature payload; the merchant nonce counter is incremented on every successful payment. Adds `get_merchant_nonce(merchant_address)` public read function. Resolves #563.
 - Per-merchant rolling-window rate limiting on `process_payment_with_signature` and `batch_payment`. Default cap: 100 payments per 300-ledger window (~25 min). Configurable via `set_rate_limit(admin, limit)`. Returns `RateLimitExceeded` (error 90) when exceeded. Resolves #565.
