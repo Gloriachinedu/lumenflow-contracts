@@ -46,3 +46,11 @@ export type {
   PathPaymentPayload,
 } from './types';
 export { processPaymentCrossAsset, buildPathPaymentPayload } from './client';
+
+// Net-term escrow support (Shopify B2B / Net-30 payment terms)
+export type {
+  NetTermEscrowParams,
+  NetTermEscrow,
+  NetTermEscrowStatus,
+} from './types';
+export { create_net_term_escrow } from './client';

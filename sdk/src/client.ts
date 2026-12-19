@@ -188,6 +188,8 @@ import {
   SubscriptionPlan,
   Subscription,
   FeeConfig,
+  NetTermEscrow,
+  CreateNetTermEscrowArgs,
 } from "./types";
 import { LumenFlowError, PaymentErrorCode } from "./errors";
 import { withIdempotency, IdempotentResult } from "./idempotency";
@@ -1713,6 +1715,63 @@ export class LumenFlowClient {
       new Address(caller),
       requestId,
     ]);
+  }
+
+  // ── Net-term (B2B / Net-30) escrows ───────────────────────────────────────
+
+  /**
+   * Creates a net-term escrow for B2B / Net-30 payment terms.
+   *
+   * Funds are committed at order time and released either after `net_days`
+   * days or upon delivery confirmation. The escrow's `unlock_at` timestamp is
+   * computed as `created_at + (net_days * 86400)`.
+   *
+   * @param merchant - Stellar address of the merchant receiving the funds.
+   * @param amount - Escrow amount in the token's smallest unit (e.g. stroops).
+   * @param netDays - Number of days until the escrow unlocks (e.g. `30` for Net-30).
+   * @returns A Promise resolving to the created {@link NetTermEscrow}.
+   *
+   * @example
+   * const escrow = await client.createNetTermEscrow("GMERCHANT...", 1_000_000_000n, 30);
+   * console.log(escrow.unlockAt);
+   */
+  async createNetTermEscrow(
+    merchant: string,
+    amount: bigint,
+    netDays: number
+  ): Promise<NetTermEscrow> {
+    if (!Number.isInteger(netDays) || netDays <= 0) {
+      throw new Error(
+        `createNetTermEscrow: netDays must be a positive integer (got ${netDays}).`
+      );
+    }
+
+    const created_at = BigInt(Math.floor(Date.now() / 1000));
+    const unlock_at = created_at + BigInt(netDays) * 86400n;
+
+    const args: CreateNetTermEscrowArgs = {
+      merchant,
+      amount,
+      netDays,
+      createdAt: created_at,
+      unlockAt: unlock_at,
+    };
+
+    const result = await this.invoke("create_net_term_escrow", [
+      new Address(args.merchant),
+      args.amount,
+      args.netDays,
+      args.unlockAt,
+    ]);
+
+    return {
+      merchant: args.merchant,
+      amount: args.amount,
+      netDays: args.netDays,
+      createdAt: args.createdAt,
+      unlockAt: args.unlockAt,
+      ...(result && typeof result === "object" ? result : {}),
+    } as NetTermEscrow;
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────

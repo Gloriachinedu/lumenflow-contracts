@@ -359,3 +359,46 @@ export interface CrossAssetPaymentEvent {
   path: string[];
   timestamp: bigint;
 }
+
+/** Lifecycle status of a net-term (B2B) escrow. */
+export enum NetTermEscrowStatus {
+  /** Funds are committed but not yet released. */
+  Locked = "Locked",
+  /** Funds were released to the merchant (after `unlockAt` or on delivery). */
+  Released = "Released",
+  /** Funds were returned to the payer before release. */
+  Refunded = "Refunded",
+}
+
+/**
+ * A net-term (B2B) escrow.
+ *
+ * Funds are committed at order time and released either once `unlockAt`
+ * (i.e. `createdAt + netDays * 86400`) has passed or upon delivery
+ * confirmation.  Mirrors the Rust `NetTermEscrow` struct.
+ */
+export interface NetTermEscrow {
+  escrowId: string;
+  merchant: string;
+  payer: string;
+  token: string;
+  amount: bigint;
+  /** Payment terms in days (e.g. `30` for Net-30). */
+  netDays: number;
+  createdAt: bigint;
+  /** Unix timestamp (seconds) at which the escrow becomes releasable. */
+  unlockAt: bigint;
+  status: NetTermEscrowStatus;
+}
+
+/**
+ * Arguments for creating a net-term escrow.
+ *
+ * `netDays` is the number of days until funds become releasable; the
+ * contract sets `unlockAt = createdAt + netDays * 86400`.
+ */
+export interface CreateNetTermEscrowArgs {
+  merchant: string;
+  amount: bigint;
+  netDays: number;
+}
