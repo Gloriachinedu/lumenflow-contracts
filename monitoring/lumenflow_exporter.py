@@ -502,6 +502,15 @@ payment_amount = Histogram(
     buckets=[100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000],
 )
 
+# SLI backing the payment confirmation SLOs (see docs/payment-confirmation-slos.md).
+# Buckets span sub-second through 60s+ so the 10s P99 threshold is well resolved.
+payment_confirmation_latency_seconds = Histogram(
+    "lumenflow_payment_confirmation_latency_seconds",
+    "Server-side payment confirmation latency (confirmed_at - submitted_at) in seconds",
+    LABELS,
+    buckets=[0.1, 0.25, 0.5, 1, 2, 5, 6, 10, 20, 30, 60, 120],
+)
+
 active_merchants = Gauge(
     "lumenflow_active_merchants",
     "Approximate count of active (registered) merchants (increments only)",
@@ -599,6 +608,30 @@ def process_event(event: dict) -> None:
                 payment_amount.labels(*lbl).observe(int(amount))
             except (ValueError, TypeError):
                 pass
+
+        # Record confirmation latency for the payment confirmation SLO.
+        submitted_at = value.get("submitted_at")
+        confirmed_at = value.get("confirmed_at")
+        if submitted_at is not None and confirmed_at is not None:
+            try:
+                latency = float(confirmed_at) - float(submitted_at)
+            except (ValueError, TypeError):
+                log.warning(
+                    "Skipping payment confirmation latency sample: non-numeric "
+                    "timestamps submitted_at=%r confirmed_at=%r",
+                    submitted_at,
+                    confirmed_at,
+                )
+            else:
+                if latency < 0:
+                    log.warning(
+                        "Dropping negative payment confirmation latency sample "
+                        "(%.3fs) for contract %s",
+                        latency,
+                        CONTRACT_ID,
+                    )
+                else:
+                    payment_confirmation_latency_seconds.labels(*lbl).observe(latency)
 
     elif event_name == "refund_initiated":
         refunds_initiated_total.labels(*lbl).inc()
