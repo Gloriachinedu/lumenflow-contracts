@@ -691,6 +691,14 @@ stellar contract invoke --id $CONTRACT_ID --source-account $MERCHANT_KEY --netwo
   --contact_info "support@store.com" \
   --category Retail
 
+# Update just the merchant category (self-service, at most once per 30 days;
+# an admin can call this at any time with --source-account $ADMIN_KEY and --caller $ADMIN_ADDR)
+stellar contract invoke --id $CONTRACT_ID --source-account $MERCHANT_KEY --network $NETWORK \
+  -- update_merchant_category \
+  --caller $MERCHANT_ADDR \
+  --merchant_address $MERCHANT_ADDR \
+  --category Digital
+
 # Verify merchant (admin only)
 stellar contract invoke --id $CONTRACT_ID --source-account $ADMIN_KEY --network $NETWORK \
   -- verify_merchant --admin $ADMIN_ADDR --merchant_address $MERCHANT_ADDR

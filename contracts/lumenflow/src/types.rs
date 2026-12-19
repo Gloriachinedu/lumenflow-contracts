@@ -853,6 +853,7 @@ pub enum AdminActionType {
     EmergencyWithdraw,
     SuspendMerchant,
     UnsuspendMerchant,
+    UpdateMerchantCategory,
     Other,
 }
 
