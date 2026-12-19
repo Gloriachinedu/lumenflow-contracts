@@ -61,6 +61,17 @@ module.exports = defineConfig({
       use: { browserName: 'chromium' },
     },
     {
+      // Issue #1706 — `:focus-visible` support differs per engine, so the
+      // focus-management specs also run on Firefox and WebKit. This keeps the
+      // polyfill honest on the browsers where the native selector is partial.
+      name: 'firefox',
+      use: { browserName: 'firefox' },
+    },
+    {
+      name: 'webkit',
+      use: { browserName: 'webkit' },
+    },
+    {
       // Dedicated accessibility project running axe-core scans in headless
       // Chromium with a stable desktop viewport for consistent results.
       name: 'a11y',
