@@ -253,6 +253,8 @@ pub enum DataKey {
     /// Approval set for a pending emergency withdrawal, keyed by escrow order_id.
     /// Stores the Vec<Address> of admins that have approved.
     EWA(String),
+    /// Last self-service merchant category change timestamp (issue #1663).
+    MerchantCategoryUpdatedAt(Address),
 }
 
 /// The schema version this binary was compiled against.
@@ -1891,4 +1893,21 @@ pub fn clear_emergency_withdrawal_approvals(env: &Env, escrow_id: &String) {
     env.storage()
         .instance()
         .remove(&DataKey::EWA(escrow_id.clone()));
+}
+
+
+// ── Merchant category self-service rate limit (Issue #1663) ───────────────────
+
+pub fn get_merchant_category_updated_at(env: &Env, merchant: &Address) -> Option<u64> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MerchantCategoryUpdatedAt(merchant.clone()))
+}
+
+pub fn set_merchant_category_updated_at(env: &Env, merchant: &Address, ts: u64) {
+    let key = DataKey::MerchantCategoryUpdatedAt(merchant.clone());
+    env.storage().persistent().set(&key, &ts);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, MERCHANT_TTL_LEDGERS, MERCHANT_TTL_LEDGERS);
 }

@@ -147,6 +147,10 @@ pub enum PaymentError {
     /// the caller attempted to refer themselves. Remediation: Provide a valid, distinct referrer address.
     InvalidReferral = 83,
 
+    /// Merchant attempted to change category again before the 30-day cooldown elapsed.
+    /// Remediation: Wait until 30 days after the last category change, or ask an admin to update it.
+    CategoryUpdateTooSoon = 118,
+
     // Subscriptions
     /// A subscription plan with the given ID already exists. Remediation: Use a unique plan ID.
     SubscriptionPlanAlreadyExists = 60,
