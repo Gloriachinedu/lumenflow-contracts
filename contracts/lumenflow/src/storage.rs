@@ -702,6 +702,37 @@ pub fn extend_refund_ttl(env: &Env, refund_id: &String) {
     }
 }
 
+/// Append a status transition entry to the refund's `status_history` vec and
+/// persist the updated record (issue #1701).
+///
+/// Returns `PaymentError::RefundNotFound` if the refund does not exist.
+/// The refund record's TTL is extended on write, matching [`set_refund`].
+pub fn append_refund_status_history(
+    env: &Env,
+    refund_id: &String,
+    entry: &crate::types::RefundStatusHistoryEntry,
+) -> Result<(), PaymentError> {
+    let mut refund = get_refund(env, refund_id).ok_or(PaymentError::RefundNotFound)?;
+    refund.status_history.push_back(entry.clone());
+    set_refund(env, &refund);
+    Ok(())
+}
+
+/// Return the recorded status-transition history for `refund_id`.
+///
+/// Legacy refund records written before issue #1701 have no history and
+/// return an empty `Vec`.  Extends the refund record's TTL on read, matching
+/// [`get_refund`].
+pub fn get_refund_status_history(
+    env: &Env,
+    refund_id: &String,
+) -> Vec<crate::types::RefundStatusHistoryEntry> {
+    match get_refund(env, refund_id) {
+        Some(refund) => refund.status_history,
+        None => Vec::new(env),
+    }
+}
+
 pub fn get_order_refund_ids(env: &Env, order_id: &String) -> Vec<String> {
     let key = DataKey::OR(order_id.clone());
     let value = env.storage().persistent().get(&key);

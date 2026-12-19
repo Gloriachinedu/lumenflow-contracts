@@ -23,3 +23,42 @@ th,td{padding:8px;border-bottom:1px solid #d0d0d0;text-align:left}
 
 /* QR download button */
 .btn-download-qr{margin-top:8px;display:block;width:100%;max-width:192px;font-size:0.875rem}
+
+/* Invoice generation UI */
+.invoice-settings{margin:16px 0;padding:16px;border:1px solid #d0d0d0;border-radius:8px}
+.invoice-settings h2{margin:0 0 12px;font-size:1.125rem}
+.logo-upload{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.logo-upload label{font-weight:600}
+.logo-upload input[type="file"]{max-width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;background:#fff;color:var(--text);min-height:44px}
+.logo-upload input[type="file"]:focus,.logo-upload input[type="file"]:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.logo-preview{max-width:160px;max-height:80px;border:1px solid #d0d0d0;border-radius:6px;padding:4px;background:#fff;object-fit:contain}
+.logo-preview[hidden]{display:none}
+
+.invoice-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.invoice-actions button{flex:0 1 auto}
+
+.payment-selection th:first-child,.payment-selection td:first-child{width:44px;text-align:center}
+.payment-selection input[type="checkbox"]{width:20px;height:20px;min-width:20px;min-height:20px;cursor:pointer}
+.payment-selection input[type="checkbox"]:focus,.payment-selection input[type="checkbox"]:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.payment-selection tr.selected{background:#eef4ff}
+.payment-selection td{vertical-align:middle}
+
+.invoice-preview{margin:16px 0;padding:16px;border:1px solid #d0d0d0;border-radius:8px;background:#fff;overflow-x:auto}
+.invoice-preview h2{margin:0 0 12px;font-size:1.125rem}
+.invoice-preview .invoice-header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:16px}
+.invoice-preview .invoice-merchant{font-weight:600}
+.invoice-preview .invoice-meta{color:var(--muted);font-size:0.875rem}
+.invoice-preview .invoice-totals{margin-top:12px;display:grid;grid-template-columns:max-content max-content;gap:4px 16px;justify-content:end}
+.invoice-preview .invoice-totals dt{color:var(--muted)}
+.invoice-preview .invoice-totals dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.invoice-preview .invoice-totals .invoice-net{font-weight:600}
+
+.btn-download-invoice{margin-top:8px;display:inline-block;min-width:160px}
+.btn-download-invoice:disabled,.btn-download-invoice[aria-disabled="true"]{background:#e6e6e6;color:#595959;border-color:#8a8a8a;cursor:not-allowed;opacity:1}
+
+@media (max-width:600px){
+  .invoice-preview .invoice-header{flex-direction:column}
+  .invoice-preview .invoice-totals{justify-content:start}
+  .invoice-actions button,.btn-download-invoice{width:100%}
+  .payment-selection td:first-child{text-align:left}
+}

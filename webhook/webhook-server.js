@@ -55,6 +55,7 @@ const {
   createCsrfToken,
   setCsrfCookie,
 } = require('../sdk/dist/security/csrfProtection');
+const { buildSecurityHeaders } = require('../sdk/dist/security/securityHeaders');
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -113,22 +114,7 @@ if (!WEBHOOK_SECRET) throw new Error('WEBHOOK_SECRET environment variable is req
  * - Permissions-Policy: disables access to sensitive browser features
  *   (camera, microphone, geolocation) that are not needed by this server.
  */
-const SECURITY_HEADERS = {
-  'Content-Security-Policy':
-    "default-src 'none'; frame-ancestors 'none'",
-  'Strict-Transport-Security':
-    'max-age=31536000; includeSubDomains',
-  'X-Content-Type-Options':
-    'nosniff',
-  'X-Frame-Options':
-    'DENY',
-  'X-XSS-Protection':
-    '1; mode=block',
-  'Referrer-Policy':
-    'same-origin',
-  'Permissions-Policy':
-    'camera=(), microphone=(), geolocation=()',
-};
+const SECURITY_HEADERS = buildSecurityHeaders();
 
 /**
  * Applies the security headers defined in SECURITY_HEADERS to a fetch
@@ -145,6 +131,18 @@ const SECURITY_HEADERS = {
 function applySecurityHeaders(headers) {
   Object.assign(headers, SECURITY_HEADERS);
   return headers;
+}
+
+/**
+ * Applies the security headers directly to an http.ServerResponse so that
+ * every response path (including error and 404 responses) carries them.
+ *
+ * @param {http.ServerResponse} res
+ */
+function applySecurityHeadersToResponse(res) {
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+    res.setHeader(name, value);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -534,8 +532,9 @@ function ensureSession(req, res) {
  * @param {object} body
  */
 function sendJson(res, status, body) {
-  const headers = applySecurityHeaders({ 'Content-Type': 'application/json' });
-  res.writeHead(status, headers);
+  applySecurityHeadersToResponse(res);
+  res.setHeader('Content-Type', 'application/json');
+  res.writeHead(status);
   res.end(JSON.stringify(body));
 }
 
@@ -568,6 +567,9 @@ function readJsonBody(req) {
  */
 function createServer() {
   return http.createServer(async (req, res) => {
+    // Apply security headers to every response path up front.
+    applySecurityHeadersToResponse(res);
+
     const url = new URL(req.url, 'http://localhost');
     const method = (req.method || 'GET').toUpperCase();
 
@@ -596,12 +598,11 @@ function createServer() {
         getHeader: (name) => res.getHeader(name),
         end: (payload) => {
           rejected = true;
-          const headers = applySecurityHeaders(
-            res.getHeader('Content-Type')
-              ? {}
-              : { 'Content-Type': 'application/json' },
-          );
-          res.writeHead(res.statusCode || 403, headers);
+          applySecurityHeadersToResponse(res);
+          if (!res.getHeader('Content-Type')) {
+            res.setHeader('Content-Type', 'application/json');
+          }
+          res.writeHead(res.statusCode || 403);
           res.end(payload);
         },
       };
@@ -766,6 +767,7 @@ module.exports = {
   deliveryRateLimiter,
   deliverWithRetry,
   applySecurityHeaders,
+  applySecurityHeadersToResponse,
   SECURITY_HEADERS,
 };
 
