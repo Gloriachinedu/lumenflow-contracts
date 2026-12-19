@@ -253,6 +253,10 @@ pub enum DataKey {
     /// Approval set for a pending emergency withdrawal, keyed by escrow order_id.
     /// Stores the Vec<Address> of admins that have approved.
     EWA(String),
+    /// Pending admin key rotation awaiting multisig quorum approval (issue #1681).
+    PendingAdminRotation,
+    /// Configurable multisig quorum required to approve an admin key rotation.
+    AdminRotationQuorum,
 }
 
 /// The schema version this binary was compiled against.
@@ -1891,4 +1895,73 @@ pub fn clear_emergency_withdrawal_approvals(env: &Env, escrow_id: &String) {
     env.storage()
         .instance()
         .remove(&DataKey::EWA(escrow_id.clone()));
+}
+
+// ── Admin key rotation (Issue #1681) ─────────────────────────────────────────
+
+/// Default lifetime of a pending admin key rotation: 48 hours in seconds.
+/// If the multisig quorum is not reached within this window the pending
+/// rotation expires and must be re-initiated.
+pub const ADMIN_ROTATION_EXPIRY_SECS: u64 = 48 * 3600;
+
+/// Default admin rotation quorum: 2-of-3 signers.
+pub const DEFAULT_ADMIN_ROTATION_QUORUM: u32 = 2;
+
+/// Default number of admin signers participating in a rotation quorum.
+pub const DEFAULT_ADMIN_ROTATION_SIGNERS: u32 = 3;
+
+/// Return the pending admin rotation, if any.
+pub fn get_pending_admin_rotation(env: &Env) -> Option<crate::types::PendingAdminRotation> {
+    env.storage().instance().get(&DataKey::PendingAdminRotation)
+}
+
+/// Persist a pending admin rotation awaiting multisig quorum approval.
+pub fn set_pending_admin_rotation(env: &Env, rotation: &crate::types::PendingAdminRotation) {
+    env.storage()
+        .instance()
+        .set(&DataKey::PendingAdminRotation, rotation);
+}
+
+/// Clear the pending admin rotation (after execution, cancellation, or expiry).
+pub fn clear_pending_admin_rotation(env: &Env) {
+    env.storage().instance().remove(&DataKey::PendingAdminRotation);
+}
+
+/// Return the configured admin rotation quorum (default 2-of-3).
+pub fn get_admin_rotation_quorum(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::AdminRotationQuorum)
+        .unwrap_or(DEFAULT_ADMIN_ROTATION_QUORUM)
+}
+
+/// Persist the admin rotation quorum. Admin-only; caller is responsible for
+/// authorization and validation before invoking.
+pub fn set_admin_rotation_quorum(env: &Env, quorum: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::AdminRotationQuorum, &quorum);
+}
+
+/// Record an admin key rotation event in the admin audit log (Issue #1681).
+///
+/// `action` should be a short, stable identifier such as `"rotate_admin_init"`,
+/// `"rotate_admin_approve"`, `"rotate_admin_execute"`, or
+/// `"cancel_admin_rotation"`; `details` carries the new admin address and
+/// approval count so the change can be reconstructed from the audit trail.
+pub fn log_admin_rotation_audit(
+    env: &Env,
+    admin: &Address,
+    action: &String,
+    details: &String,
+) {
+    let index = get_admin_audit_count(env);
+    let entry = AdminAuditEntry {
+        index,
+        admin: admin.clone(),
+        action: action.clone(),
+        details: details.clone(),
+        ledger_sequence: env.ledger().sequence(),
+    };
+    append_admin_audit_entry(env, &entry);
 }

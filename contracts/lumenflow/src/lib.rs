@@ -84,6 +84,89 @@ pub const MIN_LOCK_SECS: u64 = 3600;
 /// Default lead time (seconds) before `unlock_at` at which an expiry warning is emitted (issue #1623).
 pub const DEFAULT_WARNING_LEAD_TIME: u64 = 24 * 3600;
 
+/// Default quorum of admin signers required to approve an admin key rotation (issue #1681).
+pub const DEFAULT_ADMIN_ROTATION_QUORUM: u32 = 2;
+/// Default number of admin signers in the rotation signer set (issue #1681).
+pub const DEFAULT_ADMIN_ROTATION_SIGNERS: u32 = 3;
+/// Lifetime (seconds) of a pending admin rotation before it expires (issue #1681).
+pub const ADMIN_ROTATION_EXPIRY_SECS: u64 = 48 * 3600;
+
+/// Storage keys for multisig-quorum admin rotation state (issue #1681).
+#[soroban_sdk::contracttype]
+enum AdminRotationKey {
+    Signers,
+    Quorum,
+    Pending,
+}
+
+/// A pending admin key rotation awaiting multisig quorum approval.
+#[soroban_sdk::contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingAdminRotation {
+    pub new_admin: Address,
+    pub proposer: Address,
+    pub approvals: Vec<Address>,
+    pub created_at: u64,
+    pub expires_at: u64,
+}
+
+/// Return the configured admin rotation signer set, defaulting to the current
+/// admin when no explicit signer set has been configured.
+fn get_admin_rotation_signers(env: &Env) -> Vec<Address> {
+    if let Some(signers) = env
+        .storage()
+        .instance()
+        .get::<_, Vec<Address>>(&AdminRotationKey::Signers)
+    {
+        return signers;
+    }
+    let mut signers = Vec::new(env);
+    if let Some(admin) = storage::get_admin(env) {
+        signers.push_back(admin);
+    }
+    signers
+}
+
+/// Return the configured admin rotation quorum, defaulting to 2-of-3.
+fn get_admin_rotation_quorum(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&AdminRotationKey::Quorum)
+        .unwrap_or(DEFAULT_ADMIN_ROTATION_QUORUM)
+}
+
+/// Return the currently pending admin rotation, if any.
+fn get_pending_admin_rotation(env: &Env) -> Option<PendingAdminRotation> {
+    env.storage()
+        .instance()
+        .get(&AdminRotationKey::Pending)
+}
+
+/// Persist (or clear) the pending admin rotation.
+fn set_pending_admin_rotation(env: &Env, pending: Option<&PendingAdminRotation>) {
+    match pending {
+        Some(p) => env
+            .storage()
+            .instance()
+            .set(&AdminRotationKey::Pending, p),
+        None => env
+            .storage()
+            .instance()
+            .remove(&AdminRotationKey::Pending),
+    }
+}
+
+/// Return true when `signer` is a member of the current rotation signer set.
+fn is_admin_rotation_signer(env: &Env, signer: &Address) -> bool {
+    let signers = get_admin_rotation_signers(env);
+    for s in signers.iter() {
+        if &s == signer {
+            return true;
+        }
+    }
+    false
+}
+
 /// Number of ledgers persistent storage entries are extended to live for on
 /// every read. Defined once in `storage` and re-exported here so callers and
 /// tests can reference the single source of truth.
@@ -142,6 +225,187 @@ impl PaymentProcessingContract {
         storage::set_admin(&env, &admin);
         Self::append_audit(&env, AdminActionType::SetAdmin, &admin, String::from_str(&env, ""));
         env.events().publish(("lumenflow", "admin_set"), admin);
+        Ok(())
+    }
+
+    /// Configure the admin rotation signer set and quorum (issue #1681).
+    ///
+    /// The signer set is the group of addresses that may propose, approve and
+    /// cancel an admin key rotation. The quorum is the number of distinct
+    /// signer approvals required before a pending rotation is finalized.
+    ///
+    /// # Arguments
+    /// * `admin` - Must be the currently configured administrator. Must sign.
+    /// * `signers` - Non-empty list of unique signer addresses.
+    /// * `quorum` - Number of approvals required; must be ≥ 1 and ≤ `signers.len()`.
+    pub fn set_admin_rotation_config(
+        env: Env,
+        admin: Address,
+        signers: Vec<Address>,
+        quorum: u32,
+    ) -> Result<(), PaymentError> {
+        require_admin(&env, &admin)?;
+        if signers.is_empty() || quorum == 0 || quorum > signers.len() {
+            return Err(PaymentError::InvalidInput);
+        }
+        // Reject duplicate signers.
+        for i in 0..signers.len() {
+            for j in (i + 1)..signers.len() {
+                if signers.get(i) == signers.get(j) {
+                    return Err(PaymentError::InvalidInput);
+                }
+            }
+        }
+        env.storage()
+            .instance()
+            .set(&AdminRotationKey::Signers, &signers);
+        env.storage()
+            .instance()
+            .set(&AdminRotationKey::Quorum, &quorum);
+        Self::append_audit(
+            &env,
+            AdminActionType::TransferAdmin,
+            &admin,
+            String::from_str(&env, "set_admin_rotation_config"),
+        );
+        Ok(())
+    }
+
+    /// Propose or approve an admin key rotation (issue #1681).
+    ///
+    /// The first call by a current admin signer creates a pending rotation for
+    /// `new_admin` and records that signer's approval. Subsequent calls by other
+    /// admin signers add their approval. Once the configured quorum (default
+    /// 2-of-3) is reached, the rotation is finalized and `new_admin` becomes the
+    /// contract administrator.
+    ///
+    /// Pending rotations expire after 48 hours; an expired rotation is discarded
+    /// and the caller must start a new one.
+    ///
+    /// # Arguments
+    /// * `signer` - A current admin signer. Must sign the call.
+    /// * `new_admin` - The address to receive admin rights.
+    ///
+    /// # Returns
+    /// `Ok(())` on success (either approval recorded or rotation finalized).
+    ///
+    /// # Errors
+    /// * [`PaymentError::Unauthorized`] — `signer` is not a current admin signer.
+    /// * [`PaymentError::InvalidAdminAddress`] — `new_admin` is the zero address or
+    ///   equals the current admin.
+    /// * [`PaymentError::InvalidInput`] — a different rotation is already pending.
+    pub fn rotate_admin(
+        env: Env,
+        signer: Address,
+        new_admin: Address,
+    ) -> Result<(), PaymentError> {
+        signer.require_auth();
+        if !is_admin_rotation_signer(&env, &signer) {
+            return Err(PaymentError::Unauthorized);
+        }
+
+        // Block zero address: an all-zeros XDR-encoded public key would permanently
+        // lock the contract with no valid admin able to authenticate.
+        {
+            use soroban_sdk::xdr::ToXdr;
+            let raw = new_admin.clone().to_xdr(&env);
+            if raw.iter().all(|b| b == 0) {
+                return Err(PaymentError::InvalidAdminAddress);
+            }
+        }
+        if let Some(current) = storage::get_admin(&env) {
+            if new_admin == current {
+                return Err(PaymentError::InvalidAdminAddress);
+            }
+        }
+
+        let now = env.ledger().timestamp();
+        let quorum = get_admin_rotation_quorum(&env);
+
+        let mut pending = match get_pending_admin_rotation(&env) {
+            Some(p) if now >= p.expires_at => {
+                // Expired: discard and start fresh.
+                set_pending_admin_rotation(&env, None);
+                PendingAdminRotation {
+                    new_admin: new_admin.clone(),
+                    proposer: signer.clone(),
+                    approvals: Vec::new(&env),
+                    created_at: now,
+                    expires_at: now.saturating_add(ADMIN_ROTATION_EXPIRY_SECS),
+                }
+            }
+            Some(p) => {
+                if p.new_admin != new_admin {
+                    return Err(PaymentError::InvalidInput);
+                }
+                p
+            }
+            None => PendingAdminRotation {
+                new_admin: new_admin.clone(),
+                proposer: signer.clone(),
+                approvals: Vec::new(&env),
+                created_at: now,
+                expires_at: now.saturating_add(ADMIN_ROTATION_EXPIRY_SECS),
+            },
+        };
+
+        // Record approval if not already present.
+        let mut already = false;
+        for a in pending.approvals.iter() {
+            if a == signer {
+                already = true;
+                break;
+            }
+        }
+        if !already {
+            pending.approvals.push_back(signer.clone());
+        }
+
+        if pending.approvals.len() >= quorum {
+            // Quorum reached: finalize rotation.
+            storage::set_admin(&env, &new_admin);
+            set_pending_admin_rotation(&env, None);
+            env.events().publish(
+                ("lumenflow", "admin_transferred"),
+                (signer.clone(), new_admin.clone()),
+            );
+            Self::append_audit(
+                &env,
+                AdminActionType::TransferAdmin,
+                &signer,
+                String::from_str(&env, "rotate_admin"),
+            );
+        } else {
+            set_pending_admin_rotation(&env, Some(&pending));
+            env.events().publish(
+                ("lumenflow", "admin_rotation_pending"),
+                (signer.clone(), new_admin.clone(), pending.approvals.len()),
+            );
+        }
+        Ok(())
+    }
+
+    /// Cancel a pending admin key rotation (issue #1681).
+    ///
+    /// Callable by any current admin signer. Clears the pending rotation so a
+    /// new one may be proposed.
+    pub fn cancel_admin_rotation(env: Env, signer: Address) -> Result<(), PaymentError> {
+        signer.require_auth();
+        if !is_admin_rotation_signer(&env, &signer) {
+            return Err(PaymentError::Unauthorized);
+        }
+        if get_pending_admin_rotation(&env).is_none() {
+            return Err(PaymentError::InvalidInput);
+        }
+        set_pending_admin_rotation(&env, None);
+        Self::append_audit(
+            &env,
+            AdminActionType::TransferAdmin,
+            &signer,
+            String::from_str(&env, "cancel_admin_rotation"),
+        );
+        env.events()
+            .publish(("lumenflow", "admin_rotation_cancelled"), signer);
         Ok(())
     }
 
@@ -5579,5 +5843,109 @@ impl PaymentProcessingContract {
         }
         let effective_limit = limit.min(100);
         Ok(storage::get_admin_audit_page(&env, start, effective_limit))
+    }
+}
+
+#[cfg(test)]
+mod admin_rotation_tests {
+    use super::*;
+    use soroban_sdk::testutils::{Address as _, Ledger};
+
+    fn setup() -> (Env, PaymentProcessingContractClient<'static>, Address) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(PaymentProcessingContract, ());
+        let client = PaymentProcessingContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.set_admin(&admin);
+        (env, client, admin)
+    }
+
+    #[test]
+    fn rotate_admin_requires_quorum() {
+        let (env, client, admin) = setup();
+        let s2 = Address::generate(&env);
+        let s3 = Address::generate(&env);
+        let new_admin = Address::generate(&env);
+
+        let mut signers = Vec::new(&env);
+        signers.push_back(admin.clone());
+        signers.push_back(s2.clone());
+        signers.push_back(s3.clone());
+        client.set_admin_rotation_config(&admin, &signers, &2);
+
+        // First approval does not finalize.
+        client.rotate_admin(&admin, &new_admin);
+        assert_eq!(client.get_admin(), admin);
+
+        // Second approval reaches quorum and finalizes.
+        client.rotate_admin(&s2, &new_admin);
+        assert_eq!(client.get_admin(), new_admin);
+    }
+
+    #[test]
+    fn rotate_admin_expires_after_48h() {
+        let (env, client, admin) = setup();
+        let s2 = Address::generate(&env);
+        let s3 = Address::generate(&env);
+        let new_admin = Address::generate(&env);
+
+        let mut signers = Vec::new(&env);
+        signers.push_back(admin.clone());
+        signers.push_back(s2.clone());
+        signers.push_back(s3.clone());
+        client.set_admin_rotation_config(&admin, &signers, &2);
+
+        client.rotate_admin(&admin, &new_admin);
+
+        // Advance past 48h expiry.
+        env.ledger().with_mut(|l| {
+            l.timestamp += ADMIN_ROTATION_EXPIRY_SECS + 1;
+        });
+
+        // Approval after expiry starts a fresh rotation and does not finalize.
+        client.rotate_admin(&s2, &new_admin);
+        assert_eq!(client.get_admin(), admin);
+    }
+
+    #[test]
+    fn cancel_admin_rotation_by_signer() {
+        let (env, client, admin) = setup();
+        let s2 = Address::generate(&env);
+        let s3 = Address::generate(&env);
+        let new_admin = Address::generate(&env);
+
+        let mut signers = Vec::new(&env);
+        signers.push_back(admin.clone());
+        signers.push_back(s2.clone());
+        signers.push_back(s3.clone());
+        client.set_admin_rotation_config(&admin, &signers, &2);
+
+        client.rotate_admin(&admin, &new_admin);
+        client.cancel_admin_rotation(&s2);
+
+        // After cancellation, a single approval does not finalize.
+        client.rotate_admin(&s2, &new_admin);
+        assert_eq!(client.get_admin(), admin);
+    }
+
+    #[test]
+    fn rotate_admin_logged_in_audit_log() {
+        let (env, client, admin) = setup();
+        let s2 = Address::generate(&env);
+        let s3 = Address::generate(&env);
+        let new_admin = Address::generate(&env);
+
+        let mut signers = Vec::new(&env);
+        signers.push_back(admin.clone());
+        signers.push_back(s2.clone());
+        signers.push_back(s3.clone());
+        client.set_admin_rotation_config(&admin, &signers, &2);
+
+        client.rotate_admin(&admin, &new_admin);
+        client.rotate_admin(&s2, &new_admin);
+
+        let entries = client.get_admin_audit_log(&new_admin, &0, &u32::MAX, &100);
+        assert!(entries.len() >= 1);
     }
 }

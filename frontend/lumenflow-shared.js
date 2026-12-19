@@ -1038,3 +1038,231 @@ function _showCopiedTooltip(btn) {
     }, 1400);
   });
 }
+
+// ── RPC network error handling with retry (#1678) ─────────────────────────────
+
+/**
+ * Error thrown when a Stellar RPC call fails after all retry attempts.
+ * Carries the last underlying error and the number of attempts made.
+ */
+export class NetworkError extends Error {
+  /**
+   * @param {string} [message='Unable to connect to the network']
+   * @param {Error}  [cause]
+   * @param {number} [attempts=1]
+   */
+  constructor(message = 'Unable to connect to the network', cause = null, attempts = 1) {
+    super(message);
+    this.name = 'NetworkError';
+    this.cause = cause;
+    this.attempts = attempts;
+  }
+}
+
+/** Default backoff delays (ms) between retry attempts. */
+export const RPC_RETRY_DELAYS = [300, 600, 1200];
+
+/**
+ * Wraps an async RPC call with automatic retries and exponential backoff.
+ *
+ * Attempts the call up to `maxAttempts` times (default 3). Between attempts it
+ * waits `RPC_RETRY_DELAYS[i]` ms (300ms, 600ms, 1200ms). If every attempt
+ * fails, a {@link NetworkError} is thrown carrying the last error as `cause`.
+ *
+ * @template T
+ * @param {() => Promise<T>} fn - The async RPC call to execute.
+ * @param {Object} [options]
+ * @param {number} [options.maxAttempts=3] - Total attempts (including the first).
+ * @param {number[]} [options.delays]      - Backoff delays in ms between attempts.
+ * @param {(attempt: number, error: Error) => void} [options.onRetry] - Called before each retry.
+ * @returns {Promise<T>}
+ */
+export async function withRpcRetry(fn, options = {}) {
+  const maxAttempts = Math.max(1, options.maxAttempts ?? 3);
+  const delays = options.delays ?? RPC_RETRY_DELAYS;
+  let lastError = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (attempt < maxAttempts) {
+        const delay = delays[Math.min(attempt - 1, delays.length - 1)] ?? 300;
+        if (typeof options.onRetry === 'function') {
+          try { options.onRetry(attempt, lastError); } catch { /* ignore */ }
+        }
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+  }
+
+  throw new NetworkError('Unable to connect to the network', lastError, maxAttempts);
+}
+
+/** Injects CSS for the network error card once per page. */
+function ensureNetworkErrorStyles() {
+  if (document.getElementById('lf-network-error-styles')) return;
+  const style = document.createElement('style');
+  style.id = 'lf-network-error-styles';
+  style.textContent = `
+    .lf-network-error-card {
+      background: #fff5f5;
+      border: 1px solid #f5c2c7;
+      border-left: 4px solid #d63939;
+      border-radius: 10px;
+      padding: 1rem 1.25rem;
+      margin: 1rem 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      color: #7a1f1f;
+      box-shadow: 0 2px 10px rgba(214, 57, 57, 0.08);
+    }
+    .lf-network-error-card:focus {
+      outline: 3px solid #6c47ff;
+      outline-offset: 2px;
+    }
+    .lf-network-error-card__title {
+      font-weight: 700;
+      font-size: 0.95rem;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .lf-network-error-card__msg {
+      font-size: 0.85rem;
+      line-height: 1.45;
+      color: #5c1616;
+    }
+    .lf-network-error-card__actions {
+      display: flex;
+      gap: 0.5rem;
+    }
+    .lf-network-error-card__retry {
+      background: #d63939;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 0.45rem 1rem;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .lf-network-error-card__retry:hover { background: #b52d2d; }
+    .lf-network-error-card__retry:focus-visible {
+      outline: 3px solid #6c47ff;
+      outline-offset: 2px;
+    }
+    .lf-network-error-card__retry[disabled] {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+/**
+ * Renders a network error card into `container` (or replaces an existing one).
+ * The card is focusable and receives keyboard focus so screen-reader and
+ * keyboard users are immediately informed. Clicking "Retry" re-invokes the
+ * last failed call; on success the card is removed and focus is restored to
+ * the element that was focused before the error appeared.
+ *
+ * @param {Object} params
+ * @param {Element} params.container - Element the card is appended to.
+ * @param {() => Promise<*>} params.onRetry - The RPC call to re-attempt.
+ * @param {string} [params.message] - Optional detail message.
+ * @param {(result: *) => void} [params.onSuccess] - Called with the retry result.
+ * @param {(error: Error) => void} [params.onError] - Called if the retry fails again.
+ * @returns {HTMLElement} The rendered error card.
+ */
+export function showNetworkErrorCard({ container, onRetry, message, onSuccess, onError }) {
+  ensureNetworkErrorStyles();
+  if (!container) throw new Error('showNetworkErrorCard requires a container element');
+
+  // Remove any existing card in this container
+  container.querySelectorAll('.lf-network-error-card').forEach((el) => el.remove());
+
+  const previouslyFocused = document.activeElement;
+
+  const card = createEl('div', {
+    class: 'lf-network-error-card',
+    role: 'alert',
+    'aria-live': 'assertive',
+    tabindex: '-1',
+  });
+
+  const title = createEl('div', {
+    class: 'lf-network-error-card__title',
+    text: '⚠ Unable to connect to the network',
+  });
+
+  const msg = createEl('div', {
+    class: 'lf-network-error-card__msg',
+    text: message || 'The Stellar RPC endpoint could not be reached. Check your connection and try again.',
+  });
+
+  const retryBtn = createEl('button', {
+    class: 'lf-network-error-card__retry',
+    type: 'button',
+    text: 'Retry',
+  });
+
+  retryBtn.addEventListener('click', async () => {
+    retryBtn.disabled = true;
+    retryBtn.textContent = 'Retrying…';
+    try {
+      const result = await onRetry();
+      card.remove();
+      if (typeof onSuccess === 'function') onSuccess(result);
+      if (previouslyFocused && typeof previouslyFocused.focus === 'function') {
+        previouslyFocused.focus({ preventScroll: true });
+      }
+    } catch (err) {
+      retryBtn.disabled = false;
+      retryBtn.textContent = 'Retry';
+      if (typeof onError === 'function') onError(err);
+      card.focus({ preventScroll: true });
+    }
+  });
+
+  const actions = createEl('div', { class: 'lf-network-error-card__actions' }, [retryBtn]);
+  card.append(title, msg, actions);
+  container.appendChild(card);
+
+  // Move keyboard focus to the error card so it is announced and reachable
+  card.focus({ preventScroll: true });
+
+  return card;
+}
+
+/**
+ * Convenience wrapper: runs an RPC call with retries and, on final failure,
+ * renders the network error card with a Retry button wired to re-attempt the
+ * same call.
+ *
+ * @template T
+ * @param {() => Promise<T>} fn - The async RPC call.
+ * @param {Object} params
+ * @param {Element} params.container - Where to render the error card on failure.
+ * @param {Object} [params.retryOptions] - Options forwarded to {@link withRpcRetry}.
+ * @param {string} [params.message] - Optional error detail message.
+ * @returns {Promise<T>} Resolves with the call result, or rejects with NetworkError
+ *   after the error card has been shown.
+ */
+export async function runRpcWithErrorCard(fn, { container, retryOptions, message } = {}) {
+  try {
+    return await withRpcRetry(fn, retryOptions);
+  } catch (err) {
+    if (err instanceof NetworkError && container) {
+      showNetworkErrorCard({
+        container,
+        message,
+        onRetry: () => withRpcRetry(fn, retryOptions),
+      });
+    }
+    throw err;
+  }
+}

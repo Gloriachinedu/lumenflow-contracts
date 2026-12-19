@@ -74,6 +74,47 @@
     }
   }
 
+  // ── focusAlertContainer ────────────────────────────────────────────────────
+
+  /**
+   * Move focus to a non-interactive alert/error container (e.g. a network
+   * error card) and announce its contents to screen readers.
+   *
+   * Ensures the container is programmatically focusable (`tabindex="-1"`),
+   * exposes an alert role (`role="alert"` by default) and a live region
+   * (`aria-live="assertive"`), then focuses it so keyboard users land on the
+   * error message. Returns the previously focused element so callers can
+   * restore focus after recovery (e.g. to the Retry button or the form).
+   *
+   * @param {Element} container
+   * @param {object}  [options]
+   * @param {string}  [options.role='alert']        ARIA role to apply if none present
+   * @param {string}  [options.live='assertive']    aria-live politeness
+   * @param {boolean} [options.announce=true]       Set aria-live/atomic attributes
+   * @returns {Element|null} the element that had focus before the move
+   */
+  function focusAlertContainer(container, options) {
+    options = options || {};
+    if (!container || typeof container.focus !== 'function') return null;
+
+    var previous = (typeof document !== 'undefined') ? document.activeElement : null;
+
+    if (!container.hasAttribute('tabindex')) {
+      container.setAttribute('tabindex', '-1');
+    }
+    if (!container.hasAttribute('role')) {
+      container.setAttribute('role', options.role || 'alert');
+    }
+    if (options.announce !== false) {
+      container.setAttribute('aria-live', options.live || 'assertive');
+      container.setAttribute('aria-atomic', 'true');
+    }
+
+    try { container.focus(); } catch (e) { /* ignore */ }
+
+    return previous;
+  }
+
   // ── makeKeyboardOperable ───────────────────────────────────────────────────
 
   /**
@@ -466,6 +507,7 @@
   return {
     getFocusable:          getFocusable,
     moveFocusTo:           moveFocusTo,
+    focusAlertContainer:   focusAlertContainer,
     restoreFocus:          restoreFocus,
     makeKeyboardOperable:  makeKeyboardOperable,
     createFocusTrap:       createFocusTrap,

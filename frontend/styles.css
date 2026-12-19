@@ -411,6 +411,86 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline-offset: 2px;
   box-shadow: none;
 }
+
+/* ── Network error card (RPC failure with retry) ────────────────────────────── */
+.network-error-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem;
+  margin-bottom: 1rem;
+  border-radius: 8px;
+  border: 1.5px solid var(--color-alert-error-text);
+  background: var(--color-alert-error-bg);
+  color: var(--color-alert-error-text);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.network-error-card[hidden] { display: none; }
+
+.network-error-card .network-error-title {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  margin: 0;
+}
+
+.network-error-card .network-error-message {
+  margin: 0;
+  color: var(--color-alert-error-text);
+}
+
+.network-error-card .network-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+
+.network-error-card .btn-retry {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.5rem 1.25rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  border-radius: 8px;
+  border: 1.5px solid var(--color-alert-error-text);
+  background: var(--color-surface);
+  color: var(--color-alert-error-text);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.network-error-card .btn-retry:hover:not(:disabled) {
+  background: var(--color-alert-error-text);
+  color: var(--color-surface);
+  opacity: 1;
+}
+
+.network-error-card .btn-retry:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.network-error-card .network-error-status {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+/* Keyboard focus management — clear 3px ring on the card and Retry button */
+.network-error-card:focus,
+.network-error-card:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.network-error-card .btn-retry:focus,
+.network-error-card .btn-retry:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+  box-shadow: none;
+}
 =======
 
 /* ── Badges ─────────────────────────────────────────────────────────────────── */
