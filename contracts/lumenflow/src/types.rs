@@ -853,6 +853,8 @@ pub enum AdminActionType {
     EmergencyWithdraw,
     SuspendMerchant,
     UnsuspendMerchant,
+    RotateAdmin,
+    CancelAdminRotation,
     Other,
 }
 
@@ -872,4 +874,77 @@ pub struct AdminAuditEntry {
     pub timestamp: u64,
     /// Ledger sequence number at the time of the action.
     pub ledger_sequence: u32,
+}
+
+// ── Admin key rotation (multisig quorum, issue #1681) ─────────────────────────
+
+/// Default number of signer approvals required to execute an admin rotation.
+pub const DEFAULT_ADMIN_ROTATION_QUORUM: u32 = 2;
+/// Default number of signers in the admin multisig set (2-of-3 by default).
+pub const DEFAULT_ADMIN_ROTATION_SIGNERS: u32 = 3;
+/// Default lifetime of a pending admin rotation (48 hours, in seconds).
+pub const ADMIN_ROTATION_TIMEOUT_SECS: u64 = 48 * 60 * 60;
+
+/// A pending admin key rotation awaiting multisig quorum approval.
+///
+/// Created by `rotate_admin` (or its proposal entrypoint) and executed once
+/// `approvals.len() >= required_signatures` before `expires_at`. If the quorum
+/// is not reached before `expires_at` the proposal times out and can no longer
+/// be executed.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingAdminRotation {
+    /// The proposed new admin address.
+    pub new_admin: Address,
+    /// The current admin signer that proposed the rotation.
+    pub proposer: Address,
+    /// Current admin signers that have approved the rotation so far.
+    pub approvals: Vec<Address>,
+    /// Number of approvals required for the rotation to execute.
+    pub required_signatures: u32,
+    /// Unix timestamp at which the rotation was proposed.
+    pub created_at: u64,
+    /// Unix timestamp after which the rotation can no longer be executed.
+    pub expires_at: u64,
+    /// Set to `true` once the rotation has been executed.
+    pub executed: bool,
+    /// Set to `true` if the rotation was cancelled by an admin signer.
+    pub cancelled: bool,
+}
+
+/// Data payload for `lumenflow/admin_rotation_proposed`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminRotationProposedEvent {
+    pub new_admin: Address,
+    pub proposer: Address,
+    pub required_signatures: u32,
+    pub expires_at: u64,
+}
+
+/// Data payload for `lumenflow/admin_rotation_approved`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminRotationApprovedEvent {
+    pub new_admin: Address,
+    pub signer: Address,
+    pub approvals: u32,
+    pub required_signatures: u32,
+}
+
+/// Data payload for `lumenflow/admin_rotation_executed`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminRotationExecutedEvent {
+    pub previous_admin: Address,
+    pub new_admin: Address,
+    pub approvals: u32,
+}
+
+/// Data payload for `lumenflow/admin_rotation_cancelled`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminRotationCancelledEvent {
+    pub new_admin: Address,
+    pub cancelled_by: Address,
 }

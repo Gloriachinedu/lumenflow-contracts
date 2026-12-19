@@ -281,3 +281,57 @@ test.describe('keyboard-only payment flow (issue #1316)', () => {
     expect(activeEl).not.toBe('');
   });
 });
+
+// ─── Issue #1678: network error state with retry for failed RPC calls ────────
+
+test.describe('network error state with retry (issue #1678)', () => {
+  test('RPC failure shows error card, focus moves to it, and Retry recovers', async ({ page }) => {
+    let rpcShouldFail = true;
+    let rpcCalls = 0;
+
+    // Intercept Stellar RPC (JSON-RPC) requests and simulate an unreachable endpoint.
+    await page.route('**/rpc**', async (route) => {
+      rpcCalls++;
+      if (rpcShouldFail) {
+        await route.abort('failed');
+      } else {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, result: { status: 'SUCCESS' } }),
+        });
+      }
+    });
+
+    await page.goto(linkUrl());
+    await expect(page.locator('#payment-prefill')).toBeVisible();
+
+    // Submit the payment form via the keyboard.
+    await page.evaluate(() => document.body.focus());
+    expect(await tabUntilFocused(page, 'prefill-pay-btn')).toBe(true);
+    await page.keyboard.press('Enter');
+
+    // Auto-retry with exponential backoff (up to 3 attempts) before the error card.
+    const errorCard = page.locator('#network-error-card');
+    await expect(errorCard).toBeVisible({ timeout: 15000 });
+    await expect(errorCard).toContainText('Unable to connect to the network');
+    expect(rpcCalls).toBeGreaterThanOrEqual(3);
+
+    // Keyboard focus management: focus must land on the error card.
+    await expect(errorCard).toBeFocused();
+
+    // Now let the RPC call succeed and activate Retry via the keyboard.
+    rpcShouldFail = false;
+    const retryBtn = page.locator('#network-error-retry-btn');
+    await expect(retryBtn).toBeVisible();
+    await retryBtn.focus();
+    await expect(retryBtn).toBeFocused();
+    await page.keyboard.press('Enter');
+
+    // Payment succeeds and the error card is hidden.
+    await expect(errorCard).toBeHidden({ timeout: 15000 });
+    await expect(page.locator('#payment-success, [data-testid="payment-success"]')).toBeVisible({
+      timeout: 15000,
+    });
+  });
+});

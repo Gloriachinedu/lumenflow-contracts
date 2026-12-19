@@ -8,23 +8,28 @@ contract upgrades. Rotation must be treated as a critical operational event.
 **⚠️ Two-person integrity required. Every mainnet rotation must be witnessed
 and co-signed by a second authorized operator before execution.**
 
+**⚠️ Multisig quorum required. `rotate_admin` does not take effect until a
+quorum of admin signers has approved the pending rotation (default 2-of-3).
+Pending rotations expire automatically after 48 hours.**
+
 ---
 
 ## Table of Contents
 
 1. [When to Rotate](#1-when-to-rotate)
 2. [How `transfer_admin` Works](#2-how-transfer_admin-works)
-3. [Auth Lockout — Know Before You Rotate](#3-auth-lockout--know-before-you-rotate)
-4. [Prerequisites and HSM Setup](#4-prerequisites-and-hsm-setup)
-5. [Planned Rotation Runbook](#5-planned-rotation-runbook)
-6. [Emergency Rotation Runbook (Compromised Key)](#6-emergency-rotation-runbook-compromised-key)
-7. [Incident Fallback — Admin Key Already Seized](#7-incident-fallback--admin-key-already-seized)
-8. [Guardian-Based Early Unpause](#8-guardian-based-early-unpause)
-9. [Post-Rotation Verification](#9-post-rotation-verification)
-10. [Boundary Cases and Error Reference](#10-boundary-cases-and-error-reference)
-11. [Two-Person Integrity Checklist](#11-two-person-integrity-checklist)
-12. [Admin API IP Allowlisting](#12-admin-api-ip-allowlisting)
-13. [Record Keeping](#13-record-keeping)
+3. [Multisig Quorum Rotation (`rotate_admin`)](#3-multisig-quorum-rotation-rotate_admin)
+4. [Auth Lockout — Know Before You Rotate](#4-auth-lockout--know-before-you-rotate)
+5. [Prerequisites and HSM Setup](#5-prerequisites-and-hsm-setup)
+6. [Planned Rotation Runbook](#6-planned-rotation-runbook)
+7. [Emergency Rotation Runbook (Compromised Key)](#7-emergency-rotation-runbook-compromised-key)
+8. [Incident Fallback — Admin Key Already Seized](#8-incident-fallback--admin-key-already-seized)
+9. [Guardian-Based Early Unpause](#9-guardian-based-early-unpause)
+10. [Post-Rotation Verification](#10-post-rotation-verification)
+11. [Boundary Cases and Error Reference](#11-boundary-cases-and-error-reference)
+12. [Two-Person Integrity Checklist](#12-two-person-integrity-checklist)
+13. [Admin API IP Allowlisting](#13-admin-api-ip-allowlisting)
+14. [Record Keeping](#14-record-keeping)
 
 ---
 
@@ -90,11 +95,113 @@ transfer_admin(env, current_admin, new_admin) -> Result<(), PaymentError>
 > `require_admin_rate_limited`, so the auth failure counter does **not** apply
 > to `transfer_admin` itself. However, the lockout check in
 > `require_admin_rate_limited` _does_ apply to all other admin functions. See
-> section 3.
+> section 4.
+
+> **⚠️ `transfer_admin` bypasses multisig.** It is a single-signature,
+> immediate transfer retained for break-glass recovery only. All normal
+> rotations **must** use `rotate_admin` (section 3), which requires a multisig
+> quorum and is logged to the admin audit log.
 
 ---
 
-## 3. Auth Lockout — Know Before You Rotate
+## 3. Multisig Quorum Rotation (`rotate_admin`)
+
+`rotate_admin` is the supported path for admin key rotation. It uses the
+contract's multisig controls (`multisigControls.ts`) to require a quorum of
+current admin signers to approve a new admin key before it is accepted.
+
+### Function signatures
+
+```
+rotate_admin(env, proposer, new_admin) -> Result<(), PaymentError>
+approve_admin_rotation(env, signer) -> Result<(), PaymentError>
+cancel_admin_rotation(env, signer) -> Result<(), PaymentError>
+```
+
+| Parameter | Type | Constraint |
+|-----------|------|-----------|
+| `proposer` | `Address` | Must be a current admin signer. Must sign the transaction. |
+| `new_admin` | `Address` | Must differ from the current admin and must not be the zero address. |
+| `signer` | `Address` | Must be a current admin signer. Must sign the transaction. |
+
+### Quorum configuration
+
+| Setting | Default | Notes |
+|---------|---------|-------|
+| Admin signer set | 3 signers | Configured via the multisig controls; all signers must be current admin signers. |
+| Quorum threshold | **2-of-3** | Configurable through the multisig controls (e.g. 3-of-5 for high-value deployments). |
+| Pending rotation timeout | **48 hours** | A pending rotation that has not reached quorum within 48 hours expires automatically and must be re-proposed. |
+
+### What it does
+
+1. `rotate_admin` verifies the proposer is a current admin signer and calls
+   `proposer.require_auth()`.
+2. Validates `new_admin != current_admin` and that `new_admin` is not the
+   all-zeros address.
+3. Creates a **pending rotation** record (proposer, `new_admin`, creation
+   timestamp, approval list). The admin key is **not** changed yet.
+4. Each additional admin signer calls `approve_admin_rotation` from their own
+   key. When the approval count reaches the configured quorum, the pending
+   rotation is applied atomically: `new_admin` becomes the stored admin and the
+   pending record is cleared.
+5. Every state change (proposed, approved, applied, cancelled, expired) is
+   written to the **admin audit log** and emitted as an on-chain event.
+
+### Pending rotation timeout
+
+A pending rotation is valid for **48 hours** from the time it was proposed. If
+the quorum is not reached within that window:
+
+- The pending rotation is treated as expired and can no longer be approved.
+- The admin key remains unchanged.
+- An `admin_rotation_expired` entry is written to the admin audit log.
+- A new rotation must be proposed from scratch with `rotate_admin`.
+
+### Cancelling a pending rotation
+
+Any **current admin signer** — not just the proposer — can cancel a pending
+rotation at any time before it is applied:
+
+```bash
+stellar contract invoke --id $CONTRACT_ID \
+  --source-account "$SIGNER_KEY" \
+  --network $NETWORK \
+  -- cancel_admin_rotation \
+  --signer "$SIGNER_ADDR"
+```
+
+Cancellation clears the pending rotation and writes an `admin_rotation_cancelled`
+entry to the admin audit log. This is the correct response if a rotation was
+proposed in error, if the new admin key is suspected to be compromised, or if
+the rotation window has passed.
+
+### Admin audit log
+
+Every rotation lifecycle transition is recorded in the admin audit log:
+
+| Audit entry | When written |
+|-------------|--------------|
+| `admin_rotation_proposed` | `rotate_admin` accepted; pending rotation created |
+| `admin_rotation_approved` | An admin signer approves the pending rotation |
+| `admin_rotation_applied` | Quorum reached; new admin key accepted |
+| `admin_rotation_cancelled` | `cancel_admin_rotation` called by an admin signer |
+| `admin_rotation_expired` | 48-hour window elapsed without quorum |
+
+### Blocked cases (errors)
+
+| Scenario | Error | Code |
+|----------|-------|------|
+| Caller is not a current admin signer | `Unauthorized` | 1 |
+| `new_admin == current_admin` (self-transfer) | `InvalidAdminAddress` | 3 |
+| `new_admin` is the all-zeros XDR address | `InvalidAdminAddress` | 3 |
+| Signer has already approved this rotation | `AlreadyApproved` | — |
+| Pending rotation has expired (48 h) | `RotationExpired` | — |
+| No pending rotation to approve/cancel | `NoPendingRotation` | — |
+| Contract is paused | *(not blocked — rotation works while paused)* | — |
+
+---
+
+## 4. Auth Lockout — Know Before You Rotate
 
 The contract tracks failed admin authentication attempts to detect brute-force
 probing.
@@ -127,11 +234,17 @@ add_allowed_token      remove_allowed_token   set_refund_window
 set_min_refund_amount  deactivate_merchant    reactivate_merchant
 verify_merchant        cleanup_expired_payments  archive_payment_record
 reset_auth_lockout     upgrade                set_contract_version
+rotate_admin           approve_admin_rotation cancel_admin_rotation
 ```
 
 `transfer_admin` uses the non-rate-limited `require_admin` helper, so it is
 **not blocked** during a lockout. You can still rotate the admin key even if
 the current admin address is locked out.
+
+> **Note:** `rotate_admin`, `approve_admin_rotation`, and
+> `cancel_admin_rotation` are rate-limited. If a signer is locked out, wait for
+> the lockout to expire (~83 minutes) or have another admin signer propose or
+> approve the rotation.
 
 ### Clearing a lockout without waiting
 
@@ -153,7 +266,7 @@ and then use the new admin to clear the lockout on the old address.
 
 ---
 
-## 4. Prerequisites and HSM Setup
+## 5. Prerequisites and HSM Setup
 
 ### Required hardware
 
@@ -199,10 +312,12 @@ holders using Shamir's Secret Sharing.
 - [ ] New admin public address has been generated on the replacement HSM and verified
 - [ ] New admin account is funded with XLM for transaction fees
 - [ ] A funded Stellar account is available to serve as the transaction fee payer
+- [ ] Quorum of admin signers is available and reachable within the 48-hour window
+- [ ] Multisig quorum threshold confirmed (default 2-of-3)
 
 ---
 
-## 5. Planned Rotation Runbook
+## 6. Planned Rotation Runbook
 
 Use this runbook for scheduled, routine key rotations with no active security
 incident.
@@ -266,24 +381,60 @@ stellar contract invoke \
 so the contract can be unpaused within 7 days, or use `pause_contract` (no
 timelock) for short planned windows. See section 8 for early guardian unpause.
 
-### Step 4 — Execute `transfer_admin`
+### Step 4 — Propose the rotation with `rotate_admin`
 
 The witness operator must observe the full command, parameters, and transaction
-result before the executor submits:
+result before the executor submits. The proposer must be a current admin signer:
 
 ```bash
 stellar contract invoke \
   --id "$CONTRACT_ID" \
-  --source-account "$CURRENT_ADMIN_KEY" \
+  --source-account "$PROPOSER_KEY" \
   --network mainnet \
-  -- transfer_admin \
-  --current_admin "$CURRENT_ADMIN_ADDR" \
+  -- rotate_admin \
+  --proposer "$PROPOSER_ADDR" \
   --new_admin "$NEW_ADMIN_ADDR"
 ```
 
-Record the **transaction hash** immediately.
+This creates a **pending rotation** and writes an `admin_rotation_proposed`
+entry to the admin audit log. The admin key has **not** changed yet. Record the
+**transaction hash** immediately.
 
-### Step 5 — Verify the transfer on-chain
+> The pending rotation expires **48 hours** after this transaction. Complete
+> steps 5 and 6 within that window or the rotation must be re-proposed.
+
+### Step 5 — Collect quorum approvals
+
+Each additional admin signer approves the pending rotation from their own key
+until the configured quorum is reached (default 2-of-3, i.e. one approval after
+the proposal):
+
+```bash
+stellar contract invoke \
+  --id "$CONTRACT_ID" \
+  --source-account "$SIGNER_KEY" \
+  --network mainnet \
+  -- approve_admin_rotation \
+  --signer "$SIGNER_ADDR"
+```
+
+When the quorum is reached, the rotation is applied atomically: `new_admin`
+becomes the stored admin, the pending record is cleared, and an
+`admin_rotation_applied` entry is written to the admin audit log.
+
+If the rotation must be abandoned at any point, **any current admin signer**
+can cancel it (see section 3):
+
+```bash
+stellar contract invoke \
+  --id "$CONTRACT_ID" \
+  --source-account "$SIGNER_KEY" \
+  --network mainnet \
+  -- cancel_admin_rotation \
+  --signer "$SIGNER_ADDR"
+```
+
+### Step 6 — Verify the transfer on-chain
 
 Use the **new** admin key to call an admin-only function:
 
@@ -310,7 +461,7 @@ stellar contract invoke \
 # Expected: error Unauthorized (1)
 ```
 
-### Step 6 — Unpause the contract
+### Step 7 — Unpause the contract
 
 ```bash
 stellar contract invoke \
@@ -325,7 +476,7 @@ If you used `pause_with_reason` and the 7-day timelock has not yet expired,
 `unpause_contract` returns `TimelockActive` (72). Wait for the timelock to
 expire, or use the guardian early-unpause path described in section 8.
 
-### Step 7 — Retire the old HSM
+### Step 8 — Retire the old HSM
 
 - Revoke the old HSM authentication key.
 - Physically destroy or securely wipe per your organization's decommissioning
@@ -334,7 +485,7 @@ expire, or use the guardian early-unpause path described in section 8.
 
 ---
 
-## 6. Emergency Rotation Runbook (Compromised Key)
+## 7. Emergency Rotation Runbook (Compromised Key)
 
 Use this runbook if the admin key is known or suspected to be compromised.
 
@@ -352,13 +503,44 @@ immediately. Open an incident channel.
 **2. Attempt to seize the admin role before the attacker does**
 
 If a pre-generated emergency backup key exists on a secondary HSM, proceed
-immediately. If not, generate one now (section 5, step 1).
+immediately. If not, generate one now (section 6, step 1).
+
+Use the multisig path first: propose the rotation with `rotate_admin` and
+collect quorum approvals from the remaining admin signers as fast as possible.
+The 48-hour pending window is ample for an emergency, but do not wait on it —
+collect approvals immediately.
 
 ```bash
-# Use the emergency backup admin key
+# Propose the emergency rotation (proposer must be a current admin signer)
 stellar contract invoke \
   --id "$CONTRACT_ID" \
-  --source-account "$EMERGENCY_ADMIN_KEY" \
+  --source-account "$EMERGENCY_PROPOSER_KEY" \
+  --network mainnet \
+  -- rotate_admin \
+  --proposer "$EMERGENCY_PROPOSER_ADDR" \
+  --new_admin "$EMERGENCY_ADMIN_ADDR"
+
+# Each remaining admin signer approves until quorum is reached
+stellar contract invoke \
+  --id "$CONTRACT_ID" \
+  --source-account "$SIGNER_KEY" \
+  --network mainnet \
+  -- approve_admin_rotation \
+  --signer "$SIGNER_ADDR"
+```
+
+> **Break-glass only:** if the compromised key is one of the admin signers and
+> the remaining signers cannot reach quorum, `transfer_admin` from the
+> compromised address is the only single-signature escape hatch. It bypasses
+> multisig and is **not** logged as a multisig rotation. Use it only when the
+> attacker is actively racing you, and record the justification in the incident
+> report.
+
+```bash
+# Break-glass fallback — single signature, no quorum
+stellar contract invoke \
+  --id "$CONTRACT_ID" \
+  --source-account "$COMPROMISED_ADMIN_KEY" \
   --network mainnet \
   -- transfer_admin \
   --current_admin "$COMPROMISED_ADMIN_ADDR" \
@@ -385,6 +567,8 @@ compromise timestamp. Pay particular attention to:
 | Event | What it signals |
 |-------|----------------|
 | `lumenflow/admin_transferred` | Attacker may have transferred admin to themselves |
+| `admin_rotation_proposed` / `admin_rotation_approved` / `admin_rotation_applied` | Attacker may have proposed or approved a rotation (admin audit log) |
+| `admin_rotation_cancelled` / `admin_rotation_expired` | A pending rotation was cancelled or timed out |
 | `lumenflow/contract_paused` | Attacker may have paused to deny service |
 | `lumenflow/merchant_deactivated` | Attacker may have silenced merchants |
 | `lumenflow/payment_archived` | Attacker may have deleted payment records |
@@ -414,7 +598,7 @@ curl "https://horizon.stellar.org/contracts/<CONTRACT_ID>/events?order=desc&limi
 
 ---
 
-## 7. Incident Fallback — Admin Key Already Seized
+## 8. Incident Fallback — Admin Key Already Seized
 
 This is the worst-case scenario: an attacker has already called `transfer_admin`
 and the contract admin is now under the attacker's control.
@@ -424,6 +608,7 @@ and the contract admin is now under the attacker's control.
 | Action | Possible? | Notes |
 |--------|-----------|-------|
 | Re-take admin via `transfer_admin` | ❌ No | Only the current admin can call `transfer_admin`. If the attacker holds admin, they control it. |
+| Re-take admin via `rotate_admin` | ❌ No | Requires a quorum of current admin signers; the attacker controls the signer set. |
 | Pause the contract yourself | ❌ No | `pause_contract` is admin-only. |
 | Read contract state | ✅ Yes | All read functions remain publicly accessible. |
 | Call guardian early-unpause | ✅ Yes | If guardians were set before the seizure, they can vote for early unpause after a legitimate pause. Irrelevant if attacker hasn't paused. |
@@ -481,7 +666,7 @@ post-mortem should be published within 30 days.
 
 ---
 
-## 8. Guardian-Based Early Unpause
+## 9. Guardian-Based Early Unpause
 
 When the contract is paused via `pause_with_reason`, a 7-day unpause timelock
 is activated. The contract cannot be unpaused by the admin alone until the
@@ -539,7 +724,7 @@ call is needed.
 
 ---
 
-## 9. Post-Rotation Verification
+## 10. Post-Rotation Verification
 
 Complete this checklist after every rotation (planned or emergency).
 
@@ -573,16 +758,20 @@ stellar contract invoke \
   -- get_contract_version
 # Expected: version string returned
 
-# 4. Confirm lumenflow/admin_transferred event on-chain
+# 4. Confirm the rotation events and admin audit log entries on-chain
 curl "https://horizon.stellar.org/contracts/$CONTRACT_ID/events?order=desc&limit=10" \
   | jq '.._embedded.records[] | select(.type=="contract") | {topic: .topic, value: .value}'
+# Expect: admin_rotation_proposed, admin_rotation_approved (per signer),
+#         admin_rotation_applied (and lumenflow/admin_transferred)
 ```
 
 ### Verification checklist
 
 - [ ] New admin key successfully calls `get_global_payment_stats`
 - [ ] Old admin key returns `Unauthorized` on any admin-only function
+- [ ] `admin_rotation_proposed`, `admin_rotation_approved`, and `admin_rotation_applied` entries present in the admin audit log
 - [ ] `lumenflow/admin_transferred` event visible in Horizon with correct `(old, new)` payload
+- [ ] Pending rotation record cleared (no lingering pending rotation)
 - [ ] Contract is unpaused (or pause state is intentional)
 - [ ] All CI/CD secrets updated to new admin key and address
 - [ ] All monitoring alert configs reference new admin address
@@ -590,7 +779,19 @@ curl "https://horizon.stellar.org/contracts/$CONTRACT_ID/events?order=desc&limit
 
 ---
 
-## 10. Boundary Cases and Error Reference
+## 11. Boundary Cases and Error Reference
+
+### `rotate_admin` error table
+
+| Scenario | Error | Code | What to do |
+|----------|-------|------|------------|
+| Caller is not a current admin signer | `Unauthorized` | 1 | Verify you are signing with a key in the current admin signer set. |
+| `new_admin == current_admin` | `InvalidAdminAddress` | 3 | Use a different address for the new admin. |
+| `new_admin` is the all-zeros address | `InvalidAdminAddress` | 3 | Generate a real funded Stellar keypair. |
+| Signer already approved this rotation | `AlreadyApproved` | — | Wait for other signers to approve. |
+| Pending rotation older than 48 hours | `RotationExpired` | — | Re-propose the rotation with `rotate_admin`. |
+| No pending rotation exists | `NoPendingRotation` | — | Propose a rotation first with `rotate_admin`. |
+| Contract is paused | *(no error)* | — | Rotation is not blocked by the pause flag. |
 
 ### `transfer_admin` error table
 
@@ -613,11 +814,21 @@ curl "https://horizon.stellar.org/contracts/$CONTRACT_ID/events?order=desc&limit
 
 ### Concurrent rotation attempts
 
-There is no locking mechanism to prevent two operators from attempting
-`transfer_admin` simultaneously. The first transaction to be included in a
-ledger wins; the second will fail with `Unauthorized` because the admin has
-already changed. Always confirm the transaction hash on Horizon before
+Only one pending rotation can exist at a time. A second `rotate_admin` call
+while a rotation is pending is rejected; cancel the existing pending rotation
+with `cancel_admin_rotation` (callable by any current admin signer) before
+proposing a new one. For `transfer_admin`, the first transaction to be included
+in a ledger wins; the second will fail with `Unauthorized` because the admin
+has already changed. Always confirm the transaction hash on Horizon before
 declaring the rotation complete.
+
+### Pending rotation timeout (48 hours)
+
+If the quorum is not reached within 48 hours of the `rotate_admin` proposal,
+the pending rotation expires. Approvals after expiry fail with
+`RotationExpired`, the admin key is unchanged, and an `admin_rotation_expired`
+entry is written to the admin audit log. Re-propose with `rotate_admin` to
+restart the 48-hour window.
 
 ### Transfer to a funded-but-unregistered Stellar account
 
@@ -648,7 +859,7 @@ lost — deploy a new contract instance (section 7).
 
 ---
 
-## 11. Two-Person Integrity Checklist
+## 12. Two-Person Integrity Checklist
 
 All production key rotations must be witnessed. Both operators sign the
 rotation log.
@@ -657,8 +868,10 @@ rotation log.
 |------|-----------------------|----------------------|
 | New admin key generated and public address verified | ☐ | ☐ |
 | New admin account funded (XLM balance confirmed) | ☐ | ☐ |
-| `transfer_admin` command reviewed before execution | ☐ | ☐ |
-| Transaction hash recorded | ☐ | ☐ |
+| `rotate_admin` proposal command reviewed before execution | ☐ | ☐ |
+| Quorum approvals collected within the 48-hour window | ☐ | ☐ |
+| Transaction hashes recorded (proposal + each approval) | ☐ | ☐ |
+| Admin audit log entries confirmed (`proposed`/`approved`/`applied`) | ☐ | ☐ |
 | On-chain verification completed (new admin accepted, old rejected) | ☐ | ☐ |
 | Contract unpaused and accepting payments | ☐ | ☐ |
 | Old HSM device decommissioned | ☐ | ☐ |
@@ -673,8 +886,11 @@ Date:              YYYY-MM-DD HH:MM UTC
 Network:           mainnet | testnet
 Old admin address: G...
 New admin address: G...
-Transaction hash:  <Stellar transaction ID>
+Quorum threshold:  2-of-3 (default) / <configured>
+Proposal tx hash:  <Stellar transaction ID>
+Approval tx hashes: <Stellar transaction IDs, one per signer>
 Horizon event:     lumenflow/admin_transferred confirmed at ledger <N>
+Audit log entries: admin_rotation_proposed / _approved / _applied
 Executor:          [Name, role]
 Witness:           [Name, role]
 Reason:            Planned / Compromise / HSM failure / Personnel change
@@ -687,7 +903,7 @@ Store the completed log in your organization's secure audit trail system.
 
 ---
 
-## 12. Admin API IP Allowlisting
+## 13. Admin API IP Allowlisting
 
 Admin API endpoints (contract pause, emergency withdrawal, merchant
 suspension, and the other privileged operations listed in section 3) are
@@ -783,7 +999,7 @@ verified from both an allowed and a denied source.
 
 ---
 
-## 13. Record Keeping
+## 14. Record Keeping
 =======
 
 - All key rotation events must be logged with date, operator, witness,
@@ -801,19 +1017,19 @@ verified from both an allowed and a denied source.
 
 ---
 
-## 13. Automated Multi-Environment Secret Rotation (Zero-Downtime)
+## 15. Automated Multi-Environment Secret Rotation (Zero-Downtime)
 
 This section covers **automated rotation of application secrets** — RPC API
 keys, webhook signing secrets, and service credentials — as opposed to the
-on-chain contract admin key covered in sections 1–12. Rotation is performed by
+on-chain contract admin key covered in sections 1–13. Rotation is performed by
 a secret manager with **dual-active** support so there is never a window where
 only an invalid secret exists.
 
 > **Scope:** Secrets stored in AWS Secrets Manager (or HashiCorp Vault) and
 > consumed by the backend, webhook workers, and RPC clients. The contract admin
-> key remains HSM-backed and is rotated manually per sections 5–6.
+> key remains HSM-backed and is rotated manually per sections 6–7.
 
-### 13.1 Architecture overview
+### 15.1 Architecture overview
 
 ```
 ┌──────────────────┐   1. rotate (scheduled)   ┌───────────────────────┐
@@ -845,20 +1061,20 @@ Key properties:
 - **15-minute overlap:** after the overlap window, the old version is
   deactivated (stages removed / version destroyed per retention policy).
 
-### 13.2 Secret inventory and naming
+### 15.2 Secret inventory and naming
 
 | Secret | Environments | Rotation period | Consumers |
 |--------|--------------|-----------------|-----------|
 | `lumenflow/<env>/rpc-api-key` | testnet, mainnet | 30 days | Backend RPC client, indexer |
 | `lumenflow/<env>/webhook-signing-secret` | testnet, mainnet | 30 days | Webhook dispatcher, merchant verifiers |
-| `lumenflow/<env>/admin-key-ref` | testnet, mainnet | 90 days (manual, see §5) | Deploy tooling |
+| `lumenflow/<env>/admin-key-ref` | testnet, mainnet | 90 days (manual, see §6) | Deploy tooling |
 | `lumenflow/<env>/monitoring-token` | testnet, mainnet | 90 days | Prometheus scrape, alerting |
 
 `<env>` is `testnet` or `mainnet`. Secrets are **never** shared across
 environments; see [secrets-and-local-env.md](secrets-and-local-env.md) for the
 environment isolation policy.
 
-### 13.3 Provisioning (Terraform)
+### 15.3 Provisioning (Terraform)
 
 All secret manager resources are declared in `infra/terraform/`. See
 [infra/terraform/README.md](../infra/terraform/README.md) for module inputs and
@@ -904,7 +1120,7 @@ vault write lumenflow/rotate/rpc-api-key \
   rotation_lambda="vault-rotation-job"
 ```
 
-### 13.4 Rotation lambda / job
+### 15.4 Rotation lambda / job
 
 The rotation job **must** create a new version without deleting the old one.
 The AWS Secrets Manager rotation contract uses four steps:
@@ -936,9 +1152,9 @@ def finish_secret(service_client, arn, token):
 ```
 
 > **Do not** call `delete_secret` or `remove_secret_version` inside the
-> rotation job. Deactivation is a separate, delayed step (§13.6).
+> rotation job. Deactivation is a separate, delayed step (§15.6).
 
-### 13.5 Application hot-reload (no restart)
+### 15.5 Application hot-reload (no restart)
 
 Applications must read the **latest** version at runtime and refresh it
 periodically. Never cache a secret for the process lifetime.
@@ -993,7 +1209,7 @@ Operational notes:
   [monitoring.md](monitoring.md)).
 - Do **not** log secret values; log only the version ID and stage.
 
-### 13.6 15-minute dual-active overlap and deactivation
+### 15.6 15-minute dual-active overlap and deactivation
 
 Timeline for a single rotation:
 
@@ -1023,7 +1239,7 @@ def deactivate_previous_version(arn: str, version_id: str):
 > minutes have elapsed since promotion, and must abort if any consumer still
 > reports using the old version (check the `secret_version_in_use` gauge).
 
-### 13.7 Per-environment procedures
+### 15.7 Per-environment procedures
 
 #### Testnet
 
@@ -1059,9 +1275,9 @@ def deactivate_previous_version(arn: str, version_id: str):
    # secret_version_in_use{env="mainnet",stage="AWSCURRENT"} == instance count
    # secret_version_in_use{env="mainnet",stage="AWSPREVIOUS"} == 0 after T+16m
    ```
-5. Record the rotation in the audit log (same template as §11).
+5. Record the rotation in the audit log (same template as §12).
 
-### 13.8 Rollback
+### 15.8 Rollback
 
 If the new secret is faulty, roll back **before** the overlap window closes:
 
@@ -1088,7 +1304,7 @@ restart. After the overlap window has closed and the old version has been
 deactivated, rollback requires re-issuing a fresh credential from the provider
 and running a new rotation.
 
-### 13.9 Failure modes
+### 15.9 Failure modes
 
 | Failure | Detection | Response |
 |---------|-----------|----------|
@@ -1096,9 +1312,9 @@ and running a new rotation.
 | New secret invalid at provider | `testSecret` fails | Rotation aborts before promotion; old version stays active. |
 | Consumer fails to refresh | `secret_version_in_use{stage="AWSPREVIOUS"} > 0` at T+16m | Deactivation job aborts; page on-call; restart the affected consumer. |
 | Deactivation job runs early | Guardrail check | Job refuses; alert fires. |
-| Secret leaked | Security alert | Rotate immediately (out-of-band), then follow §6 containment. |
+| Secret leaked | Security alert | Rotate immediately (out-of-band), then follow §7 containment. |
 
-### 13.10 Related documents
+### 15.10 Related documents
 
 - [secrets-and-local-env.md](secrets-and-local-env.md) — secrets management
   policy, local credential handling, and environment isolation.

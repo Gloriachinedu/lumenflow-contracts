@@ -39,6 +39,14 @@
         <h2 id="payment-link-heading" style="font-size:1.15rem;">Pay via Link</h2>
         <div id="payment-link-error" role="alert" aria-live="assertive" hidden
              style="margin-bottom:1rem;padding:0.75rem 1rem;border:1.5px solid #c0392b;border-radius:8px;background:#fdecea;color:#922b21;font-weight:600;"></div>
+        <div id="pay-network-error" role="alert" aria-live="assertive" tabindex="-1" hidden
+             style="margin-bottom:1rem;padding:0.75rem 1rem;border:1.5px solid #c0392b;border-radius:8px;background:#fdecea;color:#922b21;">
+          <p id="pay-network-error-message" style="margin:0 0 0.5rem;font-weight:600;">Unable to connect to the network</p>
+          <button id="pay-retry" type="button"
+                  style="font-weight:600;color:#fff;background:#c0392b;border:none;border-radius:8px;padding:0.45rem 1rem;cursor:pointer;">
+            Retry
+          </button>
+        </div>
         <form id="payment-link-form" novalidate>
           <div style="margin-bottom:0.75rem;">
             <label for="pay-merchant" style="display:block;font-weight:600;margin-bottom:0.25rem;">Merchant address</label>
