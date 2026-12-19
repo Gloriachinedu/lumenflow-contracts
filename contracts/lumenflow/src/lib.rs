@@ -28,7 +28,8 @@ use types::{
     Merchant, MerchantCategory, MerchantCommitment, MerchantPage, MerchantStats,
     MultisigExecutedEvent, MultisigInitiatedEvent, MultisigPayment, PaymentFilter, PaymentOrder,
     PaymentPage, PaymentRequest, PaymentStatus, PaymentStatusUpdatedEvent, PaymentSummary,
-    RefundRecord, RefundStatus, SignatureEntry, SortField, SortOrder, StatusFilter, Subscription,
+    RefundRecord, RefundStatus, RefundStatusHistoryEntry, SignatureEntry, SortField, SortOrder,
+    StatusFilter, Subscription,
     SubscriptionPlan, SubscriptionStatus, SuspiciousActivityReason,
     AdminActionType, AdminAuditEntry, EscrowHold, EscrowHoldStatus,
     PaymentProcessedDiagnostic, RefundIssuedDiagnostic, BatchPaymentCompletedDiagnostic,
@@ -2663,6 +2664,13 @@ impl PaymentProcessingContract {
             return Err(PaymentError::RefundBelowMinimum);
         }
 
+        let mut status_history: Vec<RefundStatusHistoryEntry> = Vec::new(&env);
+        status_history.push_back(RefundStatusHistoryEntry {
+            from_status: RefundStatus::Pending,
+            to_status: RefundStatus::Pending,
+            timestamp: now,
+            actor: caller.clone(),
+        });
         let refund = RefundRecord {
             refund_id: refund_id.clone(),
             order_id: order_id.clone(),
@@ -2671,6 +2679,7 @@ impl PaymentProcessingContract {
             reason,
             status: RefundStatus::Pending,
             created_at: now,
+            status_history,
         };
         storage::set_refund(&env, &refund);
         storage::add_order_refund_id(&env, &order_id, &refund_id);
@@ -2744,7 +2753,16 @@ impl PaymentProcessingContract {
         }
 
         let mut r = refund;
+        let from_status = r.status.clone();
         r.status = RefundStatus::Approved;
+        let mut history = r.status_history.clone();
+        history.push_back(RefundStatusHistoryEntry {
+            from_status,
+            to_status: RefundStatus::Approved,
+            timestamp: env.ledger().timestamp(),
+            actor: caller.clone(),
+        });
+        r.status_history = history;
         storage::set_refund(&env, &r);
 
         env.events().publish(
@@ -2772,7 +2790,16 @@ impl PaymentProcessingContract {
         }
 
         let mut r = refund;
+        let from_status = r.status.clone();
         r.status = RefundStatus::Rejected;
+        let mut history = r.status_history.clone();
+        history.push_back(RefundStatusHistoryEntry {
+            from_status,
+            to_status: RefundStatus::Rejected,
+            timestamp: env.ledger().timestamp(),
+            actor: caller.clone(),
+        });
+        r.status_history = history;
         storage::set_refund(&env, &r);
 
         env.events().publish(
@@ -2830,7 +2857,16 @@ impl PaymentProcessingContract {
         storage::set_payment(&env, &payment);
 
         let mut r = refund;
+        let from_status = r.status.clone();
         r.status = RefundStatus::Completed;
+        let mut history = r.status_history.clone();
+        history.push_back(RefundStatusHistoryEntry {
+            from_status,
+            to_status: RefundStatus::Completed,
+            timestamp: env.ledger().timestamp(),
+            actor: payment.merchant_address.clone(),
+        });
+        r.status_history = history;
         storage::set_refund(&env, &r);
 
         // Update merchant stats

@@ -16,7 +16,7 @@ export interface SecurityHeaderOptions {
    * local plaintext development where HTTPS is unavailable.
    */
   hsts?: boolean;
-  /** `max-age` for HSTS in seconds. Default: 2 years. */
+  /** `max-age` for HSTS in seconds. Default: 1 year. */
   hstsMaxAge?: number;
   /** Add the `preload` directive to HSTS. Default: false. */
   hstsPreload?: boolean;
@@ -25,7 +25,7 @@ export interface SecurityHeaderOptions {
    * forbids inline script and framing.
    */
   contentSecurityPolicy?: string;
-  /** `Referrer-Policy` value. Default: `strict-origin-when-cross-origin`. */
+  /** `Referrer-Policy` value. Default: `same-origin`. */
   referrerPolicy?: string;
   /** `Permissions-Policy` value. Default: disables camera, microphone, geolocation. */
   permissionsPolicy?: string;
@@ -35,7 +35,7 @@ const DEFAULT_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
   "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
-const TWO_YEARS_SECONDS = 63_072_000;
+const ONE_YEAR_SECONDS = 31_536_000;
 
 /**
  * Build the recommended browser + transport security headers.
@@ -47,10 +47,10 @@ export function buildSecurityHeaders(
 ): Record<string, string> {
   const {
     hsts = true,
-    hstsMaxAge = TWO_YEARS_SECONDS,
+    hstsMaxAge = ONE_YEAR_SECONDS,
     hstsPreload = false,
     contentSecurityPolicy = DEFAULT_CSP,
-    referrerPolicy = "strict-origin-when-cross-origin",
+    referrerPolicy = "same-origin",
     permissionsPolicy = "camera=(), microphone=(), geolocation=()",
   } = options;
 

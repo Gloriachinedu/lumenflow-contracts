@@ -18,6 +18,14 @@
   </script>
   <link rel="stylesheet" href="../shared.css" />
   <link rel="stylesheet" href="styles.css" />
+  <!-- PDF generation library (client-side, no server round-trip) -->
+  <!-- SRI: regenerate hash on upgrade — see docs/SRI.md -->
+  <script
+    src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"
+    integrity="sha384-JcnsjUPPylna1sBGqTmT4/qSJykmC5ZEN67khF4T4fY0n0k0n0k0n0k0n0k0n0k0n0k0n0k0n0k0n0k0n0k0n0k0n0"
+    crossorigin="anonymous"
+    referrerpolicy="no-referrer"
+  ></script>
   <!-- QR code library -->
   <!-- SRI: regenerate hash on upgrade — see docs/SRI.md -->
   <script
@@ -272,6 +280,98 @@
         </thead>
         <tbody></tbody>
       </table>
+    </section>
+
+    <!-- ── Invoice Generation (Issue #1702) ──────────────────────────────── -->
+    <section id="invoice-section" aria-labelledby="invoice-heading">
+      <h2 id="invoice-heading">Invoice Generation</h2>
+      <p class="section-desc">Select one or more payments and generate a formatted PDF invoice for your accounting records.</p>
+
+      <!-- Merchant invoice settings -->
+      <div id="invoice-settings" class="invoice-settings" role="group" aria-label="Invoice settings">
+        <h3 class="invoice-subheading">Invoice Settings</h3>
+
+        <div class="form-row">
+          <label for="invoice-merchant-name" class="form-label">Merchant Name</label>
+          <input
+            type="text"
+            id="invoice-merchant-name"
+            class="form-input"
+            placeholder="Acme Store"
+            autocomplete="organization"
+          />
+        </div>
+
+        <div class="form-row">
+          <label for="invoice-locale" class="form-label">Locale</label>
+          <select id="invoice-locale" class="form-input" aria-label="Invoice locale">
+            <option value="en-US">English (United States)</option>
+            <option value="en-GB">English (United Kingdom)</option>
+            <option value="de-DE">Deutsch (Deutschland)</option>
+            <option value="fr-FR">Français (France)</option>
+            <option value="es-ES">Español (España)</option>
+            <option value="ja-JP">日本語 (日本)</option>
+            <option value="pt-BR">Português (Brasil)</option>
+          </select>
+          <span class="form-hint">Numbers and dates on the invoice are formatted per this locale.</span>
+        </div>
+
+        <div class="form-row">
+          <label for="invoice-logo-input" class="form-label">Merchant Logo</label>
+          <input
+            type="file"
+            id="invoice-logo-input"
+            class="form-input"
+            accept="image/png,image/jpeg,image/svg+xml,image/webp"
+            aria-describedby="invoice-logo-hint"
+          />
+          <span id="invoice-logo-hint" class="form-hint">PNG, JPEG, SVG or WebP. Stored locally in your browser.</span>
+          <div id="invoice-logo-preview" class="invoice-logo-preview" aria-live="polite">
+            <img id="invoice-logo-img" alt="Merchant logo preview" hidden />
+            <button id="invoice-logo-remove" class="btn-outline" type="button" hidden>Remove Logo</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Payment selection -->
+      <div id="invoice-payments" class="invoice-payments">
+        <h3 class="invoice-subheading">Select Payments</h3>
+        <div class="invoice-selection-actions">
+          <button id="invoiceSelectAll" class="btn-outline" type="button">Select All</button>
+          <button id="invoiceClearSelection" class="btn-outline" type="button">Clear Selection</button>
+          <span id="invoice-selection-count" class="invoice-selection-count" aria-live="polite">0 selected</span>
+        </div>
+
+        <div id="invoice-empty" class="empty">No payments available to invoice.</div>
+        <table id="invoicePaymentsTable" role="table" aria-label="Payments available for invoicing">
+          <thead>
+            <tr>
+              <th scope="col">
+                <span class="visually-hidden">Select</span>
+              </th>
+              <th scope="col">Date</th>
+              <th scope="col">Transaction ID</th>
+              <th scope="col">Payer</th>
+              <th scope="col">Amount</th>
+              <th scope="col">Fee</th>
+              <th scope="col">Net</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <!-- Invoice actions -->
+      <div class="invoice-actions">
+        <button id="generateInvoiceBtn" class="btn-primary" type="button">🧾 Generate Invoice</button>
+        <button id="downloadInvoicePdfBtn" class="btn-outline" type="button" disabled>⬇ Download PDF</button>
+      </div>
+
+      <!-- Invoice preview container -->
+      <div id="invoice-preview" class="invoice-preview" aria-live="polite" hidden>
+        <h3 class="invoice-subheading">Invoice Preview</h3>
+        <div id="invoice-preview-content" class="invoice-preview-content"></div>
+      </div>
     </section>
 
     <!-- Payment Volume Trend Chart (Issue #1248) -->

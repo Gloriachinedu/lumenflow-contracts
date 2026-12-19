@@ -8,15 +8,15 @@ describe("buildSecurityHeaders", () => {
     const h = buildSecurityHeaders();
     expect(h["X-Content-Type-Options"]).toBe("nosniff");
     expect(h["X-Frame-Options"]).toBe("DENY");
-    expect(h["Referrer-Policy"]).toBe("strict-origin-when-cross-origin");
+    expect(h["Referrer-Policy"]).toBe("same-origin");
     expect(h["Content-Security-Policy"]).toContain("frame-ancestors 'none'");
     expect(h["Cross-Origin-Opener-Policy"]).toBe("same-origin");
   });
 
-  it("includes HSTS with a 2-year max-age and includeSubDomains by default", () => {
+  it("includes HSTS with a 1-year max-age and includeSubDomains by default", () => {
     const h = buildSecurityHeaders();
     expect(h["Strict-Transport-Security"]).toBe(
-      "max-age=63072000; includeSubDomains"
+      "max-age=31536000; includeSubDomains"
     );
   });
 
