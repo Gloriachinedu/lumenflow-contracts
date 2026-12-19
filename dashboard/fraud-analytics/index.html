@@ -160,6 +160,10 @@
         <div class="kpi-value" id="kpi-velocity-anomalies">—</div>
         <div class="kpi-label">Velocity Anomalies (24h)</div>
       </div>
+      <div class="kpi-card">
+        <div class="kpi-value" id="kpi-flagged-accounts">—</div>
+        <div class="kpi-label">Flagged Accounts</div>
+      </div>
     </section>
 
     <div class="panels-grid">
@@ -256,6 +260,30 @@
             <tbody id="velocity-body"></tbody>
           </table>
           <div id="velocity-empty" class="empty-msg" hidden>No velocity anomalies detected.</div>
+        </div>
+      </section>
+
+      <!-- Flagged accounts -->
+      <section class="panel panel-wide" aria-labelledby="panel-flagged-title">
+        <div class="panel-header">
+          <h2 id="panel-flagged-title" class="panel-title">Flagged Accounts</h2>
+          <span class="panel-subtitle">Accounts flagged by abuse detection rules</span>
+        </div>
+        <div class="panel-body">
+          <div id="flagged-loading" class="loading-msg" role="status" aria-live="polite">Loading…</div>
+          <table id="flagged-table" class="data-table" hidden>
+            <caption class="visually-hidden">Accounts flagged by abuse detection rules</caption>
+            <thead>
+              <tr>
+                <th scope="col">Account</th>
+                <th scope="col">Reason</th>
+                <th scope="col">Events</th>
+                <th scope="col">Last Seen</th>
+              </tr>
+            </thead>
+            <tbody id="flagged-body"></tbody>
+          </table>
+          <div id="flagged-empty" class="empty-msg" hidden>No flagged accounts.</div>
         </div>
       </section>
     </div>
