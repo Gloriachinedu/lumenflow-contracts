@@ -10,7 +10,13 @@
     "lint:js": "eslint \"frontend/**/*.js\" \"tests/**/*.js\"",
     "check:i18n": "node scripts/check-i18n-locales.mjs",
     "check:roadmap": "node scripts/check-roadmap-tracking.mjs",
-    "test:roadmap": "node --test \"scripts/*.test.mjs\""
+    "test:roadmap": "node --test \"scripts/*.test.mjs\"",
+    "build:sdk": "npm --prefix sdk run build",
+    "build:shopify": "npm --prefix plugins/shopify run build",
+    "typecheck:shopify": "npm --prefix plugins/shopify run typecheck",
+    "pretest:shopify": "npm run build:sdk",
+    "test:shopify": "npm --prefix plugins/shopify test",
+    "test:all": "npm run test:roadmap && npm run test:shopify && npm run test:playwright"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.10.2",
