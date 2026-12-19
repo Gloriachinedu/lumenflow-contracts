@@ -120,6 +120,8 @@ let state = {
   apiKeys: new Map(),
   /** @type {Map<string, object>} keyId → rate limit window */
   rateLimits: new Map(),
+  /** @type {Map<string, object>} escrowId → escrow */
+  escrows: new Map(),
 };
 
 const RATE_LIMIT_MAX = 100;
@@ -131,6 +133,7 @@ function resetState() {
   state.refunds = new Map();
   state.apiKeys = new Map();
   state.rateLimits = new Map();
+  state.escrows = new Map();
 }
 
 function generateApiKey() {
@@ -302,6 +305,17 @@ const routes = {
     badRequest(res, "key id required");
   },
 
+  "DELETE /admin/merchant-keys/:id": (req, res) => {
+    const url = new URL(req.url, `http://localhost:${PORT}`);
+    const id = url.pathname.split("/").pop();
+    const apiKey = state.apiKeys.get(id);
+    if (!apiKey) {
+      return json(res, 404, { error: "NotFound", message: `No API key found for id: ${id}` });
+    }
+    apiKey.revoked = true;
+    json(res, 200, { ok: true, id, revoked: true });
+  },
+
   // ── Seed endpoints ──────────────────────────────────────────────────────────
 
   "POST /mock/seed/refund": async (req, res) => {
@@ -315,6 +329,22 @@ const routes = {
       payment.refunds.push(body);
     }
     json(res, 201, { ok: true });
+  },
+
+  "POST /mock/seed/escrow": async (req, res) => {
+    const body = await readBody(req);
+    if (!body.escrow_id) return badRequest(res, "escrow_id required");
+    const escrow = {
+      escrow_id: body.escrow_id,
+      payer: body.payer || null,
+      merchant: body.merchant || null,
+      amount: body.amount || 0,
+      unlock_at: body.unlock_at || 0,
+      status: body.status || "Pending",
+      funds_returned: body.funds_returned || false,
+    };
+    state.escrows.set(escrow.escrow_id, escrow);
+    json(res, 201, { ok: true, escrow_id: escrow.escrow_id });
   },
 
   // ── Contract simulation endpoints ───────────────────────────────────────────
@@ -479,6 +509,125 @@ const routes = {
     json(res, 200, payment);
   },
 
+  // ── Escrow simulation endpoints ─────────────────────────────────────────────
+
+  "POST /mock/contract/create_escrow": async (req, res) => {
+    const body = await readBody(req);
+    const { escrow_id, payer, merchant, amount, unlock_at } = body;
+
+    if (!escrow_id || !payer || !merchant || !amount) {
+      return badRequest(res, "escrow_id, payer, merchant, amount required");
+    }
+
+    if (state.escrows.has(escrow_id)) {
+      return json(res, 400, {
+        error: "ContractError",
+        code: "EscrowAlreadyExists",
+        message: `Escrow already exists for escrow_id: ${escrow_id}`,
+      });
+    }
+
+    const escrow = {
+      escrow_id,
+      payer,
+      merchant,
+      amount,
+      unlock_at: unlock_at || 0,
+      status: "Pending",
+      funds_returned: false,
+    };
+
+    state.escrows.set(escrow_id, escrow);
+    json(res, 200, { ok: true, escrow_id, status: escrow.status });
+  },
+
+  "POST /mock/contract/release_escrow": async (req, res) => {
+    const body = await readBody(req);
+    const { escrow_id, caller } = body;
+
+    if (!escrow_id) return badRequest(res, "escrow_id required");
+
+    const escrow = state.escrows.get(escrow_id);
+    if (!escrow) {
+      return json(res, 400, {
+        error: "ContractError",
+        code: "EscrowNotFound",
+        message: `No escrow found for escrow_id: ${escrow_id}`,
+      });
+    }
+
+    if (escrow.status !== "Pending") {
+      return json(res, 400, {
+        error: "ContractError",
+        code: "InvalidEscrowState",
+        message: `Escrow is in state ${escrow.status}, expected Pending`,
+      });
+    }
+
+    escrow.status = "Released";
+    escrow.funds_returned = false;
+    escrow.released_by = caller || null;
+
+    json(res, 200, { ok: true, escrow_id, status: escrow.status });
+  },
+
+  "POST /mock/contract/cancel_escrow": async (req, res) => {
+    const body = await readBody(req);
+    const { escrow_id, caller } = body;
+
+    if (!escrow_id) return badRequest(res, "escrow_id required");
+
+    const escrow = state.escrows.get(escrow_id);
+    if (!escrow) {
+      return json(res, 400, {
+        error: "ContractError",
+        code: "EscrowNotFound",
+        message: `No escrow found for escrow_id: ${escrow_id}`,
+      });
+    }
+
+    if (escrow.status !== "Pending") {
+      return json(res, 400, {
+        error: "ContractError",
+        code: "InvalidEscrowState",
+        message: `Escrow is in state ${escrow.status}, expected Pending`,
+      });
+    }
+
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    if (nowSeconds >= escrow.unlock_at) {
+      return json(res, 400, {
+        error: "ContractError",
+        code: "EscrowUnlockPassed",
+        message: "Escrow can no longer be cancelled after unlock_at.",
+      });
+    }
+
+    escrow.status = "Cancelled";
+    escrow.funds_returned = true;
+    escrow.cancelled_by = caller || null;
+
+    json(res, 200, { ok: true, escrow_id, status: escrow.status, funds_returned: true });
+  },
+
+  "GET /mock/contract/get_escrow": (req, res) => {
+    const url = new URL(req.url, `http://localhost:${PORT}`);
+    const escrow_id = url.searchParams.get("escrow_id");
+
+    if (!escrow_id) return badRequest(res, "escrow_id query param required");
+
+    const escrow = state.escrows.get(escrow_id);
+    if (!escrow) {
+      return json(res, 404, {
+        error: "ContractError",
+        code: "EscrowNotFound",
+        message: `No escrow found for escrow_id: ${escrow_id}`,
+      });
+    }
+
+    json(res, 200, escrow);
+  },
+
   // ── Admin endpoints (IP allowlisted) ────────────────────────────────────────
 
   "POST /mock/admin/pause_contract": async (req, res) => {
@@ -532,7 +681,7 @@ function listRoutes() {
 const server = http.createServer(async (req, res) => {
   // CORS preflight
   if (req.method === "OPTIONS") {
-    res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,OPTIONS", "Access-Control-Allow-Headers": "Content-Type" });
+    res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS", "Access-Control-Allow-Headers": "Content-Type,Authorization" });
     return res.end();
   }
 
@@ -540,12 +689,30 @@ const server = http.createServer(async (req, res) => {
   const pathname = req.url.split("?")[0];
 
   // Admin routes are IP allowlisted; non-allowlisted callers get 403.
-  if (pathname.startsWith(ADMIN_ROUTE_PREFIX) && !adminIpGuard(req, res)) {
+  if (pathname.startsWith("/admin") && !adminIpGuard(req, res)) {
     return;
   }
 
   const key = `${req.method} ${pathname}`;
-  const handler = routes[key];
+  let handler = routes[key];
+
+  // Support simple `:param` path segments (e.g. DELETE /admin/merchant-keys/:id)
+  if (!handler) {
+    const segments = pathname.split("/");
+    for (const routeKey of Object.keys(routes)) {
+      const [method, routePath] = routeKey.split(" ");
+      if (method !== req.method) continue;
+      const routeSegments = routePath.split("/");
+      if (routeSegments.length !== segments.length) continue;
+      const matches = routeSegments.every(
+        (seg, i) => seg.startsWith(":") || seg === segments[i]
+      );
+      if (matches) {
+        handler = routes[routeKey];
+        break;
+      }
+    }
+  }
 
   if (handler) {
     try {

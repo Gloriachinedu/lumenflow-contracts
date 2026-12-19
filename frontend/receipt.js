@@ -88,6 +88,10 @@ function statusBadge(status) {
     Completed:         { label: '✔ Completed',          cls: 'badge-completed' },
     PartiallyRefunded: { label: '↩ Partially Refunded', cls: 'badge-partial'   },
     FullyRefunded:     { label: '↩ Fully Refunded',     cls: 'badge-refunded'  },
+    // Escrow lifecycle statuses (issue #1669)
+    Pending:           { label: '⏳ Pending',            cls: 'badge-pending'   },
+    Released:          { label: '✔ Completed',          cls: 'badge-completed' },
+    Cancelled:         { label: '✗ Cancelled',          cls: 'badge-cancelled' },
   };
   return map[status] || { label: status, cls: '' };
 }
@@ -237,7 +241,57 @@ async function fetchPayment(orderId) {
     // transiently as a contract argument and is never rendered.
     const payerSummary = await fetchPayerSummary(server, contract, rawPayment.payer);
 
-    return { payment, merchant, refunds: [], payerSummary };
+    // Escrow status (issue #1669).  If the order is an escrow, merge its
+    // lifecycle status into the payment summary so the receipt reflects
+    // Pending / Released (Completed) / Cancelled.
+    const escrow = await fetchEscrow(orderId, server, contract);
+    if (escrow) {
+      payment.status = escrow.status;
+    }
+
+    return { payment, merchant, refunds: [], payerSummary, escrow };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch escrow state for an order via `get_escrow`.
+ * Returns null when the order is not an escrow or the call fails.
+ *
+ * @param {string} orderId
+ * @param {object} [server]   - optional SorobanRpc.Server instance
+ * @param {object} [contract] - optional Contract instance
+ * @returns {Promise<{ status: string, unlock_at?: bigint|number, payer?: string, merchant?: string }|null>}
+ */
+async function fetchEscrow(orderId, server, contract) {
+  if (!CONTRACT_ID) {
+    const demo = getDemoData(orderId);
+    return demo && demo.escrow ? demo.escrow : null;
+  }
+
+  try {
+    const { SorobanRpc, Contract, nativeToScVal, scValToNative } =
+      await import('https://cdn.jsdelivr.net/npm/@stellar/stellar-sdk@12/+esm');
+
+    const rpc      = server   || new SorobanRpc.Server(RPC_URL);
+    const escrowCt = contract || new Contract(CONTRACT_ID);
+
+    const idArg = nativeToScVal(orderId, { type: 'string' });
+    const result = await rpc.simulateTransaction(
+      escrowCt.call('get_escrow', idArg)
+    );
+    if (SorobanRpc.Api.isSimulationError(result)) return null;
+
+    const raw = scValToNative(result.result.retval);
+    if (!raw) return null;
+
+    return {
+      status:    raw.status,
+      unlock_at: raw.unlock_at,
+      payer:     raw.payer,
+      merchant:  raw.merchant,
+    };
   } catch {
     return null;
   }
@@ -297,6 +351,10 @@ function getDemoData(orderId) {
       total_pending:  10000000n,
       payment_count:  1,
     },
+    escrow: {
+      status:    'Released',
+      unlock_at: BigInt(now + 86400),
+    },
     refunds: [
       {
         refund_id:   'REFUND_001',
@@ -343,7 +401,7 @@ function renderPayerSummary(summary) {
   section.style.display = 'block';
 }
 
-function renderReceipt({ payment, merchant, refunds, payerSummary }) {
+function renderReceipt({ payment, merchant, refunds, payerSummary, escrow }) {
   document.getElementById('field-order-id').textContent      = payment.order_id;
   document.getElementById('field-merchant-name').textContent = merchant.name || payment.merchant_address;
   document.getElementById('field-amount').textContent        = formatAmount(payment.amount) + ' XLM';
@@ -354,10 +412,27 @@ function renderReceipt({ payment, merchant, refunds, payerSummary }) {
     document.getElementById('verified-badge').style.display = 'inline-flex';
   }
 
-  const { label, cls } = statusBadge(payment.status);
+  // Escrow status takes precedence over the payment status when present
+  // (issue #1669) so the receipt reflects Pending / Completed / Cancelled.
+  const effectiveStatus = escrow && escrow.status ? escrow.status : payment.status;
+  const { label, cls } = statusBadge(effectiveStatus);
   const badge = document.getElementById('status-badge');
   badge.textContent = label;
   badge.className   = 'badge ' + cls;
+  badge.dataset.status = effectiveStatus;
+
+  if (escrow) {
+    const escrowSection = document.getElementById('escrow-section');
+    if (escrowSection) {
+      const statusEl = document.getElementById('escrow-status');
+      if (statusEl) statusEl.textContent = statusBadge(escrow.status).label;
+      const unlockEl = document.getElementById('escrow-unlock-at');
+      if (unlockEl && escrow.unlock_at) {
+        unlockEl.textContent = formatDate(escrow.unlock_at);
+      }
+      escrowSection.style.display = 'block';
+    }
+  }
 
   if (refunds && refunds.length > 0) {
     const list = document.getElementById('refunds-list');

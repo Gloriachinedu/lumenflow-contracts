@@ -65,7 +65,151 @@
           </button>
         </form>
       </section>
+
+      <section id="escrow-create-section" style="margin-top:2rem;max-width:32rem;" aria-labelledby="escrow-create-heading">
+        <h2 id="escrow-create-heading" style="font-size:1.15rem;">Create Escrow</h2>
+        <div id="escrow-create-error" role="alert" aria-live="assertive" hidden
+             style="margin-bottom:1rem;padding:0.75rem 1rem;border:1.5px solid #c0392b;border-radius:8px;background:#fdecea;color:#922b21;font-weight:600;"></div>
+        <form id="escrow-create-form" novalidate>
+          <div style="margin-bottom:0.75rem;">
+            <label for="escrow-merchant" style="display:block;font-weight:600;margin-bottom:0.25rem;">Merchant address</label>
+            <input id="escrow-merchant" name="merchant" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="G…" aria-describedby="escrow-merchant-hint"
+                   style="width:100%;padding:0.5rem;border:1.5px solid #ccc;border-radius:8px;box-sizing:border-box;" />
+            <small id="escrow-merchant-hint" style="color:#666;">Stellar account address starting with G.</small>
+          </div>
+          <div style="margin-bottom:0.75rem;">
+            <label for="escrow-amount" style="display:block;font-weight:600;margin-bottom:0.25rem;">Amount</label>
+            <input id="escrow-amount" name="amount" type="text" inputmode="decimal" autocomplete="off"
+                   placeholder="0.00"
+                   style="width:100%;padding:0.5rem;border:1.5px solid #ccc;border-radius:8px;box-sizing:border-box;" />
+          </div>
+          <div style="margin-bottom:0.75rem;">
+            <label for="escrow-unlock-at" style="display:block;font-weight:600;margin-bottom:0.25rem;">Unlock at</label>
+            <input id="escrow-unlock-at" name="unlock_at" type="datetime-local"
+                   style="width:100%;padding:0.5rem;border:1.5px solid #ccc;border-radius:8px;box-sizing:border-box;" />
+          </div>
+          <button id="escrow-submit" type="submit" data-testid="btn-create-escrow"
+                  style="font-weight:600;color:#fff;background:#6c47ff;border:none;border-radius:8px;padding:0.55rem 1.25rem;cursor:pointer;">
+            Create Escrow
+          </button>
+        </form>
+      </section>
+
+      <section id="escrow-list-section" style="margin-top:2rem;max-width:32rem;" aria-labelledby="escrow-list-heading">
+        <h2 id="escrow-list-heading" style="font-size:1.15rem;">Escrows</h2>
+        <ul id="escrow-list" data-testid="escrow-list" style="list-style:none;padding:0;margin:0;"></ul>
+      </section>
     </main>
     <script src="sw-register.js"></script>
+    <script>
+      (function () {
+        var API_URL = window.API_URL || 'http://localhost:8000';
+        var MOCK_WALLET = window.MOCK_WALLET === '1' || window.MOCK_WALLET === 1;
+
+        var form = document.getElementById('escrow-create-form');
+        var errorBox = document.getElementById('escrow-create-error');
+        var listEl = document.getElementById('escrow-list');
+
+        function showError(msg) {
+          if (!errorBox) return;
+          errorBox.textContent = msg;
+          errorBox.hidden = !msg;
+        }
+
+        function api(path, options) {
+          var opts = options || {};
+          opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+          if (MOCK_WALLET) {
+            opts.headers['X-Mock-Wallet'] = '1';
+          }
+          return fetch(API_URL + path, opts).then(function (res) {
+            if (!res.ok) {
+              return res.text().then(function (t) { throw new Error(t || ('HTTP ' + res.status)); });
+            }
+            return res.json();
+          });
+        }
+
+        function renderEscrows(escrows) {
+          if (!listEl) return;
+          listEl.innerHTML = '';
+          (escrows || []).forEach(function (escrow) {
+            var id = escrow.id;
+            var li = document.createElement('li');
+            li.style.cssText = 'padding:0.75rem;border:1.5px solid #ddd;border-radius:8px;margin-bottom:0.75rem;';
+
+            var status = document.createElement('span');
+            status.setAttribute('data-testid', 'escrow-status-' + id);
+            status.textContent = escrow.status || 'pending';
+            status.style.cssText = 'font-weight:600;margin-right:0.5rem;';
+
+            var info = document.createElement('span');
+            info.textContent = (escrow.merchant || '') + ' — ' + (escrow.amount || '') + ' (unlock ' + (escrow.unlock_at || '') + ')';
+
+            li.appendChild(status);
+            li.appendChild(info);
+
+            var actions = document.createElement('div');
+            actions.style.cssText = 'margin-top:0.5rem;display:flex;gap:0.5rem;';
+
+            var releaseBtn = document.createElement('button');
+            releaseBtn.type = 'button';
+            releaseBtn.setAttribute('data-testid', 'btn-release-escrow-' + id);
+            releaseBtn.textContent = 'Release';
+            releaseBtn.style.cssText = 'font-weight:600;color:#fff;background:#1e8e3e;border:none;border-radius:8px;padding:0.4rem 0.9rem;cursor:pointer;';
+            releaseBtn.addEventListener('click', function () {
+              api('/escrow/' + encodeURIComponent(id) + '/release', { method: 'POST' })
+                .then(loadEscrows)
+                .catch(function (err) { showError(err.message); });
+            });
+
+            var cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.setAttribute('data-testid', 'btn-cancel-escrow-' + id);
+            cancelBtn.textContent = 'Cancel';
+            cancelBtn.style.cssText = 'font-weight:600;color:#fff;background:#c0392b;border:none;border-radius:8px;padding:0.4rem 0.9rem;cursor:pointer;';
+            cancelBtn.addEventListener('click', function () {
+              api('/escrow/' + encodeURIComponent(id) + '/cancel', { method: 'POST' })
+                .then(loadEscrows)
+                .catch(function (err) { showError(err.message); });
+            });
+
+            actions.appendChild(releaseBtn);
+            actions.appendChild(cancelBtn);
+            li.appendChild(actions);
+            listEl.appendChild(li);
+          });
+        }
+
+        function loadEscrows() {
+          return api('/escrow', { method: 'GET' })
+            .then(function (data) { renderEscrows(data.escrows || data || []); })
+            .catch(function (err) { showError(err.message); });
+        }
+
+        if (form) {
+          form.addEventListener('submit', function (evt) {
+            evt.preventDefault();
+            showError('');
+            var merchant = document.getElementById('escrow-merchant').value.trim();
+            var amount = document.getElementById('escrow-amount').value.trim();
+            var unlockAt = document.getElementById('escrow-unlock-at').value;
+            if (!merchant || !amount || !unlockAt) {
+              showError('Merchant, amount, and unlock time are required.');
+              return;
+            }
+            api('/escrow', {
+              method: 'POST',
+              body: JSON.stringify({ merchant: merchant, amount: amount, unlock_at: unlockAt })
+            })
+              .then(loadEscrows)
+              .catch(function (err) { showError(err.message); });
+          });
+        }
+
+        loadEscrows();
+      })();
+    </script>
   </body>
 </html>
