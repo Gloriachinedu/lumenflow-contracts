@@ -1,3 +1,4 @@
+// DATA: PII - see docs/data-classification.md
 // ── Routing ──────────────────────────────────────────────────────────────────
 // Supports both:
 //   /receipt/ORDER_001          (path-based, requires server routing)

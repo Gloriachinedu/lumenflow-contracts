@@ -33,6 +33,8 @@
 
 'use strict';
 
+// DATA: PII - see docs/data-classification.md
+
 // ---------------------------------------------------------------------------
 // Distributed tracing (OpenTelemetry)
 //

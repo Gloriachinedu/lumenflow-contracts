@@ -23,3 +23,25 @@ th,td{padding:8px;border-bottom:1px solid #d0d0d0;text-align:left}
 
 /* QR download button */
 .btn-download-qr{margin-top:8px;display:block;width:100%;max-width:192px;font-size:0.875rem}
+
+/* FX conversion display for multi-asset payments */
+.fx-cell{display:flex;flex-direction:column;gap:2px}
+.fx-amount{font-weight:600;white-space:nowrap}
+.fx-asset{font-size:0.8125rem;color:var(--muted)}
+.fx-conversion{display:flex;flex-direction:column;gap:2px;font-size:0.8125rem}
+.fx-rate{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px}
+.fx-rate-label{color:var(--muted)}
+.fx-rate-value{font-variant-numeric:tabular-nums;font-weight:600}
+.fx-rate-current .fx-rate-value{color:var(--accent)}
+.fx-rate-historical .fx-rate-value{color:var(--text)}
+.fx-rate-delta{font-size:0.75rem;font-variant-numeric:tabular-nums}
+.fx-rate-delta.is-up{color:#0a7a3d}
+.fx-rate-delta.is-down{color:#b3261e}
+.fx-rate-delta.is-flat{color:var(--muted)}
+.fx-rate-unavailable{color:var(--muted);font-style:italic}
+
+@media (max-width:600px){
+  .fx-cell{margin-top:4px}
+  .fx-conversion{padding-top:4px;border-top:1px solid #e0e0e0}
+  .fx-rate{justify-content:space-between}
+}

@@ -12,3 +12,12 @@
 /docs/ @Gloriachinedu/documentation-team
 /monitoring/ @Gloriachinedu/devops-team
 /scripts/ @Gloriachinedu/devops-team
+
+# PII-tagged files (see docs/data-classification.md)
+# Every source file tagged with `// DATA: PII - see docs/data-classification.md`
+# must have an explicit reviewer entry below so the CI lint check can verify
+# CODEOWNERS coverage.
+/sdk/src/security/ @Gloriachinedu/sdk-team
+/frontend/payment-history.js @Gloriachinedu/frontend-team
+/frontend/receipt.js @Gloriachinedu/frontend-team
+/webhook/webhook-server.js @Gloriachinedu/devops-team

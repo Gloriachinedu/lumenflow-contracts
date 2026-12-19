@@ -274,6 +274,59 @@
       </table>
     </section>
 
+    <!-- ── Payment History with FX Conversion (Issue #1692) ───────────────── -->
+    <section id="payment-history-section" aria-labelledby="payment-history-heading">
+      <h2 id="payment-history-heading">Payment History</h2>
+      <p class="section-desc">
+        Cross-asset payments show the sent and received amounts, the FX rate at the time of payment,
+        and the current spot rate for comparison.
+      </p>
+
+      <div class="fx-controls" role="group" aria-label="FX display settings">
+        <div class="form-row">
+          <label for="fx-locale" class="form-label">Display locale</label>
+          <select id="fx-locale" class="form-input fx-locale" aria-label="Preferred locale for FX display">
+            <option value="">Merchant default</option>
+            <option value="en-US">English (US)</option>
+            <option value="en-GB">English (UK)</option>
+            <option value="de-DE">Deutsch (DE)</option>
+            <option value="fr-FR">Français (FR)</option>
+            <option value="es-ES">Español (ES)</option>
+            <option value="pt-BR">Português (BR)</option>
+            <option value="ja-JP">日本語 (JP)</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label for="fx-currency" class="form-label">Preferred currency</label>
+          <select id="fx-currency" class="form-input fx-currency" aria-label="Merchant preferred currency">
+            <option value="USD">USD</option>
+            <option value="EUR">EUR</option>
+            <option value="GBP">GBP</option>
+            <option value="BRL">BRL</option>
+            <option value="JPY">JPY</option>
+          </select>
+        </div>
+        <div class="form-actions">
+          <button id="fx-refresh-btn" class="btn-outline" type="button">↻ Refresh Spot Rates</button>
+        </div>
+      </div>
+
+      <div id="payment-history-empty" class="empty">No payments yet.</div>
+      <table id="paymentHistoryTable" role="table" aria-label="Payment history with FX conversion">
+        <thead>
+          <tr>
+            <th scope="col">Timestamp</th>
+            <th scope="col">Sent</th>
+            <th scope="col">Received</th>
+            <th scope="col">FX Rate (at payment)</th>
+            <th scope="col">Current Spot Rate</th>
+            <th scope="col">Equivalent</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
     <!-- Payment Volume Trend Chart (Issue #1248) -->
     <section id="trend-section" aria-labelledby="trend-heading">
       <h2 id="trend-heading">Payment Volume – Last 30 Days</h2>
