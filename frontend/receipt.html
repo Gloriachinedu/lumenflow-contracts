@@ -798,6 +798,7 @@
   import { validateOrderId } from './validation.js';
   import { showToast } from './toast.js';
   import { receiptCache } from './receipt-cache.js';
+  import { maybePlayPaymentSuccessFeedback } from './payment-feedback.js';
 
   // ── Routing ────────────────────────────────────────────────────────────────
   // Supports both:
@@ -1453,6 +1454,12 @@
       }
     } else {
       renderReceipt(data);
+      // Issue #1708 — a payment that just completed gets a short tone and a
+      // haptic tap. Cached or old receipts stay silent.
+      maybePlayPaymentSuccessFeedback(
+        data.payment && data.payment.paid_at,
+        data.payment && data.payment.order_id
+      );
       // Show stale banner if this data came from the IndexedDB cache (#1112)
       if (servedFromCache) {
         let staleBanner = document.getElementById('cached-receipt-banner');
