@@ -853,6 +853,8 @@ pub enum AdminActionType {
     EmergencyWithdraw,
     SuspendMerchant,
     UnsuspendMerchant,
+    SuspendAllMerchants,
+    LiftGlobalSuspension,
     Other,
 }
 
@@ -872,4 +874,19 @@ pub struct AdminAuditEntry {
     pub timestamp: u64,
     /// Ledger sequence number at the time of the action.
     pub ledger_sequence: u32,
+}
+
+// ── Global suspension ─────────────────────────────────────────────────────────
+
+/// Data payload for `lumenflow/global_suspension`.
+///
+/// Emitted when an admin suspends or lifts the global suspension of all
+/// merchant activity (issue #1674).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GlobalSuspensionEvent {
+    /// Unix timestamp of the ledger at the time of the action.
+    pub timestamp: u64,
+    /// The admin address that performed the action.
+    pub admin: Address,
 }
