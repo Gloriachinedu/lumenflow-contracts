@@ -520,6 +520,12 @@ All commit messages **must** follow the [Conventional Commits](https://www.conve
 This is enforced by the `commit-msg` git hook installed via `scripts/install_hooks.sh`.
 The changelog is generated automatically from these messages on every release.
 
+**Pull request titles must also follow the same Conventional Commits format.** CI runs
+[commitlint](https://commitlint.js.org/) against every PR title, so a non-conforming title
+fails the `commitlint` check and blocks the merge. Because PRs are typically squash-merged,
+the PR title becomes the commit message on `main` — which is what feeds the automated
+`CHANGELOG.md` generation.
+
 #### Format
 
 ```
@@ -606,11 +612,37 @@ The `commit-msg` hook (installed by `scripts/install_hooks.sh`) rejects any comm
 header does not match the pattern above **before** the commit is recorded locally.
 CI also lints commit messages on every pull request so non-conforming commits cannot merge.
 
+In addition, the `commitlint` CI job validates **PR titles** against the same rules
+(configured in `commitlint.config.js`). A failing title check must be fixed by editing the
+PR title — amending commits will not clear it. You can run the same check locally with:
+
+```bash
+echo "feat(payments): add batch processing endpoint" | npx commitlint
+```
+
+#### How commit types map to `CHANGELOG.md`
+
+`CHANGELOG.md` is generated automatically by semantic-release on every release, using the
+categories in `changelog.config.js`. Only the following types appear in the changelog:
+
+| Commit type | Changelog section |
+|---|---|
+| `feat` | 🚀 Features |
+| `fix` | 🐛 Bug Fixes |
+| `perf` | ⚡ Performance |
+| `security` | 🔒 Security |
+
+Other valid types (`docs`, `style`, `refactor`, `test`, `ci`, `chore`, `revert`, `build`) are
+accepted by commitlint but are omitted from the changelog. Breaking changes (marked with `!`
+or a `BREAKING CHANGE:` footer) are always surfaced in a dedicated **⚠ BREAKING CHANGES**
+section regardless of type.
+
 ### Pull Requests
 
 - Keep PRs focused — one feature or fix per PR.
 - Fill out the PR template completely.
 - Link the related issue with `Closes #N`.
+- **PR titles must follow Conventional Commits** (e.g. `feat(payments): add batch processing endpoint`). The `commitlint` CI job enforces this — see [Commits](#commits) for the full type list and breaking-change syntax.
 - All CI checks must pass before merge.
 
 ### Architecture Decision Records (ADRs)
@@ -645,12 +677,11 @@ Use `scripts/release.sh <version>` to automate steps 1–4. Complete the remaini
 - [ ] Run `./scripts/release.sh <new-version>` — this will:
   - [ ] Bump `version` in `contracts/lumenflow/Cargo.toml`
   - [ ] Update `Cargo.lock`
-  - [ ] Prepend a new section to `CHANGELOG.md`
   - [ ] Commit the changes as `chore: release v<version>`
   - [ ] Create an annotated (or signed) git tag `v<version>`
-- [ ] Fill in the release notes in `CHANGELOG.md` and amend the commit if needed
 - [ ] Push branch and tag: `git push origin main && git push origin v<version>`
-- [ ] Verify the `release.yml` CI workflow completes and the GitHub Release is created
+- [ ] Verify the `release.yml` CI workflow completes: semantic-release generates `CHANGELOG.md` from the conventional commits since the last tag, and the GitHub Release is created
+- [ ] Review the generated `CHANGELOG.md` section and the GitHub Release notes for accuracy
 - [ ] Announce the release in Discord / GitHub Discussions
 
 ## Reporting Security Issues
