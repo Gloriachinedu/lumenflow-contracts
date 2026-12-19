@@ -10769,3 +10769,186 @@ fn test_refund_to_clawback_frozen_address_fails() {
     assert_eq!(p.refunded_amount, 0);
     assert!(matches!(p.status, PaymentStatus::Completed));
 }
+
+// ── Pending multisig payments tests (issue #1679) ─────────────────────────────
+
+/// `get_pending_multisig_payments` requires the signer's authorization.
+#[test]
+fn test_get_pending_multisig_payments_requires_auth() {
+    let env = Env::default();
+    let contract_id = env.register(PaymentProcessingContract, ());
+    let client = PaymentProcessingContractClient::new(&env, &contract_id);
+    let signer = Address::generate(&env);
+
+    // No auth mocked: the call must fail.
+    let result = client.try_get_pending_multisig_payments(&signer, &None, &10);
+    assert!(result.is_err(), "pending query must require signer auth");
+}
+
+/// Only payments where the signer is required and has not signed are returned.
+#[test]
+fn test_get_pending_multisig_payments_filters_correctly() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    let signer1 = Address::generate(&env);
+    let signer2 = Address::generate(&env);
+    let outsider = Address::generate(&env);
+
+    let mut signers = Vec::new(&env);
+    signers.push_back(signer1.clone());
+    signers.push_back(signer2.clone());
+
+    // Payment A: signer1 has not signed yet.
+    client.initiate_multisig_payment(
+        &payer,
+        &str(&env, "PEND_A"),
+        &merchant,
+        &token,
+        &1_000,
+        &signers,
+        &2,
+        &None,
+    );
+    // Payment B: signer1 already signed.
+    client.initiate_multisig_payment(
+        &payer,
+        &str(&env, "PEND_B"),
+        &merchant,
+        &token,
+        &2_000,
+        &signers,
+        &2,
+        &None,
+    );
+    client.sign_multisig_payment(&signer1, &str(&env, "PEND_B"), &bytes(&env, &[1u8; 64]));
+
+    // Payment C: only signer2 is required, so signer1 is not a signer.
+    let mut only_signer2 = Vec::new(&env);
+    only_signer2.push_back(signer2.clone());
+    client.initiate_multisig_payment(
+        &payer,
+        &str(&env, "PEND_C"),
+        &merchant,
+        &token,
+        &3_000,
+        &only_signer2,
+        &1,
+        &None,
+    );
+
+    let page = client.get_pending_multisig_payments(&signer1, &None, &10);
+    assert_eq!(page.total_matching, 1);
+    assert_eq!(page.payments.len(), 1);
+    assert_eq!(page.payments.get(0).unwrap().payment_id, str(&env, "PEND_A"));
+    assert!(page.next_cursor.is_none());
+
+    // A non-signer gets an empty page.
+    let outsider_page = client.get_pending_multisig_payments(&outsider, &None, &10);
+    assert_eq!(outsider_page.total_matching, 0);
+    assert_eq!(outsider_page.payments.len(), 0);
+    assert!(outsider_page.next_cursor.is_none());
+}
+
+/// Executed, cancelled, and expired payments are excluded from pending results.
+#[test]
+fn test_get_pending_multisig_payments_excludes_finalized() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    let signer = Address::generate(&env);
+    let mut signers = Vec::new(&env);
+    signers.push_back(signer.clone());
+
+    // Executed payment.
+    client.initiate_multisig_payment(
+        &payer,
+        &str(&env, "PEND_EXEC"),
+        &merchant,
+        &token,
+        &500,
+        &signers,
+        &1,
+        &None,
+    );
+    client.sign_multisig_payment(&signer, &str(&env, "PEND_EXEC"), &bytes(&env, &[1u8; 64]));
+    client.execute_multisig_payment(&payer, &str(&env, "PEND_EXEC"));
+
+    // Cancelled payment.
+    client.initiate_multisig_payment(
+        &payer,
+        &str(&env, "PEND_CANCEL"),
+        &merchant,
+        &token,
+        &500,
+        &signers,
+        &1,
+        &None,
+    );
+    client.cancel_multisig_payment(&payer, &str(&env, "PEND_CANCEL"));
+
+    // Expired payment.
+    let now = env.ledger().timestamp();
+    client.initiate_multisig_payment(
+        &payer,
+        &str(&env, "PEND_EXPIRED"),
+        &merchant,
+        &token,
+        &500,
+        &signers,
+        &1,
+        &Some(now + 100),
+    );
+    env.ledger().with_mut(|l| l.timestamp += 200);
+
+    // Still-pending payment.
+    client.initiate_multisig_payment(
+        &payer,
+        &str(&env, "PEND_LIVE"),
+        &merchant,
+        &token,
+        &500,
+        &signers,
+        &1,
+        &None,
+    );
+
+    let page = client.get_pending_multisig_payments(&signer, &None, &10);
+    assert_eq!(page.total_matching, 1);
+    assert_eq!(page.payments.len(), 1);
+    assert_eq!(page.payments.get(0).unwrap().payment_id, str(&env, "PEND_LIVE"));
+}
+
+/// Pending payments paginate via cursor/limit with an accurate total_matching.
+#[test]
+fn test_get_pending_multisig_payments_pagination() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    let signer = Address::generate(&env);
+    let mut signers = Vec::new(&env);
+    signers.push_back(signer.clone());
+
+    for i in 0..5 {
+        let id = format!("PEND_PG_{i}");
+        client.initiate_multisig_payment(
+            &payer,
+            &str(&env, &id),
+            &merchant,
+            &token,
+            &100,
+            &signers,
+            &1,
+            &None,
+        );
+    }
+
+    let page1 = client.get_pending_multisig_payments(&signer, &None, &2);
+    assert_eq!(page1.total_matching, 5);
+    assert_eq!(page1.payments.len(), 2);
+    let cursor1 = page1.next_cursor.unwrap();
+
+    let page2 = client.get_pending_multisig_payments(&signer, &Some(cursor1), &2);
+    assert_eq!(page2.total_matching, 5);
+    assert_eq!(page2.payments.len(), 2);
+    let cursor2 = page2.next_cursor.unwrap();
+
+    let page3 = client.get_pending_multisig_payments(&signer, &Some(cursor2), &2);
+    assert_eq!(page3.total_matching, 5);
+    assert_eq!(page3.payments.len(), 1);
+    assert!(page3.next_cursor.is_none());
+}
