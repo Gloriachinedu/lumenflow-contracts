@@ -4559,6 +4559,81 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Suspend a subscription while a failed charge is being sorted out.
+    ///
+    /// Only the merchant can suspend, and only an `Active` or `PastDue`
+    /// subscription can be suspended. No billing cycle is charged while the
+    /// subscription is `Suspended`.
+    ///
+    /// # Arguments
+    /// * `caller` - The subscription's merchant. Must sign.
+    /// * `subscription_id` - ID of the subscription to suspend.
+    pub fn suspend_subscription(
+        env: Env,
+        caller: Address,
+        subscription_id: String,
+    ) -> Result<(), PaymentError> {
+        require_not_paused(&env)?;
+        caller.require_auth();
+
+        let mut sub = storage::get_subscription(&env, &subscription_id)
+            .ok_or(PaymentError::SubscriptionNotFound)?;
+        if caller != sub.merchant {
+            return Err(PaymentError::Unauthorized);
+        }
+        if !matches!(
+            sub.status,
+            SubscriptionStatus::Active | SubscriptionStatus::PastDue
+        ) {
+            return Err(PaymentError::SubscriptionNotActive);
+        }
+
+        sub.status = SubscriptionStatus::Suspended;
+        storage::set_subscription(&env, &sub);
+
+        env.events().publish(
+            ("lumenflow", "subscription_suspended"),
+            (subscription_id, sub.merchant, sub.subscriber),
+        );
+        Ok(())
+    }
+
+    /// Resume a suspended subscription.
+    ///
+    /// Returns the subscription to `Active`, so the next billing cycle is
+    /// charged once its due date has passed. Only the merchant can resume, and
+    /// only a `Suspended` subscription can be resumed.
+    ///
+    /// # Arguments
+    /// * `caller` - The subscription's merchant. Must sign.
+    /// * `subscription_id` - ID of the subscription to resume.
+    pub fn resume_subscription(
+        env: Env,
+        caller: Address,
+        subscription_id: String,
+    ) -> Result<(), PaymentError> {
+        require_not_paused(&env)?;
+        caller.require_auth();
+
+        let mut sub = storage::get_subscription(&env, &subscription_id)
+            .ok_or(PaymentError::SubscriptionNotFound)?;
+        if caller != sub.merchant {
+            return Err(PaymentError::Unauthorized);
+        }
+        if !matches!(sub.status, SubscriptionStatus::Suspended) {
+            return Err(PaymentError::SubscriptionNotActive);
+        }
+
+        sub.status = SubscriptionStatus::Active;
+        storage::set_subscription(&env, &sub);
+
+        env.events().publish(
+            ("lumenflow", "subscription_resumed"),
+            (subscription_id, sub.merchant, sub.subscriber),
+        );
+        Ok(())
+    }
+
     /// Cancel an active subscription. No further charges are possible.
     ///
     /// The uncharged cycles are released from the subscriber's tracked reserve.

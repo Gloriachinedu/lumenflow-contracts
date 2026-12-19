@@ -606,6 +606,9 @@ pub enum SubscriptionStatus {
     /// A charge attempt failed (e.g. insufficient balance). The subscription
     /// remains chargeable once the subscriber tops up their balance.
     PastDue,
+    /// The merchant paused charging while a failed payment is being sorted out
+    /// with the payer. No cycle is charged until the subscription is resumed.
+    Suspended,
 }
 
 /// Merchant-configurable policy for handling mid-cycle subscription cancellations.
