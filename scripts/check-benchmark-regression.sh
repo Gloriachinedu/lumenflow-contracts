@@ -6,6 +6,11 @@
 # and fails with exit code 1 if any benchmark exceeds
 #   baseline_mean × (1 + threshold_percent / 100).
 #
+# It then builds the release WASM binary and checks its size against the budget
+# in wasm-size-history.json (`limit_bytes`, `hard_limit_bytes`) and against
+# `pr_increase_threshold_bytes` relative to the most recent recorded entry
+# (issue #1715). Set SKIP_WASM_SIZE=1 to run only the benchmarks.
+#
 # Outputs:
 #   • A summary table to stdout.
 #   • A markdown-formatted comment block to benchmark-results.md (suitable for
@@ -122,6 +127,73 @@ for bench_name in ${BENCH_NAMES}; do
   RESULT_ROWS+=("| \`${bench_name}\` | ${baseline_mean} ns | ${measured_ns} ns | ${pct_change}% | ${status} |")
 done
 
+# ── WASM binary size (issue #1715) ─────────────────────────────────────────
+
+WASM_HISTORY_FILE="${REPO_ROOT}/wasm-size-history.json"
+WASM_ARTIFACT="${REPO_ROOT}/target/wasm32-unknown-unknown/release/lumenflow.wasm"
+WASM_STATUS="— skipped"
+WASM_SIZE_BYTES=""
+WASM_BUDGET=""
+WASM_DELTA=""
+
+check_wasm_size() {
+  if [[ "${SKIP_WASM_SIZE:-0}" == "1" ]]; then
+    echo "  SKIP_WASM_SIZE=1 — skipping the WASM size check."
+    return
+  fi
+
+  if [[ ! -f "${WASM_HISTORY_FILE}" ]]; then
+    echo "  WARNING: ${WASM_HISTORY_FILE} not found. Skipping the WASM size check." >&2
+    return
+  fi
+
+  echo "==> Building release WASM binary…"
+  cargo build \
+    --manifest-path "${REPO_ROOT}/contracts/lumenflow/Cargo.toml" \
+    --target wasm32-unknown-unknown \
+    --release \
+    --package lumenflow > /dev/null
+
+  if [[ ! -f "${WASM_ARTIFACT}" ]]; then
+    echo "ERROR: WASM artifact not found at ${WASM_ARTIFACT}" >&2
+    OVERALL_STATUS=1
+    WASM_STATUS="❌ artifact missing"
+    return
+  fi
+
+  WASM_SIZE_BYTES=$(wc -c < "${WASM_ARTIFACT}" | tr -d ' ')
+  WASM_BUDGET=$(jq -r '.limit_bytes' "${WASM_HISTORY_FILE}")
+  local hard_limit
+  hard_limit=$(jq -r '.hard_limit_bytes' "${WASM_HISTORY_FILE}")
+  local increase_threshold
+  increase_threshold=$(jq -r '.pr_increase_threshold_bytes' "${WASM_HISTORY_FILE}")
+  local last_size
+  last_size=$(jq -r '.entries[-1].size_bytes' "${WASM_HISTORY_FILE}")
+
+  WASM_DELTA=$(awk "BEGIN{printf \"%+d\", ${WASM_SIZE_BYTES} - ${last_size}}")
+
+  echo "  WASM size: ${WASM_SIZE_BYTES} bytes (budget ${WASM_BUDGET}, hard limit ${hard_limit}, recorded ${last_size}, delta ${WASM_DELTA})"
+
+  if [[ "${WASM_SIZE_BYTES}" -gt "${hard_limit}" ]]; then
+    echo "  ❌ ${WASM_SIZE_BYTES} bytes exceeds the hard limit of ${hard_limit} bytes (wasm-size-history.json)." >&2
+    WASM_STATUS="❌ above hard limit"
+    OVERALL_STATUS=1
+  elif [[ "${WASM_SIZE_BYTES}" -gt "${WASM_BUDGET}" ]]; then
+    echo "  ❌ ${WASM_SIZE_BYTES} bytes exceeds the budget of ${WASM_BUDGET} bytes (wasm-size-history.json)." >&2
+    echo "     Reduce the binary, or raise the budget deliberately with a note in wasm-size-history.json." >&2
+    WASM_STATUS="❌ above budget"
+    OVERALL_STATUS=1
+  elif [[ "${WASM_DELTA#+}" -gt "${increase_threshold}" && "${WASM_DELTA}" != -* ]]; then
+    echo "  ❌ The binary grew by ${WASM_DELTA} bytes, more than the ${increase_threshold} byte threshold." >&2
+    WASM_STATUS="❌ grew ${WASM_DELTA} bytes"
+    OVERALL_STATUS=1
+  else
+    WASM_STATUS="✅ within budget"
+  fi
+}
+
+check_wasm_size
+
 # ── Write markdown results file ────────────────────────────────────────────
 
 UPDATED_AT=$(jq -r '.updated_at' "${BASELINE_FILE}")
@@ -150,6 +222,21 @@ RUN_DATE=$(date -u +"%Y-%m-%d %H:%M UTC")
   echo "\`\`\`bash"
   echo "./scripts/update-benchmark-baseline.sh"
   echo "\`\`\`"
+  echo ""
+  echo "### WASM binary size"
+  echo ""
+  if [[ -n "${WASM_SIZE_BYTES}" ]]; then
+    echo "| Metric | Value |"
+    echo "|--------|-------|"
+    echo "| Measured size | ${WASM_SIZE_BYTES} bytes |"
+    echo "| Budget | ${WASM_BUDGET} bytes |"
+    echo "| Change vs. last recorded build | ${WASM_DELTA} bytes |"
+    echo "| Status | ${WASM_STATUS} |"
+    echo ""
+    echo "Budgets live in \`wasm-size-history.json\`."
+  else
+    echo "${WASM_STATUS}."
+  fi
 } > "${RESULTS_MD}"
 
 echo ""
@@ -159,9 +246,9 @@ echo ""
 # ── Final summary ──────────────────────────────────────────────────────────
 
 if [[ "${OVERALL_STATUS}" -ne 0 ]]; then
-  echo "FAIL: One or more benchmarks regressed beyond the ${threshold}% threshold." >&2
+  echo "FAIL: A benchmark regressed beyond the ${threshold}% threshold, or the WASM binary is over budget." >&2
   echo "      Review ${RESULTS_MD} for details." >&2
   exit 1
 else
-  echo "PASS: All benchmarks within acceptable range."
+  echo "PASS: All benchmarks within acceptable range and the WASM binary is within budget."
 fi
