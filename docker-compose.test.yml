@@ -88,3 +88,68 @@ services:
         condition: service_healthy
       mock-contract:
         condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # Contract deployment / setup
+  #
+  # Deploys the LumenFlow Soroban contract to the local Stellar node and writes
+  # the resulting contract ID to a shared volume consumed by the test runner.
+  # ---------------------------------------------------------------------------
+  setup:
+    image: node:20-alpine
+    working_dir: /app
+    volumes:
+      - ./:/app
+      - shared-contract:/shared
+    environment:
+      STELLAR_HORIZON_URL: "http://stellar:8000"
+      STELLAR_RPC_URL: "http://stellar:8000/soroban/rpc"
+      CONTRACT_ID_FILE: "/shared/contract-id.txt"
+    command: >
+      sh -c "npm install --silent && node scripts/deploy-contract.js"
+    healthcheck:
+      test: ["CMD", "test", "-f", "/shared/contract-id.txt"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    depends_on:
+      stellar:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # Playwright E2E test runner
+  #
+  # Starts only after the setup service has exited successfully and the
+  # frontend / mock-contract services report healthy.
+  # ---------------------------------------------------------------------------
+  test:
+    image: mcr.microsoft.com/playwright:v1.44.0-jammy
+    working_dir: /app
+    volumes:
+      - ./:/app
+      - shared-contract:/shared
+    environment:
+      STELLAR_HORIZON_URL: "http://stellar:8000"
+      STELLAR_RPC_URL: "http://stellar:8000/soroban/rpc"
+      CONTRACT_ID_FILE: "/shared/contract-id.txt"
+      FRONTEND_URL: "http://frontend:3000"
+      MOCK_CONTRACT_URL: "http://mock-contract:8080"
+    command: >
+      sh -c "npm --prefix tests install --silent && npm --prefix tests test:e2e"
+    healthcheck:
+      test: ["CMD", "test", "-f", "/shared/contract-id.txt"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      frontend:
+        condition: service_healthy
+      mock-contract:
+        condition: service_healthy
+
+volumes:
+  shared-contract:
