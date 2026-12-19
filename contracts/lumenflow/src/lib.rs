@@ -3980,9 +3980,17 @@ impl PaymentProcessingContract {
         // "alloc" feature, which re-exports the global allocator for no_std WASM.
         let mut native: alloc::vec::Vec<PaymentOrder> = payments.iter().collect();
         native.sort_unstable_by(|a, b| {
-            let cmp = match sort_field {
+            let primary = match sort_field {
                 SortField::Date => a.paid_at.cmp(&b.paid_at),
                 SortField::Amount => a.amount.cmp(&b.amount),
+            };
+            // Ties are broken on `order_id`, which makes the total order
+            // deterministic: two records with the same date or amount always
+            // come back in the same sequence, so a cursor taken from page N
+            // keeps page N+1 consistent (issue #1720).
+            let cmp = match primary {
+                core::cmp::Ordering::Equal => a.order_id.cmp(&b.order_id),
+                other => other,
             };
             match sort_order {
                 SortOrder::Ascending => cmp,
