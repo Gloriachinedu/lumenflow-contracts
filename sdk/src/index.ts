@@ -34,6 +34,7 @@ export * from "./eventCatalog";
 export * from "./security";
 export * from "./lazyRoute";
 export * from "./refundRecovery";
+export * from "./deactivateMerchant";
 
 // Fee module (configurable recipient and basis points)
 export type { FeeConfig, SetFeeConfigParams } from './types';

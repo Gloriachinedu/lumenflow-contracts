@@ -26,7 +26,7 @@ use soroban_sdk::{
 
 use lumenflow::{
     error::PaymentError,
-    types::{MerchantCategory, PaymentStatus, RefundStatus},
+    types::{EscrowStatus, MerchantCategory, MerchantStatus, PaymentStatus, RefundStatus},
     PaymentProcessingContract, PaymentProcessingContractClient,
 };
 
@@ -736,4 +736,130 @@ fn test_smoke_cross_asset_payment_flow() {
         }
     }
     assert!(found, "CrossAssetPaymentEvent was not emitted");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Flow 8: Merchant self-service deactivation — issue #1676
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Happy path: a merchant with no pending payments or locked escrows can
+/// deactivate their own account. The status becomes `Deactivated` and any
+/// subsequent payment creation is rejected.
+#[test]
+fn test_smoke_merchant_self_deactivation_happy_path() {
+    let (env, client, _admin, merchant, payer, token) = setup_full_env();
+
+    // Settle a payment first so the merchant has activity but nothing pending.
+    client.process_payment_with_signature(
+        &payer,
+        &str(&env, "DEACT_ORDER_1"),
+        &merchant,
+        &token,
+        &1_000,
+        &str(&env, "settled before deactivation"),
+        &None,
+        &1u64,
+        &zero_sig(&env),
+        &zero_key(&env),
+    );
+
+    client.deactivate_merchant(&merchant);
+
+    let status = client.get_merchant_status(&merchant);
+    assert_eq!(status, MerchantStatus::Deactivated);
+
+    // New payments against a deactivated merchant must be rejected.
+    let result = client.try_process_payment_with_signature(
+        &payer,
+        &str(&env, "DEACT_ORDER_2"),
+        &merchant,
+        &token,
+        &1_000,
+        &str(&env, "payment after deactivation"),
+        &None,
+        &1u64,
+        &zero_sig(&env),
+        &zero_key(&env),
+    );
+    assert!(
+        result.is_err(),
+        "payment must be rejected for a deactivated merchant"
+    );
+}
+
+/// Deactivation must be blocked while the merchant has a `Pending` payment.
+#[test]
+fn test_smoke_merchant_deactivation_blocked_by_pending_payment() {
+    let (env, client, _admin, merchant, payer, token) = setup_full_env();
+
+    // Create a payment that remains in `Pending` state.
+    client.create_payment(
+        &payer,
+        &str(&env, "DEACT_PENDING_ORDER"),
+        &merchant,
+        &token,
+        &1_000,
+        &str(&env, "pending payment blocks deactivation"),
+        &None,
+    );
+
+    let payment = client.get_payment_by_id(&payer, &str(&env, "DEACT_PENDING_ORDER"));
+    assert_eq!(payment.status, PaymentStatus::Pending);
+
+    let result = client.try_deactivate_merchant(&merchant);
+    assert!(
+        result.is_err(),
+        "deactivation must be blocked while a payment is Pending"
+    );
+
+    // Merchant remains active.
+    let status = client.get_merchant_status(&merchant);
+    assert_ne!(status, MerchantStatus::Deactivated);
+}
+
+/// Deactivation must be blocked while the merchant has a `Locked` escrow.
+#[test]
+fn test_smoke_merchant_deactivation_blocked_by_locked_escrow() {
+    let (env, client, _admin, merchant, payer, token) = setup_full_env();
+
+    client.create_escrow(
+        &payer,
+        &str(&env, "DEACT_ESCROW_1"),
+        &merchant,
+        &token,
+        &1_000,
+        &1_000u64,
+        &str(&env, "locked escrow blocks deactivation"),
+    );
+
+    let escrow = client.get_escrow(&str(&env, "DEACT_ESCROW_1"));
+    assert_eq!(escrow.status, EscrowStatus::Locked);
+
+    let result = client.try_deactivate_merchant(&merchant);
+    assert!(
+        result.is_err(),
+        "deactivation must be blocked while an escrow is Locked"
+    );
+
+    let status = client.get_merchant_status(&merchant);
+    assert_ne!(status, MerchantStatus::Deactivated);
+}
+
+/// After deactivation the merchant status is reported as `Deactivated` and
+/// the deactivation is idempotent-safe (a second call does not resurrect it).
+#[test]
+fn test_smoke_merchant_deactivation_status_is_deactivated() {
+    let (env, client, _admin, merchant, _payer, _token) = setup_full_env();
+
+    client.deactivate_merchant(&merchant);
+
+    let status = client.get_merchant_status(&merchant);
+    assert_eq!(status, MerchantStatus::Deactivated);
+
+    // A second deactivation attempt must not change the status back.
+    let _ = client.try_deactivate_merchant(&merchant);
+    assert_eq!(
+        client.get_merchant_status(&merchant),
+        MerchantStatus::Deactivated
+    );
 }

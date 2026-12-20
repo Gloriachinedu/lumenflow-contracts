@@ -15,6 +15,19 @@ pub enum MerchantCategory {
     Custom(String),
 }
 
+/// Lifecycle status of a merchant account.
+///
+/// `Deactivated` is set when a merchant self-deactivates via
+/// `deactivate_merchant` (issue #1676). It is distinct from the `active`
+/// flag: a deactivated merchant cannot accept new payments and must be
+/// explicitly reactivated by an admin.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MerchantStatus {
+    Active,
+    Deactivated,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Merchant {
@@ -32,6 +45,9 @@ pub struct Merchant {
     /// Optional maximum payment amount this merchant will accept. `None` means
     /// no limit is enforced (issue #1592).
     pub max_payment_amount: Option<i128>,
+    /// Account lifecycle status. `Deactivated` blocks new payments and is set
+    /// by merchant self-service deactivation (issue #1676).
+    pub status: MerchantStatus,
 }
 
 /// Per-merchant profile settings that can be configured by the merchant.

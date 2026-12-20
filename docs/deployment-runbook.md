@@ -25,7 +25,8 @@ numbered step in order, ticking each box before continuing.
 8. [Contract Upgrade Procedure](#8-contract-upgrade-procedure)
 9. [Rollback Procedure](#9-rollback-procedure)
 10. [Canary Deployment](#10-canary-deployment)
-11. [Failure Scenarios & Remediation](#11-failure-scenarios--remediation)
+11. [GitOps Deployment with ArgoCD](#11-gitops-deployment-with-argocd)
+12. [Failure Scenarios & Remediation](#12-failure-scenarios--remediation)
 
 ---
 
@@ -772,9 +773,220 @@ stellar contract invoke --id $ROUTER_CONTRACT_ID --source-account $SOURCE_ACCOUN
 
 ---
 
-## 11. Failure Scenarios & Remediation
+## 11. GitOps Deployment with ArgoCD
 
-### 11.1 WASM target missing
+Kubernetes workloads are deployed declaratively from the manifests committed to
+`infra/k8s/`. ArgoCD watches the `main` branch and reconciles the production
+cluster automatically, so **merging to `main` is the deployment mechanism**.
+
+> **`scripts/deploy.sh` is break-glass only.** It bypasses GitOps and leaves the
+> cluster out of sync with the repository, so ArgoCD will report `OutOfSync`
+> until the next reconciliation. Use it only when ArgoCD is unavailable or when
+> an incident requires an immediate manual change — and always follow up by
+> committing the equivalent change to `infra/k8s/` (see section 11.5).
+
+### 11.1 Repository layout
+
+| Path | Purpose |
+|------|---------|
+| `infra/k8s/base/` | Environment-agnostic manifests (Deployment, Service, ConfigMap) |
+| `infra/k8s/overlays/production/` | Production Kustomize overlay (replicas, resources, image tag) |
+| `infra/k8s/argocd/` | ArgoCD `Application` and `AppProject` definitions |
+| `infra/k8s/argocd/bootstrap/` | One-time install manifests for the ArgoCD control plane |
+
+Never edit cluster objects directly with `kubectl edit` / `kubectl apply` for
+anything that is tracked in `infra/k8s/` — the change will be reverted on the
+next sync.
+
+### 11.2 Install and bootstrap ArgoCD (one-time, production cluster)
+
+Run these steps once per cluster. They require cluster-admin credentials.
+
+```bash
+# 1. Create the ArgoCD namespace and install the control plane
+kubectl create namespace argocd
+kubectl apply -n argocd -f infra/k8s/argocd/bootstrap/install.yaml
+
+# 2. Wait for the ArgoCD server to become available
+kubectl -n argocd rollout status deployment/argocd-server
+
+# 3. Register the repository (deploy key or GitHub App, read-only)
+kubectl -n argocd create secret generic lumenflow-repo \
+  --from-literal=type=git \
+  --from-literal=url=https://github.com/Gloriachinedu/lumenflow-contracts.git \
+  --from-literal=password="$GITOPS_REPO_TOKEN"
+kubectl -n argocd label secret lumenflow-repo \
+  argocd.argoproj.io/secret-type=repository
+
+# 4. Apply the AppProject and the production Application
+kubectl apply -f infra/k8s/argocd/project.yaml
+kubectl apply -f infra/k8s/argocd/application-production.yaml
+```
+
+Verify the application was registered and is syncing:
+
+```bash
+kubectl -n argocd get applications
+argocd app get lumenflow-production
+```
+
+Expected status: `Sync Status: Synced`, `Health Status: Healthy`.
+
+> **Access to the UI.** Retrieve the initial admin password with
+> `kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d`
+> and change it immediately after first login. Prefer SSO (OIDC) for day-to-day
+> access; the local admin account is for bootstrap only.
+
+### 11.3 Automatic sync on merge to `main`
+
+The production `Application` is configured with automated sync:
+
+```yaml
+syncPolicy:
+  automated:
+    prune: true       # delete resources removed from infra/k8s/
+    selfHeal: true    # revert manual drift in the cluster
+  syncOptions:
+    - CreateNamespace=false
+    - PrunePropagationPolicy=foreground
+```
+
+The flow for every change is:
+
+1. Open a PR that edits `infra/k8s/` (for example, bump the image tag in
+   `infra/k8s/overlays/production/kustomization.yaml`).
+2. CI validates the manifests (`kubectl kustomize infra/k8s/overlays/production`
+   and `kubectl apply --dry-run=server`).
+3. Merge to `main`.
+4. ArgoCD detects the new commit within its polling interval (default 3 minutes)
+   and syncs automatically. No manual step is required.
+5. Confirm the rollout in the ArgoCD UI or with `argocd app wait lumenflow-production`.
+
+`selfHeal: true` means any out-of-band `kubectl` change is reverted to match
+`main`. If you need a change to stick, commit it.
+
+### 11.4 Viewing deployment history in the ArgoCD UI
+
+Deployment history is retained by ArgoCD and is the primary audit trail.
+
+- **Application → History and Rollback** lists every synced revision with its
+  commit SHA, author, timestamp, and sync result. Select any entry to see the
+  full manifest diff against the current live state.
+- **Application → App Details → Sync Status** shows the live revision, the
+  target revision, and the last sync operation (including who triggered it).
+- **Events** and **Logs** tabs show the Kubernetes events and controller logs
+  for the most recent sync.
+
+The same information is available from the CLI:
+
+```bash
+argocd app history lumenflow-production
+argocd app manifests lumenflow-production --revision <git-sha>
+```
+
+### 11.5 Manual override: pause auto-sync and sync by hand
+
+Use this when you need to apply a change that is not yet on `main`, or when you
+must hold a deployment during an incident.
+
+**Pause automatic sync:**
+
+```bash
+# Disable automated sync for the application
+argocd app set lumenflow-production --sync-policy none
+
+# Or from the UI: Application → App Details → SYNC POLICY → Disable Auto-Sync
+```
+
+**Apply a manual sync of a specific revision:**
+
+```bash
+# Sync the current main HEAD
+argocd app sync lumenflow-production
+
+# Sync a specific commit, tag, or branch
+argocd app sync lumenflow-production --revision <git-sha-or-tag>
+
+# Sync a single resource only
+argocd app sync lumenflow-production --resource apps:Deployment:lumenflow
+```
+
+**Re-enable automatic sync once the override is no longer needed:**
+
+```bash
+argocd app set lumenflow-production --sync-policy automated --self-heal --auto-prune
+```
+
+> **Break-glass with `scripts/deploy.sh`.** If ArgoCD itself is down, you may
+> apply the manifests directly:
+>
+> ```bash
+> kubectl apply -k infra/k8s/overlays/production
+> ```
+>
+> This is a temporary measure. Record the change in the incident log and commit
+> the equivalent edit to `infra/k8s/` as soon as ArgoCD is reachable again,
+> otherwise the next sync will revert it.
+
+### 11.6 Rolling back to a previous revision
+
+ArgoCD rollback re-applies the manifests from an earlier synced revision. It
+does **not** rewrite git history — the repository still points at `main`, so
+`selfHeal` will re-sync forward on the next reconciliation unless auto-sync is
+paused or the revert is committed.
+
+**Preferred: revert in git (keeps GitOps consistent).**
+
+```bash
+git revert <bad-commit-sha>
+git push origin main
+# ArgoCD syncs the revert automatically
+```
+
+**Immediate: roll back in ArgoCD (for active incidents).**
+
+```bash
+# 1. List history and pick the target revision ID
+argocd app history lumenflow-production
+
+# 2. Pause auto-sync so the rollback is not immediately overwritten
+argocd app set lumenflow-production --sync-policy none
+
+# 3. Roll back to the chosen history ID
+argocd app rollback lumenflow-production <history-id>
+
+# 4. Confirm the rollback is healthy
+argocd app wait lumenflow-production --health
+```
+
+From the UI: **Application → History and Rollback → select the revision →
+Rollback**.
+
+**After the incident:**
+
+1. Commit a revert (or fix) to `main` so the repository matches the cluster.
+2. Re-enable auto-sync (`argocd app set lumenflow-production --sync-policy automated --self-heal --auto-prune`).
+3. Confirm `Sync Status: Synced` and `Health Status: Healthy`.
+4. Document the incident per section 9 step 7.
+
+> **Contract rollbacks are different.** ArgoCD only manages Kubernetes
+> workloads. Rolling back the Soroban contract itself is covered in section 9.
+
+### 11.7 GitOps troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `OutOfSync` after a manual `kubectl` change | Drift from `main` | Let `selfHeal` revert it, or commit the change to `infra/k8s/` |
+| `SyncFailed` on a manifest | Invalid YAML or missing CRD | Run `kubectl kustomize infra/k8s/overlays/production` locally and fix |
+| `ComparisonError` | Repository unreachable or token expired | Rotate `GITOPS_REPO_TOKEN` and update the `lumenflow-repo` secret |
+| Sync succeeds but pods do not start | Image pull or resource issue | Inspect `kubectl -n lumenflow describe pod <pod>` and the ArgoCD Events tab |
+| Rollback reverted by auto-sync | `selfHeal` re-synced `main` | Pause auto-sync before rolling back (section 11.6) |
+
+---
+
+## 12. Failure Scenarios & Remediation
+
+### 12.1 WASM target missing
 
 **Symptom:** `cargo build` fails with "can't find crate for std" or similar.
 
@@ -782,7 +994,7 @@ stellar contract invoke --id $ROUTER_CONTRACT_ID --source-account $SOURCE_ACCOUN
 rustup target add wasm32-unknown-unknown
 ```
 
-### 11.2 WASM binary exceeds 100 KB
+### 12.2 WASM binary exceeds 100 KB
 
 **Symptom:** CI fails the size check; `wc -c lumenflow.wasm` reports > 100 000 bytes.
 
@@ -791,14 +1003,14 @@ Checks to run:
 - Run `cargo bloat --release --package lumenflow` to identify unexpectedly large symbols.
 - Ensure you are building with `--locked` (prevents inadvertent dependency upgrades).
 
-### 11.3 Insufficient XLM for deployment fee
+### 12.3 Insufficient XLM for deployment fee
 
 **Symptom:** `stellar contract deploy` fails with `insufficient balance`.
 
 - **Testnet:** Fund via Friendbot: `curl "https://friendbot.stellar.org?addr=<addr>"`
 - **Mainnet:** Acquire XLM from an exchange and fund the deployer account.
 
-### 11.4 `set_admin` fails with `AdminAlreadySet`
+### 12.4 `set_admin` fails with `AdminAlreadySet`
 
 **Symptom:** Error code 20 returned when calling `set_admin`.
 
@@ -812,7 +1024,7 @@ stellar contract invoke --id $CONTRACT_ID --source-account $ADMIN_KEY \
   --current_admin $OLD_ADMIN_ADDR --new_admin $NEW_ADMIN_ADDR
 ```
 
-### 11.5 WASM hash mismatch
+### 12.5 WASM hash mismatch
 
 **Symptom:** `./scripts/verify-build.sh` exits with code 1 and prints
 `❌ HASH MISMATCH`.
@@ -830,7 +1042,7 @@ Diagnosis steps:
    been generated in a different CI environment. File an issue and do not deploy
    until the hash is reconciled.
 
-### 11.6 Smoke test fails at `[3/4] process_payment_with_signature` with `InvalidSignature`
+### 12.6 Smoke test fails at `[3/4] process_payment_with_signature` with `InvalidSignature`
 
 **Symptom:** Exit code 1 after the payment step; error `InvalidSignature`.
 
@@ -848,7 +1060,7 @@ Diagnosis steps:
   ./scripts/smoke_test.sh
   ```
 
-### 11.7 Smoke test fails at `[1/4] set_admin` with `Unauthorized`
+### 12.7 Smoke test fails at `[1/4] set_admin` with `Unauthorized`
 
 **Symptom:** The `set_admin` step fails immediately.
 
@@ -857,7 +1069,7 @@ Diagnosis steps:
   fail — skip it by initialising the smoke test against an already-initialised
   contract (or redeploy to a fresh contract for a clean smoke test).
 
-### 11.8 Local node fails to start
+### 12.8 Local node fails to start
 
 **Symptom:** `docker compose up` hangs or the setup service exits early.
 
@@ -872,7 +1084,7 @@ stellar network container restart local
 docker compose -f docker-compose.yml config
 ```
 
-### 11.9 Upgrade fails with `VersionMismatch` (code 60)
+### 12.9 Upgrade fails with `VersionMismatch` (code 60)
 
 **Symptom:** `assert_version_matches` returns error code 60 after an upgrade.
 
@@ -885,7 +1097,7 @@ stellar contract invoke --id $CONTRACT_ID --source-account $ADMIN_KEY \
 
 Then re-run `assert_version_matches`.
 
-### 11.10 Contract paused — payments rejected
+### 12.10 Contract paused — payments rejected
 
 **Symptom:** All payment calls return `ContractPaused` (code 70).
 
@@ -906,6 +1118,7 @@ steps and then unpause.
 | Document | Purpose |
 |----------|---------|
 | [docs/deployment-guide.md](deployment-guide.md) | Full narrative deployment walkthrough |
+| [infra/k8s/](../infra/k8s/) | Declarative Kubernetes manifests and ArgoCD applications |
 | [docs/deployment-environments.md](deployment-environments.md) | Per-environment config files |
 | [docs/upgrade-guide.md](upgrade-guide.md) | Versioning policy, storage schema migration, and TTL recalibration |
 | [docs/release-hashes.md](release-hashes.md) | Published SHA-256 hashes per release |
