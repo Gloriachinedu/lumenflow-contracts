@@ -10769,3 +10769,107 @@ fn test_refund_to_clawback_frozen_address_fails() {
     assert_eq!(p.refunded_amount, 0);
     assert!(matches!(p.status, PaymentStatus::Completed));
 }
+
+// ── Allowed token listing tests (issue #1671) ─────────────────────────────────
+
+/// An empty allowlist returns an empty vector for any page.
+#[test]
+fn test_get_allowed_tokens_empty() {
+    let (env, client) = setup();
+    let _ = &env;
+    let tokens = client.get_allowed_tokens(&0, &10);
+    assert_eq!(tokens.len(), 0);
+}
+
+/// The first page returns the expected slice of allowed tokens.
+#[test]
+fn test_get_allowed_tokens_first_page() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    client.set_admin(&admin);
+
+    let mut expected: Vec<Address> = Vec::new(&env);
+    for _ in 0..5 {
+        let token = create_token(&env, &admin);
+        client.add_allowed_token(&admin, &token);
+        expected.push_back(token);
+    }
+
+    let page = client.get_allowed_tokens(&0, &2);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page.get(0).unwrap(), expected.get(0).unwrap());
+    assert_eq!(page.get(1).unwrap(), expected.get(1).unwrap());
+}
+
+/// Subsequent pages return the next slices of allowed tokens.
+#[test]
+fn test_get_allowed_tokens_subsequent_pages() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    client.set_admin(&admin);
+
+    let mut expected: Vec<Address> = Vec::new(&env);
+    for _ in 0..5 {
+        let token = create_token(&env, &admin);
+        client.add_allowed_token(&admin, &token);
+        expected.push_back(token);
+    }
+
+    let page1 = client.get_allowed_tokens(&0, &2);
+    assert_eq!(page1.len(), 2);
+    assert_eq!(page1.get(0).unwrap(), expected.get(0).unwrap());
+    assert_eq!(page1.get(1).unwrap(), expected.get(1).unwrap());
+
+    let page2 = client.get_allowed_tokens(&1, &2);
+    assert_eq!(page2.len(), 2);
+    assert_eq!(page2.get(0).unwrap(), expected.get(2).unwrap());
+    assert_eq!(page2.get(1).unwrap(), expected.get(3).unwrap());
+
+    let page3 = client.get_allowed_tokens(&2, &2);
+    assert_eq!(page3.len(), 1);
+    assert_eq!(page3.get(0).unwrap(), expected.get(4).unwrap());
+}
+
+/// A page index beyond the end of the allowlist returns an empty vector.
+#[test]
+fn test_get_allowed_tokens_out_of_range_page() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    client.set_admin(&admin);
+
+    for _ in 0..3 {
+        let token = create_token(&env, &admin);
+        client.add_allowed_token(&admin, &token);
+    }
+
+    let page = client.get_allowed_tokens(&10, &2);
+    assert_eq!(page.len(), 0);
+}
+
+/// An oversized limit is clamped rather than returning an unbounded list.
+#[test]
+fn test_get_allowed_tokens_limit_clamped() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    client.set_admin(&admin);
+
+    for _ in 0..3 {
+        let token = create_token(&env, &admin);
+        client.add_allowed_token(&admin, &token);
+    }
+
+    let page = client.get_allowed_tokens(&0, &u32::MAX);
+    assert_eq!(page.len(), 3);
+}
+
+/// `get_allowed_tokens` requires no authentication.
+#[test]
+fn test_get_allowed_tokens_no_auth_required() {
+    let env = Env::default();
+    let contract_id = env.register(PaymentProcessingContract, ());
+    let client = PaymentProcessingContractClient::new(&env, &contract_id);
+
+    // No mock_all_auths() and no auth setup: the call must still succeed.
+    let tokens = client.get_allowed_tokens(&0, &10);
+    assert_eq!(tokens.len(), 0);
+}
