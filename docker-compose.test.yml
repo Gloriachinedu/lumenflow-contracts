@@ -30,6 +30,10 @@ services:
     command: --local --enable-soroban-rpc
     ports:
       - "8000:8000"
+    environment:
+      STELLAR_HORIZON_URL: "http://localhost:8000"
+      STELLAR_RPC_URL: "http://localhost:8000/soroban/rpc"
+      NETWORK_PASSPHRASE: "Standalone Network ; February 2017"
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
       interval: 5s
@@ -61,11 +65,16 @@ services:
       - "8080:8080"
     environment:
       PORT: "8080"
+      API_URL: "http://localhost:8080"
+      STELLAR_RPC_URL: "http://stellar:8000/soroban/rpc"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/health"]
       interval: 5s
       timeout: 5s
       retries: 10
+    depends_on:
+      stellar:
+        condition: service_healthy
 
   # ---------------------------------------------------------------------------
   # Frontend static file server
@@ -78,6 +87,10 @@ services:
     command: npx serve . -p 3000 --no-clipboard
     ports:
       - "3000:3000"
+    environment:
+      STELLAR_HORIZON_URL: "http://localhost:8000"
+      STELLAR_RPC_URL: "http://localhost:8000/soroban/rpc"
+      API_URL: "http://localhost:8080"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3000"]
       interval: 5s
