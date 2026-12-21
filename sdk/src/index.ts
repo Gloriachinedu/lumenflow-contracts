@@ -46,3 +46,10 @@ export type {
   PathPaymentPayload,
 } from './types';
 export { processPaymentCrossAsset, buildPathPaymentPayload } from './client';
+
+// Split payment (marketplace merchant-to-merchant forwarding)
+export type { SplitRecipient, SplitPaymentParams } from './types';
+export { splitPayment } from './client';
+
+// Merchant name secondary index lookup
+export { getMerchantByName } from './client';
