@@ -3,6 +3,7 @@
 **Scalable, secure, and decentralized smart contracts for Soroban on Stellar.**
 
 [![CI](https://github.com/Gloriachinedu/lumenflow-contracts/actions/workflows/ci.yml/badge.svg)](https://github.com/Gloriachinedu/lumenflow-contracts/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Gloriachinedu/lumenflow-contracts/badge)](https://securityscorecards.dev/viewer/?uri=github.com/Gloriachinedu/lumenflow-contracts)
 [![Coverage](https://codecov.io/gh/Gloriachinedu/lumenflow-contracts/branch/main/graph/badge.svg)](https://codecov.io/gh/Gloriachinedu/lumenflow-contracts)
 [![WASM Size](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FGloriachinedu%2Flumenflow-contracts%2Fmain%2Fwasm-size-history.json&query=%24.entries%5B-1%3A%5D%5B0%5D.size_kb&suffix=%20KB&label=WASM%20size&color=blue)](wasm-size-history.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -1211,6 +1212,8 @@ We maintain localized versions of the README to support Spanish and Portuguese r
 ## Security
 
 See [SECURITY.md](SECURITY.md) for responsible disclosure instructions.
+
+Supply-chain security is continuously assessed with the [OpenSSF Scorecard](https://securityscorecards.dev/viewer/?uri=github.com/Gloriachinedu/lumenflow-contracts) workflow (`.github/workflows/scorecard.yml`), which runs weekly and on every push to `main`. Results are published to the GitHub Code Scanning dashboard. The repository targets an OpenSSF Scorecard score of **at least 7/10 before mainnet deployment**.
 
 | Topic | Document |
 |-------|----------|
