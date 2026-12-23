@@ -78,9 +78,14 @@ cargo build --target wasm32-unknown-unknown --release --package lumenflow
 # Full lint + test + coverage pipeline
 ./scripts/test.sh
 
+# Run contract benchmarks
+cargo bench --manifest-path contracts/lumenflow/Cargo.toml
+
 # Start a local Stellar node and deploy
 SOURCE_ACCOUNT=<secret-key> ./scripts/local_up.sh
 ```
+
+> **Benchmarks:** See [docs/benchmarking.md](docs/benchmarking.md) for step-by-step instructions on running benchmarks locally, interpreting Soroban CPU-instruction and memory-byte budgets, reading and updating `contracts/lumenflow/benches/baseline.json`, and triggering the CI benchmark job manually.
 
 ---
 
