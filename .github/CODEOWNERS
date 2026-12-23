@@ -12,3 +12,9 @@
 /docs/ @Gloriachinedu/documentation-team
 /monitoring/ @Gloriachinedu/devops-team
 /scripts/ @Gloriachinedu/devops-team
+
+# Security-sensitive paths
+/.github/ @Gloriachinedu/devops-team
+/.github/workflows/ @Gloriachinedu/devops-team
+/SECURITY.md @Gloriachinedu/devops-team
+/.well-known/ @Gloriachinedu/devops-team
