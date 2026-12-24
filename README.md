@@ -211,9 +211,15 @@ For interactive contract testing, load the OpenAPI file in Swagger UI or any com
 | Docker Desktop (local network) | https://www.docker.com/products/docker-desktop |
 
 **Minimum Supported Rust Version (MSRV): 1.81.0.**
-The workspace declares `rust-version = "1.81.0"` in `Cargo.toml`. CI enforces
-this via a dedicated MSRV job in `.github/workflows/toolchain-matrix.yml`.
-Any Rust stable release ≥ 1.81.0 will work; earlier versions are not supported.
+The workspace declares `rust-version = "1.81.0"` in `Cargo.toml`, which is the
+single source of truth for the MSRV. CI enforces it via the nightly
+`toolchain-matrix.yml` workflow (`.github/workflows/toolchain-matrix.yml`),
+which builds and tests the workspace against three toolchain legs — **stable**,
+**beta**, and **MSRV** (the `rust-version` value read from `Cargo.toml`, currently
+1.81.0). The MSRV leg fails the build if any workspace member requires a newer
+compiler, preventing accidental adoption of newer language features.
+
+Any Rust stable release ≥ 1.81.0 is supported; earlier versions are not.
 
 Verify:
 
