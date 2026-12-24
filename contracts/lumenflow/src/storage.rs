@@ -276,6 +276,9 @@ pub enum DataKey {
     /// (issue #1649): merchant → window start ledger for which the event has
     /// already been emitted.
     MLRD(Address),
+    /// Secondary index mapping a normalized (lowercase, trimmed) merchant name
+    /// to the merchant's address (issue #1732).
+    MerchantNameIndex(String),
 }
 =======
 
@@ -541,6 +544,39 @@ pub fn add_to_merchant_list(env: &Env, address: &Address) {
     let mut list = get_merchant_list(env);
     list.push_back(address.clone());
     env.storage().instance().set(&DataKey::ML, &list);
+}
+
+// ── Merchant name secondary index (issue #1732) ───────────────────────────────
+
+/// Look up the merchant address indexed under `normalized_name`.
+///
+/// `normalized_name` must already be lowercase and trimmed (see
+/// [`crate::normalize_merchant_name`]).  Extends the entry TTL on a hit.
+pub fn get_merchant_by_name_index(env: &Env, normalized_name: &String) -> Option<Address> {
+    let key = DataKey::MerchantNameIndex(normalized_name.clone());
+    let value = env.storage().persistent().get(&key);
+    if value.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+    }
+    value
+}
+
+/// Persist the `normalized_name → merchant address` index entry.
+pub fn set_merchant_by_name_index(env: &Env, normalized_name: &String, address: &Address) {
+    let key = DataKey::MerchantNameIndex(normalized_name.clone());
+    env.storage().persistent().set(&key, address);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+}
+
+/// Remove the `normalized_name` index entry, if present.
+pub fn remove_merchant_by_name_index(env: &Env, normalized_name: &String) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::MerchantNameIndex(normalized_name.clone()));
 }
 
 // ── Instance TTL ──────────────────────────────────────────────────────────────

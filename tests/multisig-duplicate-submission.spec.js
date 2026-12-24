@@ -7,6 +7,111 @@
  */
 const { test, expect } = require('@playwright/test');
 
+// Local node endpoints provided by docker-compose.test.yml.
+// Override via env vars when running against a different stack.
+const API_URL = process.env.API_URL || 'http://127.0.0.1:3000';
+const STELLAR_RPC_URL = process.env.STELLAR_RPC_URL || 'http://127.0.0.1:8000';
+
+const MERCHANT_ADDRESS = 'GDQASKOKG7RQNR24MFMDGCF5F3WKCTG5QXNLK2YGZPAEHLQZ3E7WJN4';
+const TOKEN_ADDRESS = 'CAHNAYQIYF4TPWDX6TPMCJOFUZB3E5OEB4KQSYRM6LNOQDXLQJ5XQOO';
+const SIGNER_A = 'GDQASKOKG7RQNR24MFMDGCF5F3WKCTG5QXNLK2YGZPAEHLQZ3E7WJN4';
+const SIGNER_B = 'GCEZWKCA5VLDNRLN3RPRJMRZOX3Z6G5CHCGSNFHEYVXM3XOJMDS674JZ';
+
+function uniquePaymentId(prefix) {
+  return `${prefix}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+}
+
+async function submitPayment(request, { paymentId, nonce, signer }) {
+  const res = await request.post(`${API_URL}/api/multisig/payments`, {
+    data: {
+      paymentId,
+      merchantAddress: MERCHANT_ADDRESS,
+      tokenAddress: TOKEN_ADDRESS,
+      amount: '1000000',
+      nonce,
+      signer,
+    },
+  });
+  let body = null;
+  try { body = await res.json(); } catch (_) { /* non-JSON error body */ }
+  return { status: res.status(), body };
+}
+
+async function getPayment(request, paymentId) {
+  const res = await request.get(`${API_URL}/api/multisig/payments/${encodeURIComponent(paymentId)}`);
+  let body = null;
+  try { body = await res.json(); } catch (_) { /* not found / empty */ }
+  return { status: res.status(), body };
+}
+
+test.describe('multisig duplicate submission prevention (#1606)', () => {
+  test.beforeAll(async ({ request }) => {
+    // Fail fast with a clear message if the local test stack is not running.
+    const rpc = await request.get(`${STELLAR_RPC_URL}/health`).catch(() => null);
+    expect(rpc, `local Stellar RPC not reachable at ${STELLAR_RPC_URL} (start docker-compose.test.yml)`).not.toBeNull();
+    const api = await request.get(`${API_URL}/health`).catch(() => null);
+    expect(api, `API not reachable at ${API_URL} (start docker-compose.test.yml)`).not.toBeNull();
+  });
+
+  test('exact duplicate submission (same nonce) is rejected with DuplicateSubmission', async ({ request }) => {
+    const paymentId = uniquePaymentId('MS_DUP_EXACT');
+    const nonce = '1';
+
+    const first = await submitPayment(request, { paymentId, nonce, signer: SIGNER_A });
+    expect(first.status, `first submission failed: ${JSON.stringify(first.body)}`).toBeLessThan(300);
+
+    const duplicate = await submitPayment(request, { paymentId, nonce, signer: SIGNER_A });
+    expect(duplicate.status).toBeGreaterThanOrEqual(400);
+    expect(duplicate.body?.error?.code ?? duplicate.body?.code).toBe('DuplicateSubmission');
+
+    // Only the original payment must be recorded.
+    const stored = await getPayment(request, paymentId);
+    expect(stored.status).toBe(200);
+    expect(stored.body?.nonce).toBe(nonce);
+  });
+
+  test('near-duplicate submission (same payload, new nonce) succeeds as a new payment', async ({ request }) => {
+    const paymentId = uniquePaymentId('MS_DUP_NEAR');
+
+    const first = await submitPayment(request, { paymentId, nonce: '1', signer: SIGNER_A });
+    expect(first.status, `first submission failed: ${JSON.stringify(first.body)}`).toBeLessThan(300);
+
+    const second = await submitPayment(request, { paymentId, nonce: '2', signer: SIGNER_A });
+    expect(second.status, `near-duplicate rejected: ${JSON.stringify(second.body)}`).toBeLessThan(300);
+    expect(second.body?.error?.code ?? second.body?.code).not.toBe('DuplicateSubmission');
+
+    // The new nonce must be persisted as a distinct payment record.
+    const stored = await getPayment(request, paymentId);
+    expect(stored.status).toBe(200);
+    expect(stored.body?.nonce).toBe('2');
+  });
+
+  test('concurrent submissions from two signers do not double-spend', async ({ request }) => {
+    const paymentId = uniquePaymentId('MS_DUP_CONCURRENT');
+    const nonce = '1';
+
+    const [a, b] = await Promise.all([
+      submitPayment(request, { paymentId, nonce, signer: SIGNER_A }),
+      submitPayment(request, { paymentId, nonce, signer: SIGNER_B }),
+    ]);
+
+    const results = [a, b];
+    const successes = results.filter(r => r.status < 300);
+    const rejections = results.filter(r => r.status >= 400);
+
+    // Exactly one submission may win; the other must be rejected as a duplicate.
+    expect(successes.length, `expected exactly one success, got ${JSON.stringify(results)}`).toBe(1);
+    expect(rejections.length).toBe(1);
+    expect(rejections[0].body?.error?.code ?? rejections[0].body?.code).toBe('DuplicateSubmission');
+
+    // Final state: a single payment record for the nonce, no double-spend.
+    const stored = await getPayment(request, paymentId);
+    expect(stored.status).toBe(200);
+    expect(stored.body?.nonce).toBe(nonce);
+    expect(stored.body?.executions ?? 1).toBe(1);
+  });
+});
+
 function createServer() {
   const http = require('http');
   const fs   = require('fs');

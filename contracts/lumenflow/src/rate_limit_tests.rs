@@ -307,6 +307,94 @@ mod rate_limit_tests {
         );
     }
 
+    /// Boundary invariant: exactly N payments succeed, the (N+1)-th is rejected.
+    #[test]
+    fn test_boundary_exact_n_succeeds_n_plus_one_fails() {
+        let (env, client, admin, merchant, payer, token) = full_setup();
+        const LIMIT: u32 = 4;
+        const WINDOW: u64 = 3600;
+        client.set_payment_rate_limit(&admin, &LIMIT);
+        client.set_payment_rate_window(&admin, &WINDOW);
+
+        for i in 0..LIMIT {
+            let order_id = alloc::format!("RL_BOUND_{i}");
+            assert!(
+                pay(&env, &client, &payer, &merchant, &token, &order_id).is_ok(),
+                "payment {i} of {LIMIT} must succeed"
+            );
+        }
+
+        assert_eq!(
+            pay(&env, &client, &payer, &merchant, &token, "RL_BOUND_OVER"),
+            Err(PaymentError::RateLimitExceeded),
+            "the (N+1)-th payment must return RateLimitExceeded"
+        );
+    }
+
+    /// Boundary invariant: advancing past the configured window resets the counter.
+    #[test]
+    fn test_boundary_window_reset_allows_new_payments() {
+        let (env, client, admin, merchant, payer, token) = full_setup();
+        const LIMIT: u32 = 2;
+        const WINDOW: u64 = 1800;
+        client.set_payment_rate_limit(&admin, &LIMIT);
+        client.set_payment_rate_window(&admin, &WINDOW);
+
+        for i in 0..LIMIT {
+            let order_id = alloc::format!("RL_RESET_{i}");
+            pay(&env, &client, &payer, &merchant, &token, &order_id).unwrap();
+        }
+        assert_eq!(
+            pay(&env, &client, &payer, &merchant, &token, "RL_RESET_OVER"),
+            Err(PaymentError::RateLimitExceeded)
+        );
+
+        // Advance exactly to the end of the configured window.
+        env.ledger().with_mut(|l| {
+            l.timestamp += WINDOW;
+        });
+
+        assert!(
+            pay(&env, &client, &payer, &merchant, &token, "RL_RESET_NEW").is_ok(),
+            "payment after the configured window must succeed"
+        );
+    }
+
+    /// Boundary invariant: admin can still process a payment for a rate-limited merchant.
+    #[test]
+    fn test_boundary_admin_bypasses_rate_limit() {
+        let (env, client, admin, merchant, payer, token) = full_setup();
+        const LIMIT: u32 = 1;
+        const WINDOW: u64 = 3600;
+        client.set_payment_rate_limit(&admin, &LIMIT);
+        client.set_payment_rate_window(&admin, &WINDOW);
+
+        // Fill the merchant's quota.
+        pay(&env, &client, &payer, &merchant, &token, "RL_ADMIN_0").unwrap();
+        assert_eq!(
+            pay(&env, &client, &payer, &merchant, &token, "RL_ADMIN_OVER"),
+            Err(PaymentError::RateLimitExceeded),
+            "merchant must be rate-limited before admin bypass check"
+        );
+
+        // Admin-initiated payment must still succeed despite the merchant limit.
+        let admin_result = client.try_process_payment_with_signature(
+            &admin,
+            &str(&env, "RL_ADMIN_BYPASS"),
+            &merchant,
+            &token,
+            &100,
+            &str(&env, ""),
+            &None,
+            &bytes64(&env),
+            &bytes32(&env),
+        );
+        assert!(
+            admin_result.is_ok(),
+            "admin payment must bypass the merchant rate limit"
+        );
+    }
+
     // ── Approaching-limit notifications ───────────────────────────────────────
 
     /// Count how many `MerchantLimitApproachingEvent` events were emitted.
