@@ -120,6 +120,30 @@ export class Client {
         : '',
     };
   }
+
+  /**
+   * Cancel a pending payment as the payer.
+   *
+   * The payer must authorise the transaction; the contract enforces this with
+   * `require_auth` on the `payer` address. The payment must currently be in
+   * `Pending` status — if it has already been processed (or is otherwise not
+   * pending) the contract returns `PaymentError::AlreadyProcessed`.
+   *
+   * On success the contract emits a `PaymentCancelledByPayerEvent`.
+   *
+   * @param payer - Stellar address of the payer cancelling the payment (must sign).
+   * @param orderId - Unique order identifier of the pending payment to cancel.
+   * @returns A Promise that resolves when the cancellation is confirmed.
+   * @throws {LumenFlowError} with `PaymentErrorCode.AlreadyProcessed` if the
+   *   payment status is not `Pending`.
+   * @throws {LumenFlowError} with `PaymentErrorCode.PaymentNotFound` if the
+   *   order does not exist.
+   * @throws {LumenFlowError} with `PaymentErrorCode.Unauthorized` if `payer`
+   *   is not the payment's payer.
+   */
+  async cancelPendingPayment(payer: string, orderId: string): Promise<void> {
+    await this.invoke('cancel_pending_payment', [new Address(payer), orderId]);
+  }
 }
 
 import {
