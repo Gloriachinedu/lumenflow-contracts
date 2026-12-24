@@ -1,0 +1,54 @@
+name: Dependency Compliance
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-compliance-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_DENY_VERSION: "0.16.3"
+
+jobs:
+  cargo-deny:
+    name: cargo deny check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@b3b07ba8b418998c39fb20f9d8b27520de0a216e # 1.85.0
+        with:
+          toolchain-file: rust-toolchain.toml
+
+      - name: Cache cargo registry and build artifacts
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-deny-${{ env.CARGO_DENY_VERSION }}-${{ hashFiles('**/Cargo.lock', 'deny.toml', 'audit.toml', 'rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-deny-${{ env.CARGO_DENY_VERSION }}-
+
+      - name: Install cargo-deny
+        run: |
+          if ! command -v cargo-deny >/dev/null 2>&1 || ! cargo deny --version | grep -q "${CARGO_DENY_VERSION}"; then
+            cargo install cargo-deny --version "${CARGO_DENY_VERSION}" --locked
+          fi
+          cargo deny --version
+
+      - name: Run cargo deny check
+        run: cargo deny check licenses advisories bans sources

@@ -154,3 +154,51 @@ test('receipt page: not-found state contains helpful remediation text', async ({
   const text = await notFound.textContent();
   expect(text).toMatch(/check|contact|ask|resend/i);
 });
+
+// ── Payment verification QR code ──────────────────────────────────────────────
+
+test('receipt page: QR code renders for a valid order', async ({ page }) => {
+  await page.goto(`${RECEIPT_URL}?orderId=ORDER_001`);
+  await expect(page.locator('#receipt-content')).toBeVisible({ timeout: 5_000 });
+  const qr = page.locator('#receipt-qr');
+  await expect(qr).toBeVisible();
+});
+
+test('receipt page: QR code alt text contains the encoded receipt URL', async ({ page }) => {
+  await page.goto(`${RECEIPT_URL}?orderId=ORDER_001`);
+  await expect(page.locator('#receipt-content')).toBeVisible({ timeout: 5_000 });
+  const qr = page.locator('#receipt-qr');
+  await expect(qr).toHaveAttribute(
+    'alt',
+    /https:\/\/lumenflow\.app\/receipt\?order_id=ORDER_001/
+  );
+});
+
+test('receipt page: QR code accessible name contains the encoded receipt URL', async ({ page }) => {
+  await page.goto(`${RECEIPT_URL}?orderId=ORDER_001`);
+  await expect(page.locator('#receipt-content')).toBeVisible({ timeout: 5_000 });
+  const qr = page.getByRole('img', {
+    name: /https:\/\/lumenflow\.app\/receipt\?order_id=ORDER_001/,
+  });
+  await expect(qr).toBeVisible();
+});
+
+test('receipt page: QR code is generated client-side (data URL, no server round-trip)', async ({ page }) => {
+  await page.goto(`${RECEIPT_URL}?orderId=ORDER_001`);
+  await expect(page.locator('#receipt-content')).toBeVisible({ timeout: 5_000 });
+  const src = await page.locator('#receipt-qr').getAttribute('src');
+  expect(src).toBeTruthy();
+  expect(src?.startsWith('data:image/')).toBe(true);
+});
+
+test('receipt page: QR download button triggers a PNG download', async ({ page }) => {
+  await page.goto(`${RECEIPT_URL}?orderId=ORDER_001`);
+  await expect(page.locator('#receipt-content')).toBeVisible({ timeout: 5_000 });
+  const downloadBtn = page.locator('#qr-download');
+  await expect(downloadBtn).toBeVisible();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    downloadBtn.click(),
+  ]);
+  expect(download.suggestedFilename()).toMatch(/\.png$/i);
+});

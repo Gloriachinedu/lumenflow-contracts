@@ -42,7 +42,7 @@ Data stored in Soroban contract storage is replicated across all Stellar network
 | Field | Type | Classification | Anonymisable | Notes |
 |-------|------|----------------|-------------|-------|
 | `order_id` | `String` | Tier 4 — Non-Personal | No | Merchant-assigned unique identifier |
-| `payer` | `Address` | Tier 2 — Pseudonymous | No | Blockchain-immutable |
+| `payer` | `Address` | Tier 2 — Pseudonymous | No | Blockchain-immutable; see [Payer Data](#payer-data-on-chain-vs-off-chain) |
 | `merchant_address` | `Address` | Tier 2 — Pseudonymous | No | Blockchain-immutable |
 | `token_address` | `Address` | Tier 4 — Non-Personal | No | SAC token contract address |
 | `amount` | `i128` | Tier 4 — Non-Personal | No | Amount in stroops |
@@ -84,6 +84,39 @@ Data stored in Soroban contract storage is replicated across all Stellar network
 | `amount` | `i128` | Tier 4 — Non-Personal | No | Requested amount |
 | `memo` | `Option<String>` | Tier 3 — Potentially Personal | No | Avoid storing PII in memo |
 | `ttl` | `u64` | Tier 4 — Non-Personal | No | Time-to-live in seconds |
+
+### Payer Data (On-Chain vs. Off-Chain)
+
+Payer-related data is split between the Soroban ledger (immutable) and off-chain systems (deletable). The table below is the authoritative summary; the full GDPR erasure procedure is in [PRIVACY.md § 5](../PRIVACY.md#5-right-to-erasure-right-to-be-forgotten).
+
+#### On-Chain Payer Data — **Not Deletable**
+
+| Data element | Location | Classification | Deletable | Notes |
+|--------------|----------|----------------|-----------|-------|
+| Payer address (`PaymentOrder.payer`) | Contract storage | Tier 2 — Pseudonymous | **No** | Blockchain-immutable; retained for financial record-keeping (GDPR Art. 6(1)(c)) |
+| Payer nonce (`Nonce` storage key) | Contract storage | Tier 2 — Pseudonymous | **No** | Required for replay protection; integrity-critical |
+| Payer index entries (`PayerIndex` / payer→order mappings) | Contract storage | Tier 2 — Pseudonymous | **No** | Reference-integrity anchor; cannot be removed from the ledger |
+| Payer address in event logs (`payment_processed`, etc.) | Horizon archive | Tier 2 — Pseudonymous | **No** | Permanently immutable on-chain event history |
+
+> **Important:** On-chain payer data cannot be erased from the Soroban ledger. Erasure requests therefore apply only to off-chain copies. This limitation is disclosed to data subjects in [PRIVACY.md](../PRIVACY.md).
+
+#### Off-Chain Payer Data — **Deletable Within 30 Days**
+
+| Data element | Location | Classification | Deletable | Mechanism |
+|--------------|----------|----------------|-----------|-----------|
+| Off-chain nonce stores / caches | Backend services | Tier 2 — Pseudonymous | **Yes** | `dataDeletion.ts` erasure workflow |
+| Payer index caches | Backend services | Tier 2 — Pseudonymous | **Yes** | `dataDeletion.ts` erasure workflow |
+| Receipts (off-chain copies) | Backend / storage | Tier 2 + Tier 3 | **Yes** | `dataDeletion.ts` erasure workflow |
+| Application logs containing payer identifiers | Log aggregation | Tier 2 — Pseudonymous | **Yes** | `dataDeletion.ts` erasure workflow (log purge) |
+
+**Deletion guarantees:**
+
+- A valid right-to-erasure request triggers off-chain payer data deletion via `sdk/src/security/dataDeletion.ts`.
+- Deletion is completed **within 30 days** of a validated request.
+- Every deletion is confirmed by an **audit log entry** recording the request ID, the data categories deleted, and the completion timestamp. No deletion is considered complete without its audit log entry.
+- On-chain payer data (address, nonce, payer index entries) is explicitly excluded and documented as non-deletable.
+
+For the implementation, see `sdk/src/security/dataDeletion.ts`. For the data subject request procedure, see [PRIVACY.md § 5](../PRIVACY.md#5-right-to-erasure-right-to-be-forgotten).
 
 ---
 
@@ -129,6 +162,8 @@ Events emitted by LumenFlow are recorded on the Stellar blockchain and indexed b
 | Multi-signature payments | 30 days (expiry duration) | `set_multisig_expiry_duration` (admin) | Automatically expired; not queryable after expiry |
 | Payment requests | TTL set by merchant at creation | Per-request `ttl` field | Automatically expired after TTL |
 | Merchant nonce | Indefinite | Not configurable | Not deletable; integrity requirement |
+| Payer nonce | Indefinite | Not configurable | Not deletable; replay-protection integrity requirement |
+| Payer index entries | Indefinite | Not configurable | Not deletable; reference-integrity anchor |
 | Global stats | Indefinite | Not configurable | Not deletable; aggregate counters |
 
 ### Off-Chain / Infrastructure Retention
@@ -143,6 +178,10 @@ Events emitted by LumenFlow are recorded on the Stellar blockchain and indexed b
 | Horizon event stream (historical) | Stellar archive nodes | Subject to Stellar Foundation policy | Stellar Foundation |
 | GitHub Actions logs | GitHub | 90 days (GitHub default) | GitHub |
 | Testnet deployment secrets | GitHub Secrets | Until manually rotated or deleted | Smart Contract Team |
+| Off-chain nonce stores / caches | Backend services | Deleted within 30 days of valid erasure request | Backend Team |
+| Payer index caches | Backend services | Deleted within 30 days of valid erasure request | Backend Team |
+| Off-chain receipts | Backend / storage | Deleted within 30 days of valid erasure request | Backend Team |
+| Application logs with payer identifiers | Log aggregation | Deleted within 30 days of valid erasure request | Backend Team |
 
 ---
 
@@ -166,12 +205,54 @@ For the full deletion procedure, see [PRIVACY.md § 5](../PRIVACY.md#5-right-to-
 
 ---
 
+## Production Log Redaction
+
+All production log output is filtered through the redaction layer before it is written to any sink (stdout, log aggregation, monitoring exporter). A leaked private key, webhook secret, or signature in a log line is treated as a critical security incident.
+
+### Canonical sensitive field set
+
+The following field names are redacted wherever they appear in a log record (matching is case-insensitive and ignores `_` / `-` separators):
+
+| Field | Aliases / variants |
+|-------|--------------------|
+| `privateKey` | `private_key`, `secretKey`, `secret_key`, `signingKey`, `signing_key` |
+| `secret` | `webhookSecret`, `webhook_secret`, `clientSecret`, `client_secret`, `apiSecret`, `api_secret` |
+| `signature` | `sig`, `x-signature`, `x_signature`, `hmac` |
+| `authorization` | `auth`, `authHeader`, `auth_header`, `x-api-key`, `x_api_key`, `apiKey`, `api_key` |
+| `password` | `passwd`, `pwd`, `passphrase` |
+
+### Redaction placeholder
+
+Every redacted value is replaced with the literal string `[REDACTED]`. The placeholder is never truncated, hashed, or partially masked — the original value must not be recoverable from the log line.
+
+### Recursive sanitization behaviour
+
+Redaction is applied recursively to the entire log record before serialization:
+
+- **Nested objects** — every key at any depth is checked against the sensitive field set; matching values are replaced with `[REDACTED]`.
+- **Arrays** — each element is sanitized recursively, so secrets inside arrays of objects (e.g. `headers: [{ name, value }]`) are redacted.
+- **Headers** — HTTP header maps are sanitized key-by-key; `authorization`, `x-api-key`, and `x-signature` are always redacted regardless of casing.
+- **Strings** — free-form log messages are scanned for inline `key=value` / `key: value` patterns and JSON fragments; the value portion of any sensitive key is replaced with `[REDACTED]` while the surrounding message is preserved.
+- **Cycles and depth** — recursive traversal is depth-limited and cycle-safe so sanitization can never throw or hang on malformed input.
+
+### Shared rules across components
+
+The SDK and the monitoring exporter implement the same rule set and must be kept in sync:
+
+- `sdk/src/security/logRedaction.ts` — canonical field set, placeholder, and recursive sanitizer used by the webhook relay, event poller, and all SDK logging.
+- `monitoring/exporter/redact.py` — Python equivalent applied to exporter log lines and metric labels before emission.
+
+Any change to the sensitive field set or placeholder must be made in both implementations and covered by the integration test that injects a secret-bearing log line and asserts it is redacted in the output.
+
+---
+
 ## Access Control by Data Tier
+=======
 
 | Tier | Read access | Write / update access | Delete / anonymise access |
 |------|-------------|----------------------|--------------------------|
 | Tier 1 — Personal (`name`, `description`, `contact_info`) | Merchant (own record), Admin | Merchant (own record via `update_merchant`) | Admin (`confirm_merchant_data_deletion`) |
-| Tier 2 — Pseudonymous (wallet addresses) | Any caller (public blockchain) | N/A (immutable after set) | Not deletable |
+| Tier 2 — Pseudonymous (wallet addresses) | Any caller (public blockchain) | N/A (immutable after set) | Not deletable on-chain; off-chain copies deleted via `dataDeletion.ts` within 30 days |
 | Tier 3 — Potentially Personal (`memo`, `reason`) | Merchant + Payer (via `get_payment_by_id`), Admin | Set at creation only | Not deletable; avoid placing PII here |
 | Tier 4 — Non-Personal (amounts, timestamps, stats) | Public | Contract functions per permission model | Admin (`cleanup_expired_payments`, `archive_payment_record`) |
 
@@ -183,9 +264,35 @@ For the complete permission matrix, see [docs/access-control.md](access-control.
 
 - **Do not store PII in `memo` or `reason` fields.** These fields are non-anonymisable. Use opaque reference IDs (e.g., invoice numbers) instead of names or email addresses.
 - **Treat all wallet addresses as pseudonymous (Tier 2)**, not anonymous. With additional data (KYC records, IP logs), addresses can potentially be linked to natural persons.
-- **Off-chain systems that index Horizon events** must apply their own retention and deletion policies to comply with GDPR and equivalent regulations. LumenFlow's on-contract deletion procedure does not extend to off-chain copies.
+- **Off-chain systems that index Horizon events** must apply their own retention and deletion policies to comply with GDPR and equivalent regulations. LumenFlow's on-contract deletion procedure does not extend to off-chain copies. Off-chain payer data (nonce stores, payer index caches, receipts, logs) must be deleted within 30 days of a valid erasure request via `sdk/src/security/dataDeletion.ts`, with each deletion confirmed by an audit log entry.
 - **Replay script output** (`replay-db-*.sqlite`, `replay-output-*.csv`) contains pseudonymous identifiers. Delete these files after use or store them in a secure, access-controlled location.
 - **Test data:** Never use real personal data in test environments. Use generated/synthetic merchant profiles when testing against local or testnet deployments.
+
+---
+
+## Tagged Source Files (PII)
+
+Source files that read, write, transmit, or otherwise handle personal or pseudonymous data must carry the following comment near the top of the file:
+
+```ts
+// DATA: PII - see docs/data-classification.md
+```
+
+The tag signals to developers and reviewers that the file requires extra scrutiny for data protection compliance (minimisation, retention, redaction, and erasure). Any file carrying the tag must also have a reviewer entry in `CODEOWNERS`; the CI lint step fails the build if a tagged file is not covered by a `CODEOWNERS` rule.
+
+The following source files are currently tagged:
+
+| File | Data handled |
+|------|--------------|
+| `sdk/src/security/dataDeletion.ts` | Off-chain payer data erasure workflow (Tier 2 / Tier 3) |
+| `sdk/src/security/dataEncryption.ts` | Encryption of stored personal data (Tier 1 / Tier 2) |
+| `sdk/src/security/fieldMinimization.ts` | Minimisation of personal data fields (Tier 1 / Tier 3) |
+| `sdk/src/security/logRedaction.ts` | Redaction of payer identifiers in logs (Tier 2) |
+| `frontend/payment-history.js` | Payer and merchant addresses, memos (Tier 2 / Tier 3) |
+| `frontend/receipt.js` | Receipt rendering with payer/merchant identifiers (Tier 2 / Tier 3) |
+| `webhook/webhook-server.js` | Webhook payloads containing payer and merchant data (Tier 2 / Tier 3) |
+
+When adding a new file that handles PII, add the tag comment, ensure a matching `CODEOWNERS` entry exists, and add the file to the table above.
 
 ---
 
@@ -196,3 +303,5 @@ For the complete permission matrix, see [docs/access-control.md](access-control.
 - [docs/access-control.md](access-control.md) — contract permission matrix
 - [docs/storage-schema.md](storage-schema.md) — storage key design and TTL configuration
 - [docs/merchant-onboarding.md](merchant-onboarding.md) — data deletion step-by-step guide
+- [docs/receipt-privacy-audit.md](receipt-privacy-audit.md) — receipt privacy audit
+- `sdk/src/security/dataDeletion.ts` — off-chain payer data deletion implementation
