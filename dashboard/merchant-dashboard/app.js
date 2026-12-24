@@ -402,6 +402,160 @@ function showError(msg) {
   banner._timer = setTimeout(() => { banner.style.display = 'none'; }, 8000);
 }
 
+// ── Merchant limit usage ──────────────────────────────────────────────────────
+
+/** Usage percentage at or above which the warning badge is shown. */
+const LIMIT_WARNING_THRESHOLD_PCT = 80;
+
+/**
+ * Fetches the merchant's configured limits and current usage.
+ * Calls `GET /dashboard/merchants/:merchant/limits`.
+ *
+ * @param {string} merchant
+ * @returns {Promise<{maxPaymentAmount?:string|number, currentPaymentAmount?:string|number,
+ *                    rateLimitQuota?:string|number, currentRateLimitUsage?:string|number}|null>}
+ */
+async function fetchMerchantLimits(merchant) {
+  if (!merchant) return null;
+  const res = await apiFetch(
+    `/dashboard/merchants/${encodeURIComponent(merchant)}/limits`
+  );
+  if (!res.ok) throw new Error(`Failed to load merchant limits (${res.status})`);
+  return res.json();
+}
+
+/**
+ * Computes a usage percentage, clamped to [0, 100].
+ * Returns null when the limit is missing or non-positive.
+ *
+ * @param {number} used
+ * @param {number} limit
+ * @returns {number|null}
+ */
+function computeUsagePct(used, limit) {
+  if (!isFinite(used) || !isFinite(limit) || limit <= 0) return null;
+  return Math.max(0, Math.min(100, (used / limit) * 100));
+}
+
+/**
+ * Renders the merchant's current usage vs. configured limits, showing a
+ * warning badge when usage reaches or exceeds 80% of a limit.
+ *
+ * @param {{maxPaymentAmount?:string|number, currentPaymentAmount?:string|number,
+ *          rateLimitQuota?:string|number, currentRateLimitUsage?:string|number}|null} limits
+ */
+function renderMerchantLimits(limits) {
+  const container = document.getElementById('limitUsage');
+  if (!container) return;
+
+  if (!limits) {
+    container.innerHTML = '<span class="limit-unavailable">Limit usage unavailable.</span>';
+    return;
+  }
+
+  const entries = [];
+
+  if (limits.maxPaymentAmount != null) {
+    const used  = Number(limits.currentPaymentAmount || 0);
+    const limit = Number(limits.maxPaymentAmount);
+    entries.push({
+      label: 'Payment amount',
+      used,
+      limit,
+      pct: computeUsagePct(used, limit),
+      format: v => formatAmount(v, 'native'),
+    });
+  }
+
+  if (limits.rateLimitQuota != null) {
+    const used  = Number(limits.currentRateLimitUsage || 0);
+    const limit = Number(limits.rateLimitQuota);
+    entries.push({
+      label: 'Rate limit quota',
+      used,
+      limit,
+      pct: computeUsagePct(used, limit),
+      format: v => `${v.toLocaleString()} req`,
+    });
+  }
+
+  if (!entries.length) {
+    container.innerHTML = '<span class="limit-unavailable">No limits configured.</span>';
+    return;
+  }
+
+  container.innerHTML = '';
+  entries.forEach(entry => {
+    const row = document.createElement('div');
+    row.className = 'limit-row';
+
+    const pct = entry.pct;
+    const warn = pct != null && pct >= LIMIT_WARNING_THRESHOLD_PCT;
+
+    const label = document.createElement('span');
+    label.className = 'limit-label';
+    label.textContent = entry.label;
+
+    const value = document.createElement('span');
+    value.className = 'limit-value';
+    value.textContent = pct != null
+      ? `${entry.format(entry.used)} / ${entry.format(entry.limit)} (${pct.toFixed(1)}%)`
+      : `${entry.format(entry.used)} / —`;
+
+    row.appendChild(label);
+    row.appendChild(value);
+
+    if (warn) {
+      const badge = document.createElement('span');
+      badge.className = 'limit-warning-badge';
+      badge.setAttribute('role', 'status');
+      badge.textContent = '⚠ Approaching limit';
+      row.appendChild(badge);
+    }
+
+    container.appendChild(row);
+  });
+}
+
+/**
+ * Loads and renders merchant limit usage for the given merchant address.
+ * Falls back gracefully when limit data is unavailable.
+ *
+ * @param {string} merchant
+ */
+async function loadMerchantLimits(merchant) {
+  const container = document.getElementById('limitUsage');
+  if (!container) return;
+
+  if (DEMO_MODE || !state.client) {
+    renderMerchantLimits(buildMockLimits());
+    return;
+  }
+
+  if (!merchant) {
+    renderMerchantLimits(null);
+    return;
+  }
+
+  try {
+    const limits = await fetchMerchantLimits(merchant);
+    renderMerchantLimits(limits);
+  } catch (err) {
+    if (err && (err.status === 401 || err.status === 429)) return; // already surfaced
+    renderMerchantLimits(null);
+  }
+}
+
+/** Mock limit payload for demo mode (usage at 85% to exercise the warning badge). */
+function buildMockLimits() {
+  return {
+    maxPaymentAmount: 100_0000000,
+    currentPaymentAmount: 85_0000000,
+    rateLimitQuota: 100,
+    currentRateLimitUsage: 60,
+  };
+}
+
 // ── Merchant tier + settlement reporting ─────────────────────────────────────
 
 /** Human-readable messages for known contract / SDK error codes. */
@@ -1264,6 +1418,7 @@ function applyWallet(info) {
   // Refresh data for the newly connected wallet
   fetchRefunds();
   loadMerchantTier(info.account);
+  loadMerchantLimits(info.account);
   refreshSettlementReport();
 }
 
@@ -1571,6 +1726,11 @@ if (savedWallet) {
 // Initial fetch + poll every 30 s
 fetchRefunds();
 setInterval(fetchRefunds, 30_000);
+
+// Load merchant limit usage for the restored wallet, if any
+if (state.wallet && state.wallet.account) {
+  loadMerchantLimits(state.wallet.account);
+}
 
 // ── API key management UI ─────────────────────────────────────────────────────
 (function initApiKeyUi() {
