@@ -32,6 +32,10 @@ pub struct Merchant {
     /// Optional maximum payment amount this merchant will accept. `None` means
     /// no limit is enforced (issue #1592).
     pub max_payment_amount: Option<i128>,
+    /// Optional separate settlement (payout) address. When set, all token
+    /// transfers on payment go to this address instead of `address`
+    /// (issue #1698).
+    pub payout_address: Option<Address>,
 }
 
 /// Per-merchant profile settings that can be configured by the merchant.
@@ -46,6 +50,10 @@ pub struct MerchantProfile {
     /// Merchant-specific refund window in seconds. When `None`, the global
     /// default refund window applies.
     pub refund_window_secs: Option<u64>,
+    /// Optional separate settlement (payout) address for this merchant. When
+    /// set, payment transfers are sent here instead of the merchant's
+    /// registered wallet address (issue #1698).
+    pub payout_address: Option<Address>,
 }
 
 /// Summary entry returned by `get_referral_stats`. Contains the referring
@@ -196,6 +204,10 @@ pub struct PaymentOrder {
     pub memo: String,
     pub tags: Option<Vec<String>>,
     pub platform_fee: i128,
+    /// Optional merchant-supplied external order ID (e.g. Shopify/SAP order
+    /// number) used for lookups via `get_payment_by_external_id`
+    /// (issue #1694).
+    pub external_id: Option<String>,
 }
 
 /// Public, unauthenticated read-only summary of a payment.

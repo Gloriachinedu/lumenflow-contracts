@@ -29,6 +29,8 @@ export interface ProcessPaymentParams {
   amount: number | bigint;
   /** Stellar address of the token (or `native`); must be a valid address. */
   tokenAddress: string;
+  /** Optional external order ID (e.g. Shopify/SAP order reference). */
+  externalId?: string;
 }
 
 /** Parameters accepted by `registerMerchant`. */
@@ -95,11 +97,97 @@ export async function processPayment(
     throw new LumenFlowValidationError('rpc', 'An RPC client is required to process a payment');
   }
 
-  return rpc.submitTransaction({
+  const payload: Record<string, unknown> = {
     orderId: params.orderId,
     amount: params.amount.toString(),
     tokenAddress: params.tokenAddress,
+  };
+  if (params.externalId !== undefined) {
+    payload['externalId'] = params.externalId;
+  }
+
+  return rpc.submitTransaction(payload);
+}
+
+/** Options for `getPaymentByExternalId`. */
+export interface GetPaymentByExternalIdOptions {
+  /** Contract ID to query. */
+  contractId?: string;
+  /** Soroban RPC URL. Defaults to testnet. */
+  serverUrl?: string;
+}
+
+/**
+ * Looks up a payment by the merchant's own external order ID.
+ *
+ * Calls the contract's `get_payment_by_external_id` read-only method, which
+ * resolves the `ExternalIdIndex(merchant, external_id)` secondary index to the
+ * corresponding LumenFlow order ID.
+ *
+ * @param merchant   - Stellar account address of the merchant.
+ * @param externalId - External order ID supplied by the merchant's OMS.
+ * @param options    - Optional configuration (`contractId`, `serverUrl`).
+ * @returns The payment record, or `null` when no payment is indexed.
+ *
+ * @example
+ * ```typescript
+ * import { getPaymentByExternalId } from '@lumenflow/sdk';
+ *
+ * const payment = await getPaymentByExternalId('GABC...merchant', 'SHOPIFY-1001');
+ * ```
+ */
+export async function getPaymentByExternalId(
+  merchant: string,
+  externalId: string,
+  options: GetPaymentByExternalIdOptions = {},
+): Promise<PaymentOrder | null> {
+  const serverUrl = options.serverUrl ?? 'https://soroban-testnet.stellar.org';
+  const contractId = options.contractId;
+
+  if (!contractId) {
+    throw new Error('getPaymentByExternalId: contractId is required');
+  }
+
+  const response = await fetch(serverUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: '1',
+      method: 'simulateTransaction',
+      params: {
+        transaction: {
+          contract_id: contractId,
+          function: 'get_payment_by_external_id',
+          args: [merchant, externalId],
+        },
+      },
+    }),
   });
+
+  if (!response.ok) {
+    throw new Error(
+      `getPaymentByExternalId: RPC request failed with status ${response.status}`,
+    );
+  }
+
+  const body = (await response.json()) as {
+    result?: { retval?: unknown };
+    error?: { message?: string };
+  };
+
+  if (body.error) {
+    throw new Error(
+      `getPaymentByExternalId: ${body.error.message ?? 'RPC error'}`,
+    );
+  }
+
+  const raw = body.result?.retval;
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+
+  return raw as PaymentOrder;
 }
 
 /**

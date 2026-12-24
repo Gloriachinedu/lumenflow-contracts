@@ -209,6 +209,15 @@ pub enum PaymentError {
     /// An escrow with the given ID already exists but with different parameters. Remediation: Use a unique escrow ID, or resubmit with identical parameters to retrieve the existing record.
     ConflictingEscrowId = 116,
 
+    // External ID lookup
+    /// No payment was found for the given merchant and external order ID.
+    /// Remediation: Verify the merchant address and external ID, or look up the payment by its
+    /// LumenFlow order ID instead.
+    ExternalIdNotFound = 120,
+    /// The provided payout address is invalid. Remediation: Provide a valid Stellar address
+    /// distinct from the zero/invalid placeholder values.
+    InvalidPayoutAddress = 121,
+
     // Disputes
     /// The requested dispute was not found. Remediation: Verify the dispute ID (e.g. via
     /// `get_dispute` or by listing disputes for the payment) and ensure the dispute has been
