@@ -733,18 +733,34 @@ pub fn add_payer_payment_id(
 
 pub fn get_refund(env: &Env, refund_id: &String) -> Option<RefundRecord> {
     let key = DataKey::Refund(refund_id.clone());
-    let value = env.storage().persistent().get(&key);
+    let value: Option<RefundRecord> = env.storage().persistent().get(&key);
     if value.is_some() {
         env.storage()
             .persistent()
             .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
     }
-    value
+    // Legacy refund records written before issue #1640 do not carry
+    // `payment_created_at`.  Because the field is `Option<u64>`, Soroban's
+    // deserializer leaves it as `None` for such entries; normalize explicitly
+    // so readers always observe a well-formed record.
+    value.map(|mut record| {
+        if record.payment_created_at.is_none() {
+            record.payment_created_at = None;
+        }
+        record
+    })
 }
 
 pub fn set_refund(env: &Env, refund: &RefundRecord) {
     let key = DataKey::Refund(refund.refund_id.clone());
-    env.storage().persistent().set(&key, refund);
+    // Normalize the optional audit field before persisting so that records
+    // written by older callers (which may leave it unset) remain compatible
+    // with newer readers.
+    let mut normalized = refund.clone();
+    if normalized.payment_created_at.is_none() {
+        normalized.payment_created_at = None;
+    }
+    env.storage().persistent().set(&key, &normalized);
     // Extend TTL to 1 year; the full refund lifecycle (initiate → approve →
     // execute) completes well within this window.
     env.storage()
