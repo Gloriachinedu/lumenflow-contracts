@@ -1575,6 +1575,7 @@ function applyWallet(info) {
   loadMerchantTier(info.account);
   loadMerchantLimits(info.account);
   refreshSettlementReport();
+  loadReferralSummary(info.account);
 }
 
 document.getElementById('connectWallet').addEventListener('click', () =>
@@ -1909,9 +1910,132 @@ if (savedWallet) {
 fetchRefunds();
 setInterval(fetchRefunds, 30_000);
 
+// Initial referral summary load for the restored wallet (if any)
+loadReferralSummary(state.wallet ? state.wallet.account : null);
+
 // Load merchant limit usage for the restored wallet, if any
 if (state.wallet && state.wallet.account) {
   loadMerchantLimits(state.wallet.account);
+}
+
+// ── Merchant referral program summary ─────────────────────────────────────────
+/**
+ * Referral tracking is off-chain only (see issue #1668). The dashboard reads
+ * the referring merchant's referral count and status from the analytics API
+ * and renders it in the referral summary panel. Demo mode falls back to a
+ * static mock payload so the panel is always populated.
+ */
+
+/** Mock referral summary used in demo mode. */
+function buildMockReferralSummary() {
+  return {
+    referralCode: 'LUMEN-DEMO01',
+    referralCount: 3,
+    status: 'active',
+    referredMerchants: [
+      { merchant: 'GDEMO…A1B2', status: 'completed', joinedAt: Date.now() - 86_400_000 * 12 },
+      { merchant: 'GDEMO…C3D4', status: 'pending',   joinedAt: Date.now() - 86_400_000 * 4 },
+      { merchant: 'GDEMO…E5F6', status: 'completed', joinedAt: Date.now() - 86_400_000 * 1 },
+    ],
+  };
+}
+
+/**
+ * Fetches the referral summary for a merchant from the off-chain analytics API.
+ * Falls back to mock data in demo mode.
+ *
+ * @param {string} merchant - Merchant Stellar address.
+ * @returns {Promise<{referralCode:string, referralCount:number, status:string,
+ *                    referredMerchants:Array}>}
+ */
+async function fetchReferralSummary(merchant) {
+  if (DEMO_MODE || !merchant) return buildMockReferralSummary();
+
+  const res = await apiFetch(
+    `/dashboard/merchants/${encodeURIComponent(merchant)}/referrals`
+  );
+  if (!res.ok) throw new Error(`Failed to load referrals (${res.status})`);
+  const data = await res.json();
+  return {
+    referralCode: data.referralCode || data.referral_code || '—',
+    referralCount: Number(data.referralCount != null ? data.referralCount : (data.referral_count || 0)),
+    status: data.status || 'active',
+    referredMerchants: data.referredMerchants || data.referred_merchants || [],
+  };
+}
+
+/**
+ * Renders the referral summary panel.
+ *
+ * @param {{referralCode:string, referralCount:number, status:string,
+ *          referredMerchants:Array}} summary
+ */
+function renderReferralSummary(summary) {
+  const countEl  = document.getElementById('referralCount');
+  const statusEl = document.getElementById('referralStatus');
+  const codeEl   = document.getElementById('referralCode');
+  const listEl   = document.getElementById('referralList');
+  const emptyEl3 = document.getElementById('referralEmpty');
+  if (!countEl && !statusEl && !listEl) return;
+
+  if (countEl)  countEl.textContent  = String(summary.referralCount || 0);
+  if (statusEl) statusEl.textContent = summary.status || '—';
+  if (codeEl)   codeEl.textContent   = summary.referralCode || '—';
+
+  if (!listEl) return;
+  listEl.innerHTML = '';
+
+  const referred = summary.referredMerchants || [];
+  if (!referred.length) {
+    if (emptyEl3) emptyEl3.style.display = 'block';
+    return;
+  }
+  if (emptyEl3) emptyEl3.style.display = 'none';
+
+  referred.forEach(ref => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td title="${ref.merchant || ''}">${shorten(ref.merchant)}</td>
+      <td>${ref.status || '—'}</td>
+      <td>${ref.joinedAt ? new Date(ref.joinedAt).toLocaleDateString() : '—'}</td>
+    `;
+    listEl.appendChild(tr);
+  });
+}
+
+/**
+ * Loads and renders the referral summary for the connected merchant.
+ * Handles loading, error, and empty states without affecting other flows.
+ *
+ * @param {string|null} merchant
+ */
+async function loadReferralSummary(merchant) {
+  const countEl  = document.getElementById('referralCount');
+  const statusEl = document.getElementById('referralStatus');
+  const listEl   = document.getElementById('referralList');
+  const emptyEl3 = document.getElementById('referralEmpty');
+  if (!countEl && !statusEl && !listEl) return;
+
+  if (!merchant && !DEMO_MODE) {
+    if (countEl)  countEl.textContent  = '—';
+    if (statusEl) statusEl.textContent = 'Connect a wallet to view referrals.';
+    if (listEl)   listEl.innerHTML = '';
+    if (emptyEl3) emptyEl3.style.display = 'block';
+    return;
+  }
+
+  if (statusEl) statusEl.textContent = 'Loading…';
+
+  try {
+    const summary = await fetchReferralSummary(merchant);
+    renderReferralSummary(summary);
+  } catch (err) {
+    if (err && (err.status === 401 || err.status === 429)) return; // already surfaced
+    if (countEl)  countEl.textContent  = '—';
+    if (statusEl) statusEl.textContent = 'Referral data unavailable.';
+    if (listEl)   listEl.innerHTML = '';
+    if (emptyEl3) emptyEl3.style.display = 'block';
+  }
 }
 
 // ── API key management UI ─────────────────────────────────────────────────────
