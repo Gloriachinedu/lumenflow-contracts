@@ -14,8 +14,8 @@ use crate::{
     error::PaymentError,
     storage,
     types::{
-        BatchPaymentItem, MerchantCategory, MerchantSuspensionReason, PaymentFilter, PaymentOrder,
-        PaymentStatus, SortField, SortOrder, StatusFilter, SubscriptionStatus,
+        BatchPaymentItem, DisputeStatus, MerchantCategory, MerchantSuspensionReason, PaymentFilter,
+        PaymentOrder, PaymentStatus, SortField, SortOrder, StatusFilter, SubscriptionStatus,
     },
     PaymentProcessingContract, PaymentProcessingContractClient,
 };
@@ -11553,4 +11553,167 @@ fn test_create_escrow_conflicting_parameters_fails() {
     let stored = client.get_escrow(&escrow_id);
     assert_eq!(stored, original);
 }
+// ── list_disputes tests (issue #1666) ─────────────────────────────────────────
+
+/// Non-admin callers must be rejected with Unauthorized.
+#[test]
+fn test_list_disputes_requires_admin() {
+    let (env, client, _admin, _merchant, _payer, _token) = setup_payment_env();
+    let non_admin = Address::generate(&env);
+
+    let result = client.try_list_disputes(&non_admin, &None, &1, &10);
+    assert_eq!(result, Err(Ok(PaymentError::Unauthorized)));
+}
+
+/// With no disputes recorded, the admin receives an empty page with total 0.
+#[test]
+fn test_list_disputes_empty_state() {
+    let (env, client, admin, _merchant, _payer, _token) = setup_payment_env();
+
+    let page = client.list_disputes(&admin, &None, &1, &10);
+    assert_eq!(page.total, 0);
+    assert_eq!(page.disputes.len(), 0);
+}
+
+/// Disputes opened at different timestamps are returned oldest-first.
+#[test]
+fn test_list_disputes_sorted_by_created_at_ascending() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+
+    make_payment(&env, &client, &merchant, &payer, &token, "DSP_ORD_1", 1_000);
+    make_payment(&env, &client, &merchant, &payer, &token, "DSP_ORD_2", 2_000);
+    make_payment(&env, &client, &merchant, &payer, &token, "DSP_ORD_3", 3_000);
+
+    env.ledger().set_timestamp(100);
+    client.initiate_dispute(
+        &payer,
+        &str(&env, "DSP_1"),
+        &str(&env, "DSP_ORD_1"),
+        &str(&env, "first"),
+    );
+
+    env.ledger().set_timestamp(200);
+    client.initiate_dispute(
+        &payer,
+        &str(&env, "DSP_2"),
+        &str(&env, "DSP_ORD_2"),
+        &str(&env, "second"),
+    );
+
+    env.ledger().set_timestamp(300);
+    client.initiate_dispute(
+        &payer,
+        &str(&env, "DSP_3"),
+        &str(&env, "DSP_ORD_3"),
+        &str(&env, "third"),
+    );
+
+    let page = client.list_disputes(&admin, &None, &1, &10);
+    assert_eq!(page.total, 3);
+    assert_eq!(page.disputes.len(), 3);
+    assert_eq!(page.disputes.get(0).unwrap().dispute_id, str(&env, "DSP_1"));
+    assert_eq!(page.disputes.get(1).unwrap().dispute_id, str(&env, "DSP_2"));
+    assert_eq!(page.disputes.get(2).unwrap().dispute_id, str(&env, "DSP_3"));
+    assert!(page.disputes.get(0).unwrap().created_at <= page.disputes.get(1).unwrap().created_at);
+    assert!(page.disputes.get(1).unwrap().created_at <= page.disputes.get(2).unwrap().created_at);
+}
+
+/// Status filtering returns only matching disputes; None returns all.
+#[test]
+fn test_list_disputes_status_filter() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+
+    make_payment(&env, &client, &merchant, &payer, &token, "DSPF_ORD_1", 1_000);
+    make_payment(&env, &client, &merchant, &payer, &token, "DSPF_ORD_2", 2_000);
+
+    env.ledger().set_timestamp(100);
+    client.initiate_dispute(
+        &payer,
+        &str(&env, "DSPF_1"),
+        &str(&env, "DSPF_ORD_1"),
+        &str(&env, "open one"),
+    );
+
+    env.ledger().set_timestamp(200);
+    client.initiate_dispute(
+        &payer,
+        &str(&env, "DSPF_2"),
+        &str(&env, "DSPF_ORD_2"),
+        &str(&env, "to be reviewed"),
+    );
+    client.mark_dispute_under_review(&admin, &str(&env, "DSPF_2"));
+
+    let all = client.list_disputes(&admin, &None, &1, &10);
+    assert_eq!(all.total, 2);
+    assert_eq!(all.disputes.len(), 2);
+
+    let open_only = client.list_disputes(&admin, &Some(DisputeStatus::Open), &1, &10);
+    assert_eq!(open_only.total, 1);
+    assert_eq!(open_only.disputes.len(), 1);
+    assert_eq!(
+        open_only.disputes.get(0).unwrap().dispute_id,
+        str(&env, "DSPF_1")
+    );
+    assert_eq!(
+        open_only.disputes.get(0).unwrap().status,
+        DisputeStatus::Open
+    );
+
+    let review_only = client.list_disputes(&admin, &Some(DisputeStatus::UnderReview), &1, &10);
+    assert_eq!(review_only.total, 1);
+    assert_eq!(
+        review_only.disputes.get(0).unwrap().dispute_id,
+        str(&env, "DSPF_2")
+    );
+}
+
+/// Pagination returns the correct slices and total reflects the filtered count.
+#[test]
+fn test_list_disputes_pagination() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+
+    for i in 0..5u32 {
+        let order_id = format!("DSPP_ORD_{i}");
+        make_payment(&env, &client, &merchant, &payer, &token, &order_id, 1_000);
+        env.ledger().set_timestamp(100 + i as u64 * 10);
+        let dispute_id = format!("DSPP_{i}");
+        client.initiate_dispute(
+            &payer,
+            &str(&env, &dispute_id),
+            &str(&env, &order_id),
+            &str(&env, "dispute"),
+        );
+    }
+
+    let page1 = client.list_disputes(&admin, &None, &1, &2);
+    assert_eq!(page1.total, 5);
+    assert_eq!(page1.disputes.len(), 2);
+    assert_eq!(page1.disputes.get(0).unwrap().dispute_id, str(&env, "DSPP_0"));
+    assert_eq!(page1.disputes.get(1).unwrap().dispute_id, str(&env, "DSPP_1"));
+
+    let page2 = client.list_disputes(&admin, &None, &2, &2);
+    assert_eq!(page2.total, 5);
+    assert_eq!(page2.disputes.len(), 2);
+    assert_eq!(page2.disputes.get(0).unwrap().dispute_id, str(&env, "DSPP_2"));
+    assert_eq!(page2.disputes.get(1).unwrap().dispute_id, str(&env, "DSPP_3"));
+
+    let page3 = client.list_disputes(&admin, &None, &3, &2);
+    assert_eq!(page3.total, 5);
+    assert_eq!(page3.disputes.len(), 1);
+    assert_eq!(page3.disputes.get(0).unwrap().dispute_id, str(&env, "DSPP_4"));
+}
+
+/// Invalid limit (0 or >100) and invalid page (0) must be rejected.
+#[test]
+fn test_list_disputes_invalid_pagination_params() {
+    let (env, client, admin, _merchant, _payer, _token) = setup_payment_env();
+
+    let zero_limit = client.try_list_disputes(&admin, &None, &1, &0);
+    assert_eq!(zero_limit, Err(Ok(PaymentError::InvalidInput)));
+
+    let too_large_limit = client.try_list_disputes(&admin, &None, &1, &101);
+    assert_eq!(too_large_limit, Err(Ok(PaymentError::InvalidInput)));
+
+    let zero_page = client.try_list_disputes(&admin, &None, &0, &10);
+    assert_eq!(zero_page, Err(Ok(PaymentError::InvalidInput)));
 }

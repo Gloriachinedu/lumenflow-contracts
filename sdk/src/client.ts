@@ -7,6 +7,8 @@ feat/sdk-rpc-retry-integration
 import { LumenFlowError } from './errors';
 import { withRetry, RetryConfig, DEFAULT_RETRY_CONFIG } from './retry';
 import { WebhookStatusTracker } from './webhookStatus';
+import { Address } from '@stellar/stellar-sdk';
+import { DisputeStatus, DisputePage } from './types';
 
 /**
  * Delivery status of a webhook event, as returned by
@@ -95,6 +97,49 @@ export class Client {
    */
   getRetryConfig(): RetryConfig {
     return { ...this.retryConfig };
+  }
+
+  /**
+   * List disputes for the admin review queue.
+   *
+   * Admin-only: the contract enforces `require_auth` on `admin`, so the
+   * supplied address must be the contract administrator and must sign the
+   * transaction.
+   *
+   * Results are sorted by `opened_at` ascending (oldest disputes first) so
+   * that the review queue surfaces the longest-waiting cases at the top.
+   *
+   * @param admin - Stellar address of the contract administrator.
+   * @param statusFilter - Optional {@link DisputeStatus} to filter by; pass
+   *   `null` to return disputes in every status.
+   * @param page - Zero-based page index to fetch.
+   * @param limit - Maximum number of {@link DisputeRecord} entries per page.
+   * @returns A Promise resolving to a paginated {@link DisputePage}.
+   * @throws {LumenFlowError} if the caller is not the contract admin.
+   *
+   * @example
+   * const page = await client.listDisputes(
+   *   "GADMIN...",
+   *   DisputeStatus.Open,
+   *   0,
+   *   20,
+   * );
+   * for (const dispute of page.records) {
+   *   console.log(dispute.id, dispute.openedAt);
+   * }
+   */
+  async listDisputes(
+    admin: string,
+    statusFilter: DisputeStatus | null,
+    page: number,
+    limit: number
+  ): Promise<DisputePage> {
+    return await this.invoke("list_disputes", [
+      new Address(admin),
+      statusFilter,
+      page,
+      limit,
+    ]);
   }
 
   /**
