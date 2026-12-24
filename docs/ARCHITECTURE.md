@@ -297,3 +297,76 @@ flowchart TD
 ```
 
 Payment signatures cover the canonical payload described in [`signature-format.md`](signature-format.md). The contract verifies the signature before recording the payment. State-changing calls emit Soroban events; off-chain monitoring and merchant webhook consumers receive those events through the event stream. See [`events-reference.md`](events-reference.md), [`monitoring.md`](monitoring.md), and [`webhook-integration.md`](webhook-integration.md) for event schemas and integration details.
+
+---
+
+## Optional Stellar Turret Integration (Off-Chain Pre-Flight Checks)
+
+Large batch payments (`batch_process_payments`) can require expensive validation — per-item fee computation, merchant limit checks, allowlist lookups, and eligibility rules — that would be costly or exceed Soroban resource limits if performed on-chain for every item. LumenFlow therefore supports an **optional** Stellar Turret integration that performs a pre-flight validation of a batch payment payload off-chain before the transaction is submitted.
+
+The Turret is strictly advisory: it never replaces on-chain enforcement. The contract remains the source of truth and re-validates every item during `batch_process_payments`.
+
+### Configuration
+
+The integration is disabled by default and is configured entirely on the client side (SDK):
+
+| Setting | Description |
+|---|---|
+| `turretEndpoint` | Base URL of the deployed Turret function (e.g. `https://turret.example.com/batch-validate`). When unset, no Turret call is made. |
+| `turretTimeoutMs` | Request timeout for the pre-flight call (default `3000`). |
+| `turretRequired` | When `false` (default), any Turret failure falls back to local validation. When `true`, a Turret failure aborts the batch before submission. |
+
+No contract storage or admin entrypoint is required; the Turret is an off-chain service and is not part of the contract's auth model.
+
+### Request / Response Flow
+
+```mermaid
+sequenceDiagram
+    participant App as Application
+    participant SDK as LumenFlow SDK
+    participant Turret as Stellar Turret
+    participant RPC as Soroban RPC
+    participant Contract as LumenFlow contract
+
+    App->>SDK: validateBatchPayment(items)
+    alt Turret configured
+        SDK->>Turret: POST batch payload (items, merchant, payer)
+        Turret-->>SDK: { valid, errors[], warnings[], estimatedFee }
+        SDK->>SDK: merge Turret result with local validation
+    else Turret not configured
+        SDK->>SDK: local validation only
+    end
+    SDK-->>App: BatchValidationResult
+    App->>SDK: batch_process_payments(items)
+    SDK->>RPC: submit transaction
+    RPC->>Contract: invoke batch_process_payments
+    Contract->>Contract: re-validate every item on-chain
+    Contract-->>RPC: result or PaymentError
+```
+
+1. `validateBatchPayment` serialises the batch payload into the canonical batch format (same fields the contract consumes: `order_id`, `payer`, `merchant`, `amount`, `token`, `memo`).
+2. If `turretEndpoint` is configured, the SDK `POST`s the payload and awaits a JSON response within `turretTimeoutMs`.
+3. The Turret function validates the payload (fee estimation, merchant limit checks, token allowlist, duplicate `order_id` detection, amount bounds) and returns a structured result.
+4. The SDK merges the Turret result with its own local validation and returns a `BatchValidationResult` to the caller.
+5. The caller submits the batch; the contract independently re-validates all items on-chain and rejects the batch with the appropriate `PaymentError` if anything is invalid.
+
+### Fallback to Local / On-Chain Validation
+
+- **Turret not configured** — `validateBatchPayment` performs local validation only (shape checks, positive amounts, duplicate `order_id` detection, string length limits) and returns the same `BatchValidationResult` shape.
+- **Turret unreachable, slow, or returning an error** — when `turretRequired` is `false`, the SDK logs the failure, marks the result `turretUsed: false`, and returns the local validation result. The batch can still be submitted; the contract enforces all rules.
+- **Turret reports invalid items** — the SDK surfaces the Turret's `errors[]` alongside local errors. Submission is left to the caller's discretion; the contract will reject invalid batches regardless.
+- **On-chain validation is always authoritative** — a Turret "valid" response never bypasses contract checks. Any divergence between Turret and contract results is resolved in favour of the contract.
+
+### Failure Modes
+
+| Failure | Behaviour |
+|---|---|
+| Turret endpoint unset | Local validation only; no network call. |
+| DNS / connection error | Treated as Turret unavailable; fallback to local validation unless `turretRequired` is `true`. |
+| Timeout (`turretTimeoutMs` exceeded) | Request aborted; fallback to local validation unless `turretRequired` is `true`. |
+| Non-2xx HTTP status | Treated as Turret unavailable; fallback as above. |
+| Malformed / unparseable JSON response | Treated as Turret unavailable; fallback as above. |
+| Turret returns `valid: false` | Errors surfaced to caller; no automatic abort. |
+| Turret result disagrees with contract | Contract result wins; the transaction reverts with the contract's `PaymentError`. |
+
+Because the Turret is advisory, its availability never affects the correctness or liveness of on-chain payment processing.

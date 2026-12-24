@@ -454,4 +454,74 @@ export interface MerchantNameLookupResult {
   name: string;
   /** Address of the merchant registered under `name`. */
   address: string;
+ * Optional Stellar Turret configuration for off-chain pre-flight checks.
+ *
+ * When `turretEndpoint` is set, the SDK delegates expensive validations
+ * (e.g. large batch payment payloads) to the Turret function instead of
+ * performing them on-chain.
+ */
+export interface TurretConfig {
+  /** Base URL of the Turret function endpoint (e.g. "https://turret.example.com"). */
+  turretEndpoint?: string;
+  /** Request timeout in milliseconds. Defaults to 10000 (10 s). */
+  timeoutMs?: number;
+  /**
+   * When `true`, a Turret failure (network error, timeout, non-2xx response)
+   * falls back to local/on-chain validation instead of throwing.
+   * Defaults to `false`.
+   */
+  fallbackToLocal?: boolean;
+  /** Optional API key sent as the `Authorization: Bearer <key>` header. */
+  apiKey?: string;
+}
+
+/** A single item in a batch payment payload sent to the Turret for validation. */
+export interface TurretBatchPaymentItem {
+  orderId: string;
+  merchantAddress: string;
+  tokenAddress: string;
+  /** Amount as a decimal string to avoid bigint JSON serialization issues. */
+  amount: string;
+  memo: string;
+  /** Base64-encoded signature. */
+  signature: string;
+  /** Base64-encoded merchant public key. */
+  merchantPublicKey: string;
+}
+
+/** Request body sent to the Turret batch payment validation function. */
+export interface TurretBatchPaymentRequest {
+  items: TurretBatchPaymentItem[];
+  /** Optional payer address used for eligibility checks. */
+  payer?: string;
+  /** Optional network passphrase for context-aware validation. */
+  networkPassphrase?: string;
+}
+
+/** Per-item validation issue reported by the Turret. */
+export interface TurretValidationIssue {
+  /** Index of the offending item in the request's `items` array. */
+  index: number;
+  /** Machine-readable issue code (e.g. "INVALID_SIGNATURE", "LIMIT_EXCEEDED"). */
+  code: string;
+  /** Human-readable description of the issue. */
+  message: string;
+}
+
+/** Result of a Turret-based batch payment pre-flight validation. */
+export interface TurretValidationResult {
+  /** `true` when the payload passed all Turret checks. */
+  valid: boolean;
+  /** Individual issues found; empty when `valid` is `true`. */
+  issues: TurretValidationIssue[];
+  /** Total amount across all items, as a decimal string. */
+  totalAmount?: string;
+  /** Estimated fee for processing the batch, as a decimal string. */
+  estimatedFee?: string;
+  /** Identifier of the Turret that produced this result, if reported. */
+  turretId?: string;
+  /** Whether the result came from the Turret or a local fallback. */
+  source: "turret" | "local";
+  /** Round-trip latency of the Turret call in milliseconds, if applicable. */
+  latencyMs?: number;
 }
