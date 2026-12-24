@@ -513,150 +513,294 @@ export async function lfPay(opts) {
 
 ## 7. Shopify Integration
 
-Shopify storefronts can integrate LumenFlow via the **Storefront API** and a custom app.
+LumenFlow ships a packaged Shopify app under [`plugins/shopify/`](../plugins/shopify/). The app registers LumenFlow as a **payment extension** on the Shopify checkout, handles OAuth installation, and updates orders when payments are confirmed on-chain. Merchants can install it directly from the Shopify App Store — no custom code required.
+
+> If you need a bespoke integration instead (e.g. a headless storefront), the same building blocks are available via the Storefront API and Admin API; see the minimal snippet at the end of this section.
 
 ### Architecture
 
 ```
-Shopify Storefront
-     ↓ (Storefront API)
-Your Next.js/Node.js checkout service
+Shopify Checkout
+     ↓ (payment extension: LumenFlow)
+plugins/shopify/ (OAuth app + payment extension)
      ↓ (process_payment_with_signature)
 LumenFlow Soroban contract
-     ↓ (webhook)
-Your webhook endpoint
-     ↓ (Order API)
-Shopify backend (mark order as paid)
+     ↓ (webhook: lumenflow/payment_processed)
+plugins/shopify/ webhook handler
+     ↓ (Admin API: orderMarkAsPaid)
+Shopify backend (order marked as paid)
 ```
 
-### Step 1 — Create a custom Shopify app
+### Plugin structure
 
-1. In your Shopify admin, go to **Apps** → **App and sales channel settings** → **Develop apps**.
-2. Create a new app with these scopes:
-   - `read_orders`, `write_orders` (to fulfil orders)
-   - `read_products` (to display cart items)
-3. Install the app and copy the **Admin API access token**.
+```
+plugins/shopify/
+├── shopify.app.toml            # App config, scopes, webhook subscriptions
+├── package.json
+├── src/
+│   ├── index.js                # App entry point (OAuth + webhook server)
+│   ├── auth.js                 # OAuth install / session token verification
+│   ├── payment-extension.js    # Registers LumenFlow as a payment extension
+│   ├── webhooks.js             # Webhook handler (HMAC verify + idempotency)
+│   └── lumenflow.js            # LumenFlow SDK helpers (signing, order creation)
+├── extensions/
+│   └── lumenflow-payment/      # Checkout UI extension (payment method)
+└── test/
+```
 
-### Step 2 — Storefront API checkout hook
+### Step 1 — Install the app
 
-Use the Shopify Storefront API to retrieve cart details and pass them to your payment backend:
+**From the Shopify App Store (recommended):**
+
+1. In your Shopify admin, go to **Apps** → **LumenFlow Payments** → **Install**.
+2. Approve the requested scopes (`read_orders`, `write_orders`, `read_products`).
+3. Complete the onboarding form with your LumenFlow **merchant API key** and contract settings.
+
+**From source (local development / self-hosted):**
+
+```bash
+cd plugins/shopify
+npm install
+npm run dev        # starts the OAuth + webhook server on http://localhost:3000
+```
+
+Then create a development app in your Shopify Partner dashboard pointing at your tunnel URL (e.g. `https://<your-tunnel>.ngrok.io`) and install it on a development store.
+
+### Step 2 — OAuth setup
+
+The app uses Shopify's OAuth 2.0 flow. On install, Shopify redirects to `/auth/install`, which exchanges the authorization code for an offline Admin API access token and stores it per shop.
 
 ```js
-// lib/shopify-storefront.js
-const STOREFRONT_API = process.env.SHOPIFY_STOREFRONT_API_URL;
-const ACCESS_TOKEN = process.env.SHOPIFY_STOREFRONT_ACCESS_TOKEN;
+// src/auth.js (excerpt)
+import { shopifyApi, LATEST_API_VERSION } from '@shopify/shopify-api';
 
-export async function getCheckout(checkoutId) {
-  const query = `
-    query ($id: ID!) {
-      node(id: $id) {
-        ... on Checkout {
-          id
-          totalPriceV2 { amount currencyCode }
-          lineItems(first: 100) {
-            edges {
-              node {
-                title
-                quantity
-                variant { priceV2 { amount } }
-              }
-            }
+export const shopify = shopifyApi({
+  apiKey: process.env.SHOPIFY_API_KEY,
+  apiSecretKey: process.env.SHOPIFY_API_SECRET,
+  scopes: ['read_orders', 'write_orders', 'read_products'],
+  hostName: process.env.SHOPIFY_APP_URL.replace(/^https?:\/\//, ''),
+  apiVersion: LATEST_API_VERSION,
+  isEmbeddedApp: true,
+});
+```
+
+### Step 3 — Environment variables
+
+```env
+# Shopify app credentials (from your Partner dashboard)
+SHOPIFY_API_KEY=your_api_key
+SHOPIFY_API_SECRET=your_api_secret
+SHOPIFY_APP_URL=https://your-app.example.com
+SHOPIFY_SCOPES=read_orders,write_orders,read_products
+
+# LumenFlow merchant credentials
+LUMENFLOW_MERCHANT_API_KEY=lf_live_...
+LUMENFLOW_MERCHANT_ADDRESS=G...
+LUMENFLOW_MERCHANT_SECRET=S...          # server-side only, never exposed
+
+# LumenFlow contract / network
+LUMENFLOW_CONTRACT_ID=C...
+LUMENFLOW_TOKEN_ADDRESS=G...
+STELLAR_NETWORK_PASSPHRASE="Test SDF Network ; September 2015"
+STELLAR_RPC_URL=https://soroban-testnet.stellar.org
+
+# Webhook verification
+LUMENFLOW_WEBHOOK_SECRET=whsec_...
+```
+
+> **Never expose `LUMENFLOW_MERCHANT_SECRET` or `SHOPIFY_API_SECRET` to the browser.** All signing happens in the app's server process.
+
+### Step 4 — Payment extension registration
+
+The app registers LumenFlow as a payment extension during OAuth install. The extension appears as a payment method on the Shopify checkout and delegates to the LumenFlow payment flow:
+
+```js
+// src/payment-extension.js (excerpt)
+import { shopify } from './auth.js';
+import { createSignedOrder } from './lumenflow.js';
+
+/**
+ * Register LumenFlow as a payment extension for a shop.
+ * Called once during OAuth install.
+ */
+export async function registerPaymentExtension(session) {
+  const client = new shopify.clients.Graphql({ session });
+
+  await client.query({
+    data: {
+      query: `
+        mutation PaymentExtensionCreate($input: PaymentExtensionInput!) {
+          paymentExtensionCreate(input: $input) {
+            paymentExtension { id name }
+            userErrors { field message }
           }
         }
-      }
-    }
-  `;
-
-  const res = await fetch(STOREFRONT_API, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Shopify-Storefront-Access-Token': ACCESS_TOKEN,
+      `,
+      variables: {
+        input: {
+          name: 'LumenFlow',
+          handle: 'lumenflow',
+          callbackUrl: `${process.env.SHOPIFY_APP_URL}/api/payment/create`,
+        },
+      },
     },
-    body: JSON.stringify({ query, variables: { id: checkoutId } }),
+  });
+}
+
+/**
+ * Called by Shopify when the buyer selects LumenFlow at checkout.
+ * Returns the signed LumenFlow order payload for the checkout UI extension.
+ */
+export async function createPayment(session, { orderId, amount, currency }) {
+  const stroops = Math.round(Number(amount) * 1e7);
+  const signed = await createSignedOrder({
+    orderId,
+    amount: stroops,
+    merchantAddress: process.env.LUMENFLOW_MERCHANT_ADDRESS,
   });
 
-  return res.json();
+  return {
+    orderId,
+    amount: stroops,
+    signature: signed.signature,
+    merchantPublicKey: signed.merchantPublicKey,
+    contractId: process.env.LUMENFLOW_CONTRACT_ID,
+    rpcUrl: process.env.STELLAR_RPC_URL,
+  };
 }
 ```
 
-### Step 3 — Custom checkout page with LumenFlow
+The checkout UI extension (`extensions/lumenflow-payment/`) renders the "Pay with LumenFlow" button, connects the buyer's wallet (e.g. Freighter), and submits the signed transaction.
 
-```jsx
-// pages/shopify-checkout.js
-import { useEffect, useState } from 'react';
-import { getCheckout } from '../lib/shopify-storefront';
+### Step 5 — Webhook flow
 
-export default function ShopifyCheckout({ checkoutId }) {
-  const [checkout, setCheckout] = useState(null);
+When LumenFlow confirms a payment on-chain, it POSTs `lumenflow/payment_processed` to the app's webhook endpoint. The handler:
 
-  useEffect(() => {
-    getCheckout(checkoutId).then(setCheckout);
-  }, [checkoutId]);
-
-  async function handlePayWithLumenFlow() {
-    const amount = Math.round(parseFloat(checkout.totalPriceV2.amount) * 1e7); // XLM stroops
-
-    // 1. Get signed order
-    const orderRes = await fetch('/api/create-order', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ amount, merchantAddress: process.env.NEXT_PUBLIC_MERCHANT_ADDRESS }),
-    });
-    const { orderId, signature, merchantPublicKey } = await orderRes.json();
-
-    // 2. Connect wallet + submit payment
-    // (same flow as Next.js §5)
-  }
-
-  return (
-    <div>
-      <h1>Checkout</h1>
-      {checkout && (
-        <>
-          <p>Total: {checkout.totalPriceV2.amount} {checkout.totalPriceV2.currencyCode}</p>
-          <button onClick={handlePayWithLumenFlow}>Pay with LumenFlow</button>
-        </>
-      )}
-    </div>
-  );
-}
-```
-
-### Step 4 — Webhook fulfils the Shopify order
+1. **Verifies the signature** — HMAC-SHA256 over the raw request body using `LUMENFLOW_WEBHOOK_SECRET`, compared with `crypto.timingSafeEqual`.
+2. **Enforces idempotency** — deduplicates on `data.order_id` (and event ID) so retried deliveries never double-update the order.
+3. **Updates the Shopify order** — marks the order as paid via the Admin API (`orderMarkAsPaid`).
 
 ```js
-// pages/api/webhooks/lumenflow.js
-import shopify from '../../lib/shopify-admin';
+// src/webhooks.js (excerpt)
+import crypto from 'crypto';
+import { shopify } from './auth.js';
 
-export default async function handler(req, res) {
-  // ... HMAC verification (see §3) ...
+const seenEvents = new Set(); // replace with a persistent store in production
 
-  const { event, data } = req.body;
+export async function handleLumenFlowWebhook(req, res) {
+  const sig = req.headers['x-lumenflow-signature'];
+  const rawBody = req.rawBody; // raw bytes, not parsed JSON
 
-  if (event === 'lumenflow/payment_processed') {
-    // Mark Shopify order as paid
-    const shopifyOrderId = await getShopifyOrderIdByLFOrderId(data.order_id);
-    await shopify.order.update(shopifyOrderId, {
-      financial_status: 'paid',
-    });
+  const expected = crypto
+    .createHmac('sha256', process.env.LUMENFLOW_WEBHOOK_SECRET)
+    .update(rawBody)
+    .digest('hex');
 
-    // Fulfil the order
-    await shopify.fulfillment.create(shopifyOrderId, {
-      location_id: process.env.SHOPIFY_LOCATION_ID,
-      tracking_number: null,
-      notify_customer: true,
-    });
+  if (
+    !sig ||
+    sig.length !== expected.length ||
+    !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))
+  ) {
+    return res.status(401).json({ error: 'Invalid signature' });
   }
+
+  const { event, data } = JSON.parse(rawBody.toString('utf8'));
+
+  if (event !== 'lumenflow/payment_processed') {
+    return res.status(200).json({ received: true, ignored: true });
+  }
+
+  // Idempotency: skip already-processed events
+  if (seenEvents.has(data.order_id)) {
+    return res.status(200).json({ received: true, duplicate: true });
+  }
+  seenEvents.add(data.order_id);
+
+  // Look up the Shopify order mapped to this LumenFlow order ID
+  const shopifyOrderId = await getShopifyOrderIdByLFOrderId(data.order_id);
+  const session = await shopify.session.getOfflineSession(shopDomainFor(shopifyOrderId));
+
+  const client = new shopify.clients.Graphql({ session });
+  await client.query({
+    data: {
+      query: `
+        mutation OrderMarkAsPaid($input: OrderMarkAsPaidInput!) {
+          orderMarkAsPaid(input: $input) {
+            order { id displayFinancialStatus }
+            userErrors { field message }
+          }
+        }
+      `,
+      variables: { input: { id: shopifyOrderId } },
+    },
+  });
 
   res.status(200).json({ received: true });
 }
 ```
 
-**Shopify-specific notes:**
-- The checkout is created via the Storefront API `checkoutCreate` mutation.
-- After payment confirmation, use the **Admin API** to mark the order paid and fulfilled.
-- Store the mapping between `orderId` (LumenFlow) and `order.id` (Shopify) in your database.
+**Webhook notes:**
+- Store the mapping between `orderId` (LumenFlow) and `order.id` (Shopify) in your database (or the app's session storage) at checkout creation time.
+- Use a persistent idempotency store (e.g. Redis or your DB) in production instead of the in-memory `Set` shown above.
+- Verify the HMAC against the **raw** request body — re-serializing parsed JSON will break the signature.
+- Shopify webhook subscriptions (e.g. `orders/create`, `app/uninstalled`) are declared in `shopify.app.toml` and registered on install.
+
+### Local development and testing
+
+```bash
+cd plugins/shopify
+
+# Install dependencies
+npm install
+
+# Run the app locally (OAuth + webhook server)
+npm run dev
+
+# Expose it to Shopify via a tunnel
+npx ngrok http 3000
+
+# Run unit tests (webhook verification, idempotency, signing)
+npm test
+
+# Lint
+npm run lint
+
+# Build the checkout UI extension
+npm run build
+```
+
+Set `SHOPIFY_APP_URL` to your tunnel URL, then install the app on a Shopify development store from the Partner dashboard.
+
+### Shopify App Store submission notes
+
+Before submitting the app for review, confirm the following:
+
+- **Scopes** — request only the minimum required: `read_orders`, `write_orders`, `read_products`. Justify each scope in the submission form.
+- **Privacy policy** — publish a privacy policy covering order data, merchant credentials, and on-chain payment data; link it in the app listing and `shopify.app.toml`.
+- **Webhook subscriptions** — declare all required webhooks (`orders/create`, `app/uninstalled`, and the LumenFlow payment webhook) in `shopify.app.toml`; the app must handle `app/uninstalled` by cleaning up sessions.
+- **Review checklist** — the app must install cleanly on a fresh development store, complete OAuth without errors, render the payment extension on checkout, and mark orders paid on webhook receipt. Provide reviewer test credentials and a demo store.
+- **Billing / GDPR** — implement the mandatory GDPR webhooks (`customers/data_request`, `customers/redact`, `shop/redact`) required for App Store listing.
+
+### Minimal custom integration (headless storefronts)
+
+If you are not using the packaged app, the core flow is: create a signed LumenFlow order server-side, submit the payment from the storefront, and mark the Shopify order paid when the webhook arrives.
+
+```js
+// Server-side: create a signed LumenFlow order for a Shopify checkout
+import { buildPaymentPayload, signPayload } from './lib/lumenflow';
+
+export function createSignedOrder({ orderId, amount, merchantAddress }) {
+  const payload = buildPaymentPayload(orderId, BigInt(amount), merchantAddress);
+  const { signature, publicKey } = signPayload(payload);
+  return {
+    orderId,
+    signature: Buffer.from(signature).toString('hex'),
+    merchantPublicKey: Buffer.from(publicKey).toString('hex'),
+  };
+}
+```
+
+For the full checkout UI, webhook handler, and Admin API order updates, use the packaged app in [`plugins/shopify/`](../plugins/shopify/) rather than reimplementing them.
 
 ---
 

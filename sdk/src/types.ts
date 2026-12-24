@@ -203,11 +203,27 @@ export interface MultisigPayment {
   createdAt: bigint;
 }
 
+/**
+ * Field used to order a paginated payment history.
+ *
+ * Ordering is deterministic: records with the same `paid_at` or `amount` are
+ * ordered by `order_id`, so a cursor always points at an unambiguous position
+ * and consecutive pages never duplicate or skip a record. See
+ * `docs/adr/ADR-002-cursor-pagination.md`.
+ */
 export enum SortField {
+  /** Order by the payment's `paid_at` timestamp. */
   Date = "Date",
+  /** Order by the payment amount. */
   Amount = "Amount",
 }
 
+/**
+ * Direction applied to a {@link SortField}.
+ *
+ * `Descending` reverses the whole comparator, including the `order_id`
+ * tie-break, so the full sequence is the exact reverse of the ascending one.
+ */
 export enum SortOrder {
   Ascending = "Ascending",
   Descending = "Descending",
@@ -378,4 +394,49 @@ export interface CrossAssetPaymentEvent {
   exchangeRate: number;
   path: string[];
   timestamp: bigint;
+}
+
+/**
+ * A single recipient in a split payment.
+ *
+ * Mirrors the Rust `SplitRecipient` struct used by the `split_payment`
+ * entrypoint.  `amount` is the gross amount allocated to `address` before
+ * any platform fee is deducted.
+ */
+export interface SplitRecipient {
+  address: string;
+  amount: bigint;
+}
+
+/**
+ * Parameters for the `split_payment` contract entrypoint.
+ *
+ * The sum of `recipients[].amount` must equal `total`.  When the fee module
+ * is enabled, the platform fee is deducted from `total` before the remaining
+ * amount is distributed.  All transfers are atomic: either every recipient
+ * is paid or the whole call fails.
+ */
+export interface SplitPaymentParams {
+  /** Total payment amount to distribute across recipients. */
+  total: bigint;
+  /** Recipients and their allocated amounts. */
+  recipients: SplitRecipient[];
+  /** Token used for the payment (e.g. "native" or "CODE:ISSUER"). */
+  token: string;
+  /** Optional memo attached to the payment. */
+  memo?: string;
+}
+
+/**
+ * Result of the `get_merchant_by_name` read-only entrypoint.
+ *
+ * `name` is the normalized (lowercased, trimmed) lookup key that resolved to
+ * `address`.  The contract returns `PaymentError::MerchantNotFound` when no
+ * merchant matches the supplied name.
+ */
+export interface MerchantNameLookupResult {
+  /** Normalized merchant name used for the lookup. */
+  name: string;
+  /** Address of the merchant registered under `name`. */
+  address: string;
 }

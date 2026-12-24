@@ -13,6 +13,8 @@ pub mod invariant_refund;
 mod test;
 #[cfg(test)]
 mod test_error_codes;
+#[cfg(test)]
+mod rate_limit_tests;
 
 use soroban_sdk::{contract, contractimpl, crypto::Hash, token, xdr::ToXdr, Address, Bytes, Env, String, Vec};
 
@@ -4078,9 +4080,17 @@ impl PaymentProcessingContract {
         // "alloc" feature, which re-exports the global allocator for no_std WASM.
         let mut native: alloc::vec::Vec<PaymentOrder> = payments.iter().collect();
         native.sort_unstable_by(|a, b| {
-            let cmp = match sort_field {
+            let primary = match sort_field {
                 SortField::Date => a.paid_at.cmp(&b.paid_at),
                 SortField::Amount => a.amount.cmp(&b.amount),
+            };
+            // Ties are broken on `order_id`, which makes the total order
+            // deterministic: two records with the same date or amount always
+            // come back in the same sequence, so a cursor taken from page N
+            // keeps page N+1 consistent (issue #1720).
+            let cmp = match primary {
+                core::cmp::Ordering::Equal => a.order_id.cmp(&b.order_id),
+                other => other,
             };
             match sort_order {
                 SortOrder::Ascending => cmp,
@@ -4653,6 +4663,81 @@ impl PaymentProcessingContract {
         env.events().publish(
             ("lumenflow", "subscription_charged"),
             (subscription_id, sub.cycles_charged, plan.amount),
+        );
+        Ok(())
+    }
+
+    /// Suspend a subscription while a failed charge is being sorted out.
+    ///
+    /// Only the merchant can suspend, and only an `Active` or `PastDue`
+    /// subscription can be suspended. No billing cycle is charged while the
+    /// subscription is `Suspended`.
+    ///
+    /// # Arguments
+    /// * `caller` - The subscription's merchant. Must sign.
+    /// * `subscription_id` - ID of the subscription to suspend.
+    pub fn suspend_subscription(
+        env: Env,
+        caller: Address,
+        subscription_id: String,
+    ) -> Result<(), PaymentError> {
+        require_not_paused(&env)?;
+        caller.require_auth();
+
+        let mut sub = storage::get_subscription(&env, &subscription_id)
+            .ok_or(PaymentError::SubscriptionNotFound)?;
+        if caller != sub.merchant {
+            return Err(PaymentError::Unauthorized);
+        }
+        if !matches!(
+            sub.status,
+            SubscriptionStatus::Active | SubscriptionStatus::PastDue
+        ) {
+            return Err(PaymentError::SubscriptionNotActive);
+        }
+
+        sub.status = SubscriptionStatus::Suspended;
+        storage::set_subscription(&env, &sub);
+
+        env.events().publish(
+            ("lumenflow", "subscription_suspended"),
+            (subscription_id, sub.merchant, sub.subscriber),
+        );
+        Ok(())
+    }
+
+    /// Resume a suspended subscription.
+    ///
+    /// Returns the subscription to `Active`, so the next billing cycle is
+    /// charged once its due date has passed. Only the merchant can resume, and
+    /// only a `Suspended` subscription can be resumed.
+    ///
+    /// # Arguments
+    /// * `caller` - The subscription's merchant. Must sign.
+    /// * `subscription_id` - ID of the subscription to resume.
+    pub fn resume_subscription(
+        env: Env,
+        caller: Address,
+        subscription_id: String,
+    ) -> Result<(), PaymentError> {
+        require_not_paused(&env)?;
+        caller.require_auth();
+
+        let mut sub = storage::get_subscription(&env, &subscription_id)
+            .ok_or(PaymentError::SubscriptionNotFound)?;
+        if caller != sub.merchant {
+            return Err(PaymentError::Unauthorized);
+        }
+        if !matches!(sub.status, SubscriptionStatus::Suspended) {
+            return Err(PaymentError::SubscriptionNotActive);
+        }
+
+        sub.status = SubscriptionStatus::Active;
+        storage::set_subscription(&env, &sub);
+
+        env.events().publish(
+            ("lumenflow", "subscription_resumed"),
+            (subscription_id, sub.merchant, sub.subscriber),
         );
         Ok(())
     }
