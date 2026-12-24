@@ -3,7 +3,7 @@ module.exports = {
   preset: "ts-jest",
   testEnvironment: "node",
   // Only pick up files tagged for integration
-  roots: ["<rootDir>/tests"],
+  roots: ["<rootDir>/tests", "<rootDir>/src/tests"],
   testMatch: ["**/*.integration.test.ts"],
   // Longer timeout — real network calls can be slow
   testTimeout: 60000,

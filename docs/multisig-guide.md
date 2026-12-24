@@ -108,6 +108,41 @@ The change takes effect immediately for all subsequent calls to `initiate_multis
 
 > **Note:** Raising the limit significantly increases the per-call compute and storage cost. Benchmark your use case on testnet before deploying to mainnet.
 
+## Merchant Commitment
+
+Every multisig payment record stores a `MerchantCommitment` alongside the payment details. The commitment binds the payment to a specific merchant address so that a signature collected for one payment cannot be replayed against a different merchant, even if the `payment_id` is reused.
+
+### Construction
+
+The commitment is derived from the merchant address and the payment identifier. The fields are encoded in a fixed order before hashing so that all parties compute the same value:
+
+1. The `merchant` address, serialized as its raw 32-byte ed25519 public key.
+2. The `payment_id` string, serialized as its UTF-8 bytes prefixed with a 4-byte big-endian length.
+3. The resulting byte buffer is hashed with SHA-256 to produce the 32-byte commitment.
+
+Because the encoding is deterministic, the initiator, signers, and the contract all arrive at the same commitment without exchanging it out of band. The exact byte layout and a worked example are documented in [Signature Format](signature-format.md).
+
+### Storage
+
+`initiate_multisig_payment` computes the commitment from the supplied `merchant_address` and `payment_id` and stores it inside the multisig payment record in contract storage. It is never accepted as a caller-supplied argument, which prevents a malicious initiator from registering a commitment that does not match the merchant they declared. The stored commitment is immutable for the lifetime of the payment record.
+
+### Verification
+
+The commitment is checked at two points in the lifecycle:
+
+- **During signature collection (`sign_multisig_payment`):** the contract recomputes the commitment from the stored payment record and compares it against the commitment embedded in the signed payload. A mismatch is rejected, ensuring the signer approved the same merchant the record points to.
+- **During execution (`execute_multisig_payment`):** the contract re-derives the commitment from the record and confirms it still matches the stored value before releasing funds. This guards against storage corruption or partial writes and guarantees the transfer goes to the committed merchant.
+
+### Example
+
+```rust
+// Compute the commitment for a payment to MERCHANT_ADDR with id "MS_X"
+let commitment = MerchantCommitment::new(&merchant_address, &payment_id);
+// commitment is a 32-byte SHA-256 digest stored on the payment record
+```
+
+See [Signature Format](signature-format.md) for the full payload layout, including where the commitment appears in the signed message.
+
 ## CLI Example
 
 ```bash

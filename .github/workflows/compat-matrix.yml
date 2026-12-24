@@ -3,7 +3,7 @@ name: Compatibility Matrix
 # Validates contract and SDK against multiple Rust toolchain / npm package versions
 # and browser targets documented in sdk/README.md.
 # Runs on PRs and weekly to catch upstream regressions early.
-# Related: issue #1042
+# Related: issue #1042, issue #1664
 on:
   pull_request:
     branches: [main, develop]
@@ -58,6 +58,8 @@ jobs:
             --package lumenflow
 
   # ── SDK npm package version matrix ────────────────────────────────────────
+  # Supported Node.js LTS range: 18, 20, 22 (issue #1664).
+  # Update this matrix when a new Node.js LTS release becomes active.
   sdk-matrix:
     name: SDK – Node ${{ matrix.node }} / tweetnacl ${{ matrix.tweetnacl }}
     runs-on: ubuntu-latest
@@ -66,7 +68,7 @@ jobs:
       matrix:
         include:
           - node: "18"
-            tweetnacl: "1.0.3"   # minimum supported Node.js version (issue #1042)
+            tweetnacl: "1.0.3"   # minimum supported Node.js LTS (issue #1042)
           - node: "20"
             tweetnacl: "1.0.3"   # pinned version (production)
           - node: "22"
@@ -98,6 +100,40 @@ jobs:
 
       - name: Run SDK tests
         run: npm test
+
+  # ── Script compatibility matrix ────────────────────────────────────────────
+  # Validates repository scripts across all supported Node.js LTS versions
+  # (18, 20, 22) – see issue #1664.
+  script-matrix:
+    name: Scripts – Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node:
+          - "18"
+          - "20"
+          - "22"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js ${{ matrix.node }}
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af  # v4.1.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Check i18n locales
+        run: npm run check:i18n
+
+      - name: Check roadmap tracking
+        run: npm run check:roadmap
 
   # ── Browser compatibility matrix ───────────────────────────────────────────
   # Tests the SDK against the documented minimum browser versions using Playwright.

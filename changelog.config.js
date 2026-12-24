@@ -12,15 +12,19 @@ module.exports = {
       const issues = []
 
       // Map type → section title
+      // Required categories (#1684): feat, fix, perf, security
       const TYPE_MAP = {
         feat: '🚀 Features',
         fix: '🐛 Bug Fixes',
-        security: '🔒 Security',
         perf: '⚡ Performance',
+        security: '🔒 Security',
         revert: '⏪ Reverts',
         docs: '📝 Documentation',
         ci: '🤖 CI',
-        build: '🔧 Build'
+        build: '🔧 Build',
+        refactor: '♻️ Refactoring',
+        test: '✅ Tests',
+        chore: '🧹 Chores'
       }
 
       if (!TYPE_MAP[commit.type]) {
@@ -32,7 +36,7 @@ module.exports = {
       // Detect BREAKING CHANGE notes and tag the entry
       if (commit.notes) {
         commit.notes.forEach(note => {
-          if (note.title === 'BREAKING CHANGE') {
+          if (note.title === 'BREAKING CHANGE' || note.title === 'BREAKING-CHANGE') {
             note.title = '⚠ BREAKING CHANGES'
           }
           issues.push(note)
@@ -59,20 +63,25 @@ module.exports = {
     // Group changelog sections by the mapped type string above
     groupBy: 'type',
 
-    // Sort: breaking first, then features, fixes, security, perf, the rest
+    // Sort: breaking first, then features, fixes, performance, security, the rest
     commitGroupsSort: (a, b) => {
       const order = [
         '⚠ BREAKING CHANGES',
         '🚀 Features',
         '🐛 Bug Fixes',
-        '🔒 Security',
         '⚡ Performance',
+        '🔒 Security',
         '⏪ Reverts',
         '📝 Documentation',
         '🤖 CI',
-        '🔧 Build'
+        '🔧 Build',
+        '♻️ Refactoring',
+        '✅ Tests',
+        '🧹 Chores'
       ]
-      return order.indexOf(a.title) - order.indexOf(b.title)
+      const aIndex = order.indexOf(a.title)
+      const bIndex = order.indexOf(b.title)
+      return (aIndex === -1 ? order.length : aIndex) - (bIndex === -1 ? order.length : bIndex)
     },
 
     commitsSort: ['scope', 'subject']

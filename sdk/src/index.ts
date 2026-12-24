@@ -50,3 +50,7 @@ export { processPaymentCrossAsset, buildPathPaymentPayload } from './client';
 // Dispute status query (public-safe dispute record)
 export type { DisputeRecord, PublicDisputeStatus } from './types';
 export { getDispute, toPublicDisputeStatus } from './client';
+
+// Batch payment builder (fluent API)
+export { BatchPaymentBuilder, MAX_BATCH_SIZE } from './batchPaymentBuilder';
+export type { BatchPaymentItem, BatchPaymentBuilderOptions } from './types';
