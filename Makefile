@@ -1,7 +1,7 @@
 NETWORK ?= local
 WASM    := target/wasm32v1-none/release/lumenflow.wasm
 
-.PHONY: build test lint deploy clean help
+.PHONY: build test lint deny deploy clean help
 
 ## build: compile the contract to WASM (release)
 build:
@@ -15,6 +15,10 @@ test:
 lint:
 	cargo fmt --all -- --check
 	cargo clippy --all-targets --all-features -- -D warnings
+
+## deny: check dependency licenses, advisories, bans and sources
+deny:
+	cargo deny check licenses advisories bans sources
 
 ## deploy: build and deploy to NETWORK (default: local)
 deploy: build

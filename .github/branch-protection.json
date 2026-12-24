@@ -12,7 +12,8 @@
       "CI",
       "Coverage",
       "Security Scan",
-      "OpenAPI Validation"
+      "OpenAPI Validation",
+      "Scorecard"
     ]
   },
   "enforce_admins": true,

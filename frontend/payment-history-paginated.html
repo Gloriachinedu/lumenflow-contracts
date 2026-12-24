@@ -277,10 +277,33 @@
       .load-more-btn { display: flex; }
       .spinner { animation: none; }
     }
+
+    /* ── Skip link ─────────────────────────────────────────────────────── */
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 0;
+      z-index: 1000;
+      background: #6c47ff;
+      color: #fff;
+      padding: 0.6rem 1rem;
+      border-radius: 0 0 8px 0;
+      font-size: 0.875rem;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .skip-link:focus {
+      left: 0;
+      outline: 2px solid #1a1a2e;
+      outline-offset: 2px;
+    }
   </style>
 </head>
 <body>
 
+<a class="skip-link" href="#main-content">Skip to main content</a>
+
+<main id="main-content" tabindex="-1">
 <h1>Payment History</h1>
 <p class="subtitle">Browse paginated payment records.</p>
 
@@ -382,6 +405,7 @@
   Loading more payments…
 </div>
 <div id="load-more-sentinel" class="load-more-sentinel" aria-hidden="true"></div>
+</main>
 
 <script type="module">
   import { formatNumber } from './lumenflow-shared.js';
