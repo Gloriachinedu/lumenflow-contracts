@@ -744,26 +744,31 @@ Do **not** open a public issue for security vulnerabilities. See [SECURITY.md](S
 ## Stale Issue and PR Policy
 
 To keep the issue tracker clean and actionable, LumenFlow uses an automated stale bot
-(`.github/workflows/stale.yml`) that runs daily.
+(`.github/workflows/stale.yml`) that runs daily. The same thresholds apply to both
+issues and pull requests.
 
-### Issues
-
-| Threshold | Action |
-|-----------|--------|
-| 60 days with no activity | Labelled `stale` with a comment asking for an update |
-| 14 further days with no activity | Automatically closed with an explanatory comment |
-
-### Pull Requests
+### Thresholds
 
 | Threshold | Action |
 |-----------|--------|
-| 30 days with no activity | Labelled `stale` with a comment asking for an update |
-| 7 further days with no activity | Automatically closed with an explanatory comment |
+| 60 days with no activity | Labelled `stale` with a warning comment asking for an update |
+| 14 further days with no activity (74 days total) | Automatically closed with an explanatory comment |
 
 ### Exemptions
 
-Issues and PRs labelled **`pinned`** or **`security`** are never labelled stale or
-automatically closed.
+Issues and PRs labelled **`pinned`**, **`security`**, or **`roadmap`** are never
+labelled stale or automatically closed.
+
+### Keeping an item active
+
+Any of the following counts as activity and resets the stale timer:
+
+- Posting a comment on the issue or PR
+- Pushing a new commit to the PR branch
+- Removing the `stale` label
+
+The workflow is configured with `remove-stale-when-updated`, so the `stale` label is
+cleared automatically as soon as new activity is detected.
 
 If your issue or PR is closed by the stale bot, feel free to reopen it — there is no
 penalty for reopening work that is still relevant.
