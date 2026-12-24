@@ -15,6 +15,9 @@
  *   async add(token: string, meta?: object): Promise<void>
  *   async get(token: string): Promise<object|null>   // stored record, if any
  *   async size(): Promise<number>          // optional, for observability
+ *   async filterUnseen(tokens: string[]): Promise<string[]>
+ *       // returns the subset of tokens not yet recorded as delivered,
+ *       // preserving input order (used by event replay deduplication)
  *
  * Usage
  * -----
@@ -70,6 +73,17 @@ class MemoryIdempotencyStore {
    */
   async size() {
     return this._records.size;
+  }
+
+  /**
+   * Returns the subset of tokens that have not yet been recorded as
+   * delivered, preserving the order of the input array.
+   * @param {string[]} tokens
+   * @returns {Promise<string[]>}
+   */
+  async filterUnseen(tokens) {
+    if (!Array.isArray(tokens)) return [];
+    return tokens.filter((token) => !this._records.has(token));
   }
 }
 
@@ -164,6 +178,33 @@ class RedisIdempotencyStore {
   async size() {
     const keys = await this._redis.keys(`${this._prefix}*`);
     return keys.length;
+  }
+
+  /**
+   * Returns the subset of tokens that have not yet been recorded as
+   * delivered, preserving the order of the input array.
+   *
+   * Uses a single pipelined EXISTS per token so the round-trip cost is
+   * one network call regardless of batch size.
+   *
+   * @param {string[]} tokens
+   * @returns {Promise<string[]>}
+   */
+  async filterUnseen(tokens) {
+    if (!Array.isArray(tokens) || tokens.length === 0) return [];
+    const pipeline = this._redis.pipeline();
+    for (const token of tokens) {
+      pipeline.exists(this._key(token));
+    }
+    const results = await pipeline.exec();
+    const unseen = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const entry = results[i];
+      // ioredis pipeline entries are [err, result]; tolerate plain values too.
+      const exists = Array.isArray(entry) ? entry[1] : entry;
+      if (exists !== 1) unseen.push(tokens[i]);
+    }
+    return unseen;
   }
 }
 

@@ -11,7 +11,9 @@
         "http://localhost/onboarding.html",
         "http://localhost/payment-history.html",
         "http://localhost/payment-history-paginated.html",
-        "http://localhost/receipt.html"
+        "http://localhost/receipt.html",
+        "http://localhost/dashboard/index.html",
+        "http://localhost/dashboard/merchant-dashboard/index.html"
       ],
       "settings": {
         "chromeFlags": "--no-sandbox --headless"
@@ -46,6 +48,19 @@
                 "minScore": 0.9
               }
             ]
+          }
+        },
+        {
+          "matchingUrlPattern": ".*/dashboard(/.*)?/index\\.html$",
+          "assertions": {
+            "categories:pwa": [
+              "error",
+              {
+                "minScore": 0.9
+              }
+            ],
+            "installable-manifest": "error",
+            "service-worker": "error"
           }
         }
       ],

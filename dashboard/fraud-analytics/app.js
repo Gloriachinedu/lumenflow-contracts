@@ -200,15 +200,32 @@ function shorten(addr) {
 }
 
 function reasonLabel(reason) {
-  const map = { LargePayment: 'Large Payment', RapidRefunds: 'Rapid Refunds', ManyAuthFailures: 'Auth Failures' };
+  const map = {
+    LargePayment: 'Large Payment',
+    RapidRefunds: 'Rapid Refunds',
+    ManyAuthFailures: 'Auth Failures',
+    PAYMENT_VELOCITY_EXCEEDED: 'Payment Velocity Exceeded',
+    HIGH_REFUND_RATE: 'High Refund Rate',
+    RAPID_PAYMENT_REFUND_ROUND_TRIP: 'Rapid Payment-Refund Round Trip',
+  };
   return map[reason] || reason;
 }
 
 function severityClass(reason) {
   if (reason === 'ManyAuthFailures') return 'severity-high';
   if (reason === 'RapidRefunds')     return 'severity-medium';
+  if (reason === 'PAYMENT_VELOCITY_EXCEEDED') return 'severity-high';
+  if (reason === 'RAPID_PAYMENT_REFUND_ROUND_TRIP') return 'severity-high';
+  if (reason === 'HIGH_REFUND_RATE') return 'severity-medium';
   return 'severity-low';
 }
+
+/** Reason codes emitted by the abuse detection rules. */
+const FLAGGED_REASON_CODES = new Set([
+  'PAYMENT_VELOCITY_EXCEEDED',
+  'HIGH_REFUND_RATE',
+  'RAPID_PAYMENT_REFUND_ROUND_TRIP',
+]);
 
 // ── Demo data ─────────────────────────────────────────────────────────────
 
@@ -253,7 +270,44 @@ function getDemoData() {
     { merchant: merchants[3], category: merchantCategories[merchants[3]], paymentsPerHour: 40, avgPerHour: 8.1,  spikeFactor: 4.9 },
   ];
 
-  return { suspiciousEvents, refundRates, largePayments, velocityAnomalies };
+  const flaggedAccounts = [
+    { account: 'GAAZI…CCW', category: merchantCategories[merchants[1]], reasonCode: 'PAYMENT_VELOCITY_EXCEEDED', count: 24, lastSeen: now - 900 },
+    { account: merchants[0], category: merchantCategories[merchants[0]], reasonCode: 'HIGH_REFUND_RATE', count: 38, lastSeen: now - 2400 },
+    { account: 'GDMEX…KPQ', category: merchantCategories[merchants[2]], reasonCode: 'RAPID_PAYMENT_REFUND_ROUND_TRIP', count: 6, lastSeen: now - 5400 },
+  ];
+
+  return { suspiciousEvents, refundRates, largePayments, velocityAnomalies, flaggedAccounts };
+}
+
+/**
+ * Derive flagged accounts from suspicious_activity events that carry an
+ * abuse-detection reason code.  Aggregates per account + reason code.
+ *
+ * @param {Array<{account?: string, merchant?: string, category?: string, reasonCode?: string, reason?: string, ts: number}>} events
+ * @returns {Array<{account: string, category: string, reasonCode: string, count: number, lastSeen: number}>}
+ */
+function deriveFlaggedAccounts(events) {
+  const byKey = new Map();
+  events.forEach(ev => {
+    const reasonCode = ev.reasonCode || ev.reason;
+    if (!FLAGGED_REASON_CODES.has(reasonCode)) return;
+    const account = ev.account || ev.merchant || '—';
+    const key = `${account}|${reasonCode}`;
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.count += 1;
+      existing.lastSeen = Math.max(existing.lastSeen, ev.ts || 0);
+    } else {
+      byKey.set(key, {
+        account,
+        category: ev.category || 'other',
+        reasonCode,
+        count: 1,
+        lastSeen: ev.ts || 0,
+      });
+    }
+  });
+  return [...byKey.values()].sort((a, b) => b.lastSeen - a.lastSeen);
 }
 
 // ── Horizon SSE fetch for suspicious_activity events ─────────────────────
@@ -277,9 +331,11 @@ async function fetchSuspiciousEventsFromHorizon(contractId) {
         id:       r.id || `horizon-${i}`,
         merchant: r.account || r.source_account || '—',
         category: r.merchant_category || 'other',
-        reason:   r.type_code || 'LargePayment',
-        amount:   parseInt(r.amount || 0),
-        ts:       Math.floor(Date.parse(r.created_at) / 1000),
+        reason:     r.type_code || 'LargePayment',
+        reasonCode: r.reason_code || r.reasonCode || undefined,
+        account:    r.account || r.source_account || '—',
+        amount:     parseInt(r.amount || 0),
+        ts:         Math.floor(Date.parse(r.created_at) / 1000),
       }));
   } catch {
     return null; // fall through to demo data
@@ -320,14 +376,17 @@ function renderSuspiciousEvents(allEvents) {
   tableEl.hidden = false;
   announce(`Suspicious activity table updated with ${events.length} event${events.length === 1 ? '' : 's'}.`);
 
-  // Update alert badge for newly seen events
+  // Update alert badge for newly seen events (including flagged accounts)
   const freshIds = events.map(e => e.id).filter(id => !seenEventIds.has(id));
   newAlertCount += freshIds.length;
   freshIds.forEach(id => seenEventIds.add(id));
   sessionStorage.setItem('seen_event_ids', JSON.stringify([...seenEventIds]));
 
-  if (newAlertCount > 0) {
-    alertCount.textContent = newAlertCount;
+  const flaggedCount = (allEvents || []).filter(e => FLAGGED_REASON_CODES.has(e.reasonCode || e.reason)).length;
+  const totalAlerts = newAlertCount + flaggedCount;
+
+  if (totalAlerts > 0) {
+    alertCount.textContent = totalAlerts;
     alertBadge.hidden = false;
   }
 
@@ -435,6 +494,43 @@ function renderVelocityAnomalies(allAnomalies) {
   announce(`Velocity anomalies table updated with ${anomalies.length} anomal${anomalies.length === 1 ? 'y' : 'ies'}.`);
 }
 
+function renderFlaggedAccounts(allAccounts) {
+  const accounts = filterByCategory(allAccounts);
+  const loadEl   = document.getElementById('flagged-loading');
+  const tableEl  = document.getElementById('flagged-table');
+  const emptyEl  = document.getElementById('flagged-empty');
+  const tbody    = document.getElementById('flagged-body');
+  const kpiEl    = document.getElementById('kpi-flagged-accounts');
+
+  if (loadEl) loadEl.hidden = true;
+
+  if (kpiEl) kpiEl.textContent = accounts.length;
+
+  if (!tableEl || !tbody) return;
+
+  if (accounts.length === 0) {
+    if (emptyEl) emptyEl.hidden = false;
+    tableEl.hidden = true;
+    announce('No flagged accounts detected.');
+    return;
+  }
+
+  if (emptyEl) emptyEl.hidden = true;
+  tbody.innerHTML = '';
+  accounts.forEach(a => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td title="${a.account}"><span class="sr-only">Account: </span>${shorten(a.account)}</td>
+      <td class="${severityClass(a.reasonCode)}">${reasonLabel(a.reasonCode)}</td>
+      <td>${a.count.toLocaleString()}</td>
+      <td>${fmtTime(a.lastSeen)}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+  tableEl.hidden = false;
+  announce(`Flagged accounts table updated with ${accounts.length} account${accounts.length === 1 ? '' : 's'}.`);
+}
+
 // ── Category distribution pie chart ───────────────────────────────────────
 
 /**
@@ -506,12 +602,15 @@ async function refresh() {
   refreshBtn.textContent = '↻ Refreshing…';
 
   // Reset loading states
-  ['events-loading','refund-loading','large-loading','velocity-loading'].forEach(id => {
-    document.getElementById(id).hidden = false;
+  ['events-loading','refund-loading','large-loading','velocity-loading','flagged-loading'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.hidden = false;
   });
   ['events-table','events-empty','refund-table','refund-empty',
-   'large-table','large-empty','velocity-table','velocity-empty'].forEach(id => {
-    document.getElementById(id).hidden = true;
+   'large-table','large-empty','velocity-table','velocity-empty',
+   'flagged-table','flagged-empty'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.hidden = true;
   });
 
   let data;
@@ -529,10 +628,16 @@ async function refresh() {
     data = getDemoData();
   }
 
+  const flaggedAccounts = deriveFlaggedAccounts(data.suspiciousEvents || []);
+  const mergedFlagged = flaggedAccounts.length > 0
+    ? flaggedAccounts
+    : (data.flaggedAccounts || []);
+
   renderSuspiciousEvents(data.suspiciousEvents);
   renderRefundRates(data.refundRates);
   renderLargePayments(data.largePayments);
   renderVelocityAnomalies(data.velocityAnomalies);
+  renderFlaggedAccounts(mergedFlagged);
   renderCategoryDistribution(data.suspiciousEvents);
 
   const now = new Date();

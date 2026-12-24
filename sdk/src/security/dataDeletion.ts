@@ -1,3 +1,4 @@
+// DATA: PII - see docs/data-classification.md
 /**
  * Authenticated and authorized data deletion requests (issue #895).
  *

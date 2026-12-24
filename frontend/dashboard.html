@@ -94,6 +94,25 @@
       border: 0;
     }
 
+    /* ── Skip link (WCAG 2.4.1) ──────────────────────────────────────────────── */
+    .skip-link {
+      position: absolute;
+      top: -100px;
+      left: 1rem;
+      z-index: 1000;
+      background: #6c47ff;
+      color: #fff;
+      font-size: 0.875rem;
+      font-weight: 600;
+      padding: 0.6rem 1rem;
+      border-radius: 8px;
+      text-decoration: none;
+      transition: top 0.15s;
+    }
+    .skip-link:focus {
+      top: 1rem;
+    }
+
     /* ── Merchant selector ───────────────────────────────────────────────────── */
     .merchant-bar {
       background: #fff;
@@ -312,6 +331,7 @@
   </style>
 </head>
 <body>
+<a class="skip-link" href="#main-content">Skip to main content</a>
 <div class="container">
   <header>
     <div>
@@ -327,7 +347,7 @@
 
   <div id="mode-banner"></div>
 
-  <main id="main-content">
+  <main id="main-content" tabindex="-1">
     <!-- Merchant address input -->
     <form class="merchant-bar" id="merchant-form" novalidate>
       <div class="field">
@@ -572,6 +592,10 @@
     }
   });
 </script>
+<!-- Global error boundary: catches unhandled errors and promise rejections and
+     renders a recoverable error card with a 'Try again' button. Same-origin so
+     it satisfies the page CSP (script-src 'self'). -->
+<script type="module" src="./error-boundary.js"></script>
 <!-- CSP violation reporter: logs policy violations to the console in development -->
 <script>
   document.addEventListener('securitypolicyviolation', function(e) {
