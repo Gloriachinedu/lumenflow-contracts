@@ -218,6 +218,7 @@ describe('Client', () => {
   });
 
   describe('getDispute', () => {
+  describe('listDisputes', () => {
     const baseConfig: ClientConfig = {
       rpcUrl: 'https://soroban-testnet.stellar.org',
       contractId: 'test-contract-id',
@@ -237,6 +238,23 @@ describe('Client', () => {
         evidence: ['evidence-hash-1'],
         outcome: null,
         created_at: 1700000000,
+      jest.restoreAllMocks();
+    });
+
+    it('should invoke list_disputes with admin, status filter, page and limit', async () => {
+      const client = new Client(baseConfig);
+      const page = {
+        disputes: [
+          {
+            id: 'd-1',
+            payment_id: 'p-1',
+            status: 'Open',
+            opened_at: 100,
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 20,
       };
 
       const invokeSpy = jest
@@ -254,6 +272,39 @@ describe('Client', () => {
     });
 
     it('should propagate DisputeNotFound errors', async () => {
+        .mockResolvedValue(page);
+
+      const result = await client.listDisputes(
+        'GADMINADDRESS',
+        'Open',
+        1,
+        20,
+      );
+
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+      const [method, args] = invokeSpy.mock.calls[0];
+      expect(method).toBe('list_disputes');
+      expect(args).toEqual(['GADMINADDRESS', 'Open', 1, 20]);
+      expect(result).toEqual(page);
+    });
+
+    it('should pass null status filter when omitted', async () => {
+      const client = new Client(baseConfig);
+      const page = { disputes: [], total: 0, page: 1, limit: 10 };
+
+      const invokeSpy = jest
+        .spyOn(client as any, 'executeInvoke')
+        .mockResolvedValue(page);
+
+      const result = await client.listDisputes('GADMINADDRESS', undefined, 1, 10);
+
+      const [method, args] = invokeSpy.mock.calls[0];
+      expect(method).toBe('list_disputes');
+      expect(args).toEqual(['GADMINADDRESS', null, 1, 10]);
+      expect(result).toEqual(page);
+    });
+
+    it('should surface LumenFlowError (Unauthorized) to the caller', async () => {
       const client = new Client(baseConfig);
 
       jest
@@ -291,6 +342,11 @@ describe('Client', () => {
         .mockRejectedValue(new LumenFlowError(3)); // Unauthorized
 
       await expect(client.getDispute('d-3')).rejects.toThrow(LumenFlowError);
+        .mockRejectedValue(new LumenFlowError(1)); // Unauthorized
+
+      await expect(
+        client.listDisputes('GNOTADMIN', 'Open', 1, 20),
+      ).rejects.toThrow(LumenFlowError);
     });
   });
 

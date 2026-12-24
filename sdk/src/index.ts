@@ -42,6 +42,10 @@ export * from "./refundRecovery";
 export type { FeeConfig, SetFeeConfigParams } from './types';
 export { setFeeConfig, getFeeConfig } from './client';
 
+// Dispute listing (admin review queue)
+export type { DisputeStatus, DisputeRecord, DisputePage } from './types';
+export { listDisputes } from './client';
+
 // Cross-asset payment support (Stellar DEX path conversion)
 export type {
   CrossAssetPaymentParams,

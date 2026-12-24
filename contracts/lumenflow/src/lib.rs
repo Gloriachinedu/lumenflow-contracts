@@ -5958,5 +5958,91 @@ impl PaymentProcessingContract {
         };
         let rate_quota = storage::get_rate_limit_per_window(&env);
         (usage, max_amount, rate_count, rate_quota)
+    // ── Dispute listing (Issue #1666) ─────────────────────────────────────────
+
+    /// List disputes for the admin review queue, optionally filtered by status.
+    ///
+    /// Admin only. Returns a paginated list of [`DisputeRecord`]s sorted by
+    /// `opened_at` ascending (oldest first), with ties broken by `dispute_id`.
+    ///
+    /// # Arguments
+    /// * `admin` - Must be the configured administrator. Must sign the call.
+    /// * `status_filter` - Optional [`DisputeStatus`] to restrict results to a
+    ///   single status (e.g. `Some(DisputeStatus::Open)` for the review queue).
+    /// * `page` - Zero-based page index.
+    /// * `limit` - Number of results per page; must be between 1 and 100 inclusive.
+    ///
+    /// # Returns
+    /// A [`DisputePage`] containing the page's disputes, the total number of
+    /// matching disputes after filtering, and the requested `page` and `limit`.
+    /// When the page offset is at or beyond the total, `disputes` is empty.
+    ///
+    /// # Errors
+    /// * [`PaymentError::Unauthorized`] — `admin` is not the configured administrator.
+    /// * [`PaymentError::InvalidInput`] — `limit` is 0 or exceeds 100.
+    pub fn list_disputes(
+        env: Env,
+        admin: Address,
+        status_filter: Option<DisputeStatus>,
+        page: u32,
+        limit: u32,
+    ) -> Result<DisputePage, PaymentError> {
+        require_admin_rate_limited(&env, &admin)?;
+        require_valid_limit(limit)?;
+
+        let all = storage::get_all_disputes(&env);
+
+        // Filter by status when requested.
+        let mut filtered: Vec<DisputeRecord> = Vec::new(&env);
+        for d in all.iter() {
+            let matches = match &status_filter {
+                Some(s) => d.status == *s,
+                None => true,
+            };
+            if matches {
+                filtered.push_back(d);
+            }
+        }
+
+        // Stable insertion sort by `opened_at` ascending, tie-break by `dispute_id`.
+        let len = filtered.len();
+        let mut i: u32 = 1;
+        while i < len {
+            let key = filtered.get(i).unwrap();
+            let mut j = i;
+            while j > 0 {
+                let prev = filtered.get(j - 1).unwrap();
+                let prev_after_key = prev.opened_at > key.opened_at
+                    || (prev.opened_at == key.opened_at && prev.dispute_id > key.dispute_id);
+                if !prev_after_key {
+                    break;
+                }
+                filtered.set(j, &prev);
+                filtered.set(j - 1, &key);
+                j -= 1;
+            }
+            i += 1;
+        }
+
+        let total = filtered.len();
+        let offset = page.saturating_mul(limit);
+        let mut disputes: Vec<DisputeRecord> = Vec::new(&env);
+        if offset < total {
+            let end = offset.saturating_add(limit).min(total);
+            let mut idx = offset;
+            while idx < end {
+                if let Some(d) = filtered.get(idx) {
+                    disputes.push_back(d);
+                }
+                idx += 1;
+            }
+        }
+
+        Ok(DisputePage {
+            disputes,
+            total,
+            page,
+            limit,
+        })
     }
 }

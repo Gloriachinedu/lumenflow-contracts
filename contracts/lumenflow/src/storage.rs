@@ -279,6 +279,8 @@ pub enum DataKey {
     /// Secondary index mapping a normalized (lowercase, trimmed) merchant name
     /// to the merchant's address (issue #1732).
     MerchantNameIndex(String),
+    /// Index of all dispute IDs, used for admin review-queue enumeration.
+    DisputeIds,
 }
 =======
 
@@ -880,6 +882,47 @@ pub fn set_dispute(env: &Env, dispute: &DisputeRecord) {
     env.storage()
         .persistent()
         .extend_ttl(&key, DISPUTE_TTL_LEDGERS, DISPUTE_TTL_LEDGERS);
+
+    // Maintain the dispute ID index so admins can enumerate disputes.
+    // Push only on first insert to avoid duplicates.
+    let mut ids = get_dispute_ids(env);
+    if !ids.contains(&dispute.dispute_id) {
+        if ids.len() < MAX_PAYMENT_IDS_PER_ACCOUNT {
+            ids.push_back(dispute.dispute_id.clone());
+            let index_key = DataKey::DisputeIds;
+            env.storage().persistent().set(&index_key, &ids);
+            env.storage().persistent().extend_ttl(
+                &index_key,
+                DISPUTE_TTL_LEDGERS,
+                DISPUTE_TTL_LEDGERS,
+            );
+        }
+    }
+}
+
+/// Return the list of all dispute IDs recorded in the dispute index.
+pub fn get_dispute_ids(env: &Env) -> Vec<String> {
+    let key = DataKey::DisputeIds;
+    let value = env.storage().persistent().get(&key);
+    if value.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+    }
+    value.unwrap_or(Vec::new(env))
+}
+
+/// Return all dispute records referenced by the dispute index, in index order.
+/// Each record is read via [`get_dispute`], which also extends its TTL.
+pub fn get_all_disputes(env: &Env) -> Vec<DisputeRecord> {
+    let ids = get_dispute_ids(env);
+    let mut disputes = Vec::new(env);
+    for id in ids.iter() {
+        if let Some(dispute) = get_dispute(env, &id) {
+            disputes.push_back(dispute);
+        }
+    }
+    disputes
 }
 
 pub fn remove_refund(env: &Env, refund_id: &String) {

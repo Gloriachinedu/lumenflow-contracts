@@ -132,6 +132,9 @@ pub enum PaymentError {
     InvalidInput = 50,
     /// The requested limit for pagination exceeds the maximum allowed (100). Remediation: Use a limit of 100 or less.
     PaginationLimitExceeded = 51,
+    /// The pagination arguments are invalid (e.g. `page` is zero or `limit` is zero or out of range).
+    /// Remediation: Provide a `page` of at least 1 and a `limit` between 1 and 100.
+    InvalidPage = 57,
     /// The batch operation exceeds the maximum allowed items. Remediation: Reduce the number of items in the batch.
     BatchSizeExceeded = 52,
     /// Two or more items within a single batch_payment call share the same order_id. Remediation: Ensure every order_id in the batch is unique.
