@@ -175,12 +175,84 @@ echo ""
 echo "==> Cleared blue-green-previous-slot.txt"
 echo ""
 
+# ── Automated post-rollback smoke test gate ───────────────────────────────────
+SMOKE_TEST_SCRIPT="$SCRIPT_DIR/smoke_test.sh"
+SMOKE_TEST_TIMEOUT="${SMOKE_TEST_TIMEOUT:-300}"  # 5 minutes
+
+page_oncall() {
+  local reason="$1"
+  echo "🚨 PAGING ON-CALL TEAM: $reason" >&2
+
+  if [[ -n "${SLACK_DEPLOY_WEBHOOK:-}" ]]; then
+    local payload
+    payload=$(printf '{"text":"🚨 Rollback verification FAILED on %s (%s): %s"}' \
+      "$NETWORK" "$SLOT_VARIANT" "$reason")
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsS -X POST -H 'Content-Type: application/json' \
+        -d "$payload" "$SLACK_DEPLOY_WEBHOOK" >/dev/null 2>&1 \
+        || echo "WARNING: failed to send Slack alert." >&2
+    else
+      echo "WARNING: curl not available; cannot send Slack alert." >&2
+    fi
+  fi
+
+  if [[ -n "${PAGERDUTY_ROUTING_KEY:-}" ]]; then
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsS -X POST -H 'Content-Type: application/json' \
+        -d "{\"routing_key\":\"${PAGERDUTY_ROUTING_KEY}\",\"event_action\":\"trigger\",\"payload\":{\"summary\":\"Rollback verification failed on ${NETWORK} (${SLOT_VARIANT}): ${reason}\",\"severity\":\"critical\",\"source\":\"rollback.sh\"}}" \
+        "https://events.pagerduty.com/v2/enqueue" >/dev/null 2>&1 \
+        || echo "WARNING: failed to send PagerDuty alert." >&2
+    else
+      echo "WARNING: curl not available; cannot send PagerDuty alert." >&2
+    fi
+  fi
+
+  if [[ -z "${SLACK_DEPLOY_WEBHOOK:-}" && -z "${PAGERDUTY_ROUTING_KEY:-}" ]]; then
+    echo "WARNING: no alerting channel configured (SLACK_DEPLOY_WEBHOOK / PAGERDUTY_ROUTING_KEY)." >&2
+  fi
+}
+
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo "  Running post-rollback smoke tests (timeout: ${SMOKE_TEST_TIMEOUT}s)"
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo ""
+
+if [[ ! -x "$SMOKE_TEST_SCRIPT" && ! -f "$SMOKE_TEST_SCRIPT" ]]; then
+  page_oncall "smoke_test.sh not found at $SMOKE_TEST_SCRIPT"
+  echo "ERROR: Rollback FAILED — smoke test script missing." >&2
+  exit 1
+fi
+
+SMOKE_EXIT=0
+if command -v timeout >/dev/null 2>&1; then
+  CONTRACT_ID="$SLOT_CONTRACT" NETWORK="$NETWORK" \
+    timeout "$SMOKE_TEST_TIMEOUT" bash "$SMOKE_TEST_SCRIPT" || SMOKE_EXIT=$?
+else
+  CONTRACT_ID="$SLOT_CONTRACT" NETWORK="$NETWORK" \
+    bash "$SMOKE_TEST_SCRIPT" || SMOKE_EXIT=$?
+fi
+
+if [[ "$SMOKE_EXIT" -eq 124 ]]; then
+  page_oncall "smoke tests timed out after ${SMOKE_TEST_TIMEOUT}s"
+  echo "ERROR: Rollback FAILED — smoke tests did not pass within ${SMOKE_TEST_TIMEOUT}s." >&2
+  exit 1
+elif [[ "$SMOKE_EXIT" -ne 0 ]]; then
+  page_oncall "smoke tests exited with code $SMOKE_EXIT"
+  echo "ERROR: Rollback FAILED — smoke tests failed (exit $SMOKE_EXIT)." >&2
+  exit 1
+fi
+
+echo ""
+echo "✅ Post-rollback smoke tests passed."
+echo ""
+
 # ── Post-rollback checklist ───────────────────────────────────────────────────
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "  Post-rollback checklist"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
-echo "  1. Run the smoke test to confirm the restored contract is healthy:"
+echo "  1. Smoke tests passed automatically (see docs/rollback-verification.md)."
+echo "     To re-run manually:"
 echo "     CONTRACT_ID=$SLOT_CONTRACT \\"
 echo "     NETWORK=$NETWORK \\"
 echo "     ./scripts/smoke_test.sh"

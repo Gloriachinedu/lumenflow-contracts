@@ -205,7 +205,49 @@ For the full deletion procedure, see [PRIVACY.md § 5](../PRIVACY.md#5-right-to-
 
 ---
 
+## Production Log Redaction
+
+All production log output is filtered through the redaction layer before it is written to any sink (stdout, log aggregation, monitoring exporter). A leaked private key, webhook secret, or signature in a log line is treated as a critical security incident.
+
+### Canonical sensitive field set
+
+The following field names are redacted wherever they appear in a log record (matching is case-insensitive and ignores `_` / `-` separators):
+
+| Field | Aliases / variants |
+|-------|--------------------|
+| `privateKey` | `private_key`, `secretKey`, `secret_key`, `signingKey`, `signing_key` |
+| `secret` | `webhookSecret`, `webhook_secret`, `clientSecret`, `client_secret`, `apiSecret`, `api_secret` |
+| `signature` | `sig`, `x-signature`, `x_signature`, `hmac` |
+| `authorization` | `auth`, `authHeader`, `auth_header`, `x-api-key`, `x_api_key`, `apiKey`, `api_key` |
+| `password` | `passwd`, `pwd`, `passphrase` |
+
+### Redaction placeholder
+
+Every redacted value is replaced with the literal string `[REDACTED]`. The placeholder is never truncated, hashed, or partially masked — the original value must not be recoverable from the log line.
+
+### Recursive sanitization behaviour
+
+Redaction is applied recursively to the entire log record before serialization:
+
+- **Nested objects** — every key at any depth is checked against the sensitive field set; matching values are replaced with `[REDACTED]`.
+- **Arrays** — each element is sanitized recursively, so secrets inside arrays of objects (e.g. `headers: [{ name, value }]`) are redacted.
+- **Headers** — HTTP header maps are sanitized key-by-key; `authorization`, `x-api-key`, and `x-signature` are always redacted regardless of casing.
+- **Strings** — free-form log messages are scanned for inline `key=value` / `key: value` patterns and JSON fragments; the value portion of any sensitive key is replaced with `[REDACTED]` while the surrounding message is preserved.
+- **Cycles and depth** — recursive traversal is depth-limited and cycle-safe so sanitization can never throw or hang on malformed input.
+
+### Shared rules across components
+
+The SDK and the monitoring exporter implement the same rule set and must be kept in sync:
+
+- `sdk/src/security/logRedaction.ts` — canonical field set, placeholder, and recursive sanitizer used by the webhook relay, event poller, and all SDK logging.
+- `monitoring/exporter/redact.py` — Python equivalent applied to exporter log lines and metric labels before emission.
+
+Any change to the sensitive field set or placeholder must be made in both implementations and covered by the integration test that injects a secret-bearing log line and asserts it is redacted in the output.
+
+---
+
 ## Access Control by Data Tier
+=======
 
 | Tier | Read access | Write / update access | Delete / anonymise access |
 |------|-------------|----------------------|--------------------------|
@@ -225,6 +267,32 @@ For the complete permission matrix, see [docs/access-control.md](access-control.
 - **Off-chain systems that index Horizon events** must apply their own retention and deletion policies to comply with GDPR and equivalent regulations. LumenFlow's on-contract deletion procedure does not extend to off-chain copies. Off-chain payer data (nonce stores, payer index caches, receipts, logs) must be deleted within 30 days of a valid erasure request via `sdk/src/security/dataDeletion.ts`, with each deletion confirmed by an audit log entry.
 - **Replay script output** (`replay-db-*.sqlite`, `replay-output-*.csv`) contains pseudonymous identifiers. Delete these files after use or store them in a secure, access-controlled location.
 - **Test data:** Never use real personal data in test environments. Use generated/synthetic merchant profiles when testing against local or testnet deployments.
+
+---
+
+## Tagged Source Files (PII)
+
+Source files that read, write, transmit, or otherwise handle personal or pseudonymous data must carry the following comment near the top of the file:
+
+```ts
+// DATA: PII - see docs/data-classification.md
+```
+
+The tag signals to developers and reviewers that the file requires extra scrutiny for data protection compliance (minimisation, retention, redaction, and erasure). Any file carrying the tag must also have a reviewer entry in `CODEOWNERS`; the CI lint step fails the build if a tagged file is not covered by a `CODEOWNERS` rule.
+
+The following source files are currently tagged:
+
+| File | Data handled |
+|------|--------------|
+| `sdk/src/security/dataDeletion.ts` | Off-chain payer data erasure workflow (Tier 2 / Tier 3) |
+| `sdk/src/security/dataEncryption.ts` | Encryption of stored personal data (Tier 1 / Tier 2) |
+| `sdk/src/security/fieldMinimization.ts` | Minimisation of personal data fields (Tier 1 / Tier 3) |
+| `sdk/src/security/logRedaction.ts` | Redaction of payer identifiers in logs (Tier 2) |
+| `frontend/payment-history.js` | Payer and merchant addresses, memos (Tier 2 / Tier 3) |
+| `frontend/receipt.js` | Receipt rendering with payer/merchant identifiers (Tier 2 / Tier 3) |
+| `webhook/webhook-server.js` | Webhook payloads containing payer and merchant data (Tier 2 / Tier 3) |
+
+When adding a new file that handles PII, add the tag comment, ensure a matching `CODEOWNERS` entry exists, and add the file to the table above.
 
 ---
 

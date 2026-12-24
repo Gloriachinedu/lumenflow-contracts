@@ -68,10 +68,27 @@ hourly up to 24h total. After the budget is exhausted the event is marked
 - Latency is measured from server-side timestamps only; client clocks are not
   trusted.
 - SLIs are emitted as histograms and counters via the existing metrics pipeline
-  (`payment_confirmation_latency_seconds`, `webhook_delivery_latency_seconds`,
-  `webhook_delivery_attempts_total{result}`).
-- A dashboard panel and a burn-rate alert (2% budget in 1h, or 5% in 6h) are
-  added per [monitoring.md](monitoring.md).
+  (`lumenflow_payment_confirmation_latency_seconds`,
+  `webhook_delivery_latency_seconds`, `webhook_delivery_attempts_total{result}`).
+- Payment confirmation latency is recorded as the Prometheus histogram
+  `lumenflow_payment_confirmation_latency_seconds` (bucketed in seconds), with
+  the p99 computed over a rolling window from its `_bucket` series.
+- A Grafana **Payment Confirmation SLO** panel is included on the main
+  dashboard, showing p50/p95/p99 confirmation latency, the SLO target line, and
+  current error-budget consumption.
+- Alerts are defined per [monitoring.md](monitoring.md) and routed to the
+  on-call operations channel:
+
+| Alert | Condition | Severity |
+|---|---|---|
+| Payment confirmation latency SLO breach | p99 of `lumenflow_payment_confirmation_latency_seconds` > 10 s for 5 consecutive minutes | High (pages on-call) |
+| Payment confirmation error-budget burn rate | Burn rate ≥ 2× the sustainable rate over a 1-hour window | High (pages on-call) |
+
+- The latency alert fires only after the 5-minute `for` duration is sustained, so
+  transient spikes do not page; the burn-rate alert complements it by catching
+  slow, sustained degradation that never trips the absolute p99 threshold.
+- Alert annotations link to the Grafana SLO panel and to this document.
+=======
 
 ---
 
