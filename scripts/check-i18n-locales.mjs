@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Resolve paths via fileURLToPath for Node.js 18 compatibility
+// (import.meta.dirname is only available from Node.js 20.11+).
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const localeDirectory = path.resolve(scriptDirectory, "../frontend/locales");
 const localeCodes = ["en", "es", "pt"];

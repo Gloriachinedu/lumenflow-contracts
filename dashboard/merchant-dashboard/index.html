@@ -3,17 +3,30 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="description" content="Merchant dashboard for managing refunds, payment links, settlements, and tier progress." />
+  <meta name="theme-color" content="#6c47ff" />
   <title>Merchant Dashboard — Refunds</title>
+  <link rel="manifest" href="/dashboard/manifest.json" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <!-- Apply stored theme before first paint to prevent flash of unstyled content -->
   <script>
     (function () {
-      const stored = localStorage.getItem('lumenflow_theme');
-      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      if (stored === 'dark' || (!stored && prefersDark)) {
-        document.documentElement.setAttribute('data-theme', 'dark');
-      } else if (stored === 'light') {
-        document.documentElement.setAttribute('data-theme', 'light');
+      var theme = null;
+      try {
+        theme = localStorage.getItem('lumenflow_theme');
+      } catch (e) {
+        theme = null;
       }
+      if (theme !== 'dark' && theme !== 'light') {
+        var prefersDark = false;
+        try {
+          prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        } catch (e) {
+          prefersDark = false;
+        }
+        theme = prefersDark ? 'dark' : 'light';
+      }
+      document.documentElement.setAttribute('data-theme', theme);
     })();
   </script>
   <link rel="stylesheet" href="../shared.css" />
@@ -28,7 +41,7 @@
   ></script>
 </head>
 <body>
-  <a href="#content" class="skip-link">Skip to content</a>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
   <header class="site-header">
     <h1 id="pageTitle">Merchant Refunds</h1>
     <div style="display:flex;align-items:center;gap:12px">
@@ -38,7 +51,7 @@
     </div>
   </header>
 
-  <main>
+  <main id="main-content" tabindex="-1">
     <section class="controls">
       <button id="exportCsv">Export CSV</button>
     </section>
@@ -214,6 +227,41 @@
           ></div>
         </div>
         <p id="tier-note" class="tier-note"></p>
+      </div>
+    </section>
+
+    <!-- ── Limit Usage (Issue #1649) ──────────────────────────────────────── -->
+    <section id="limit-section" aria-labelledby="limit-heading">
+      <h2 id="limit-heading">Payment Limit Usage</h2>
+      <p class="section-desc">Track your current usage against your configured payment limit.</p>
+      <div class="limit-panel" role="status" aria-live="polite">
+        <div class="limit-current">
+          <span class="limit-label">Current usage</span>
+          <span id="limit-usage-value" class="limit-value">—</span>
+        </div>
+        <div class="limit-max">
+          <span class="limit-label">Configured limit</span>
+          <span id="limit-max-value" class="limit-value">—</span>
+        </div>
+        <div class="limit-percent">
+          <span class="limit-label">Usage</span>
+          <span id="limit-percent-value" class="limit-value">—</span>
+        </div>
+        <div class="limit-progress-wrapper">
+          <div
+            id="limit-progress"
+            class="limit-progress"
+            role="progressbar"
+            aria-label="Usage toward configured payment limit"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+          ></div>
+        </div>
+        <span id="limit-warning-badge" class="limit-warning-badge" role="alert" hidden>
+          ⚠ Approaching limit
+        </span>
+        <p id="limit-note" class="limit-note"></p>
       </div>
     </section>
 

@@ -402,6 +402,160 @@ function showError(msg) {
   banner._timer = setTimeout(() => { banner.style.display = 'none'; }, 8000);
 }
 
+// ── Merchant limit usage ──────────────────────────────────────────────────────
+
+/** Usage percentage at or above which the warning badge is shown. */
+const LIMIT_WARNING_THRESHOLD_PCT = 80;
+
+/**
+ * Fetches the merchant's configured limits and current usage.
+ * Calls `GET /dashboard/merchants/:merchant/limits`.
+ *
+ * @param {string} merchant
+ * @returns {Promise<{maxPaymentAmount?:string|number, currentPaymentAmount?:string|number,
+ *                    rateLimitQuota?:string|number, currentRateLimitUsage?:string|number}|null>}
+ */
+async function fetchMerchantLimits(merchant) {
+  if (!merchant) return null;
+  const res = await apiFetch(
+    `/dashboard/merchants/${encodeURIComponent(merchant)}/limits`
+  );
+  if (!res.ok) throw new Error(`Failed to load merchant limits (${res.status})`);
+  return res.json();
+}
+
+/**
+ * Computes a usage percentage, clamped to [0, 100].
+ * Returns null when the limit is missing or non-positive.
+ *
+ * @param {number} used
+ * @param {number} limit
+ * @returns {number|null}
+ */
+function computeUsagePct(used, limit) {
+  if (!isFinite(used) || !isFinite(limit) || limit <= 0) return null;
+  return Math.max(0, Math.min(100, (used / limit) * 100));
+}
+
+/**
+ * Renders the merchant's current usage vs. configured limits, showing a
+ * warning badge when usage reaches or exceeds 80% of a limit.
+ *
+ * @param {{maxPaymentAmount?:string|number, currentPaymentAmount?:string|number,
+ *          rateLimitQuota?:string|number, currentRateLimitUsage?:string|number}|null} limits
+ */
+function renderMerchantLimits(limits) {
+  const container = document.getElementById('limitUsage');
+  if (!container) return;
+
+  if (!limits) {
+    container.innerHTML = '<span class="limit-unavailable">Limit usage unavailable.</span>';
+    return;
+  }
+
+  const entries = [];
+
+  if (limits.maxPaymentAmount != null) {
+    const used  = Number(limits.currentPaymentAmount || 0);
+    const limit = Number(limits.maxPaymentAmount);
+    entries.push({
+      label: 'Payment amount',
+      used,
+      limit,
+      pct: computeUsagePct(used, limit),
+      format: v => formatAmount(v, 'native'),
+    });
+  }
+
+  if (limits.rateLimitQuota != null) {
+    const used  = Number(limits.currentRateLimitUsage || 0);
+    const limit = Number(limits.rateLimitQuota);
+    entries.push({
+      label: 'Rate limit quota',
+      used,
+      limit,
+      pct: computeUsagePct(used, limit),
+      format: v => `${v.toLocaleString()} req`,
+    });
+  }
+
+  if (!entries.length) {
+    container.innerHTML = '<span class="limit-unavailable">No limits configured.</span>';
+    return;
+  }
+
+  container.innerHTML = '';
+  entries.forEach(entry => {
+    const row = document.createElement('div');
+    row.className = 'limit-row';
+
+    const pct = entry.pct;
+    const warn = pct != null && pct >= LIMIT_WARNING_THRESHOLD_PCT;
+
+    const label = document.createElement('span');
+    label.className = 'limit-label';
+    label.textContent = entry.label;
+
+    const value = document.createElement('span');
+    value.className = 'limit-value';
+    value.textContent = pct != null
+      ? `${entry.format(entry.used)} / ${entry.format(entry.limit)} (${pct.toFixed(1)}%)`
+      : `${entry.format(entry.used)} / —`;
+
+    row.appendChild(label);
+    row.appendChild(value);
+
+    if (warn) {
+      const badge = document.createElement('span');
+      badge.className = 'limit-warning-badge';
+      badge.setAttribute('role', 'status');
+      badge.textContent = '⚠ Approaching limit';
+      row.appendChild(badge);
+    }
+
+    container.appendChild(row);
+  });
+}
+
+/**
+ * Loads and renders merchant limit usage for the given merchant address.
+ * Falls back gracefully when limit data is unavailable.
+ *
+ * @param {string} merchant
+ */
+async function loadMerchantLimits(merchant) {
+  const container = document.getElementById('limitUsage');
+  if (!container) return;
+
+  if (DEMO_MODE || !state.client) {
+    renderMerchantLimits(buildMockLimits());
+    return;
+  }
+
+  if (!merchant) {
+    renderMerchantLimits(null);
+    return;
+  }
+
+  try {
+    const limits = await fetchMerchantLimits(merchant);
+    renderMerchantLimits(limits);
+  } catch (err) {
+    if (err && (err.status === 401 || err.status === 429)) return; // already surfaced
+    renderMerchantLimits(null);
+  }
+}
+
+/** Mock limit payload for demo mode (usage at 85% to exercise the warning badge). */
+function buildMockLimits() {
+  return {
+    maxPaymentAmount: 100_0000000,
+    currentPaymentAmount: 85_0000000,
+    rateLimitQuota: 100,
+    currentRateLimitUsage: 60,
+  };
+}
+
 // ── Merchant tier + settlement reporting ─────────────────────────────────────
 
 /** Human-readable messages for known contract / SDK error codes. */
@@ -1419,6 +1573,7 @@ function applyWallet(info) {
   // Refresh data for the newly connected wallet
   fetchRefunds();
   loadMerchantTier(info.account);
+  loadMerchantLimits(info.account);
   refreshSettlementReport();
 }
 
@@ -1557,28 +1712,64 @@ if (saved) {
 }
 
 // ── Dark mode ─────────────────────────────────────────────────────────────────
-function applyTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme);
-  localStorage.setItem('lumenflow_theme', theme);
-  const btn = document.getElementById('themeToggle');
-  if (btn) {
-    btn.textContent = theme === 'dark' ? '☀️ Light' : '🌙 Dark';
-    btn.setAttribute('aria-label', theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
-    btn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+const THEME_STORAGE_KEY = 'lumenflow_theme';
+
+/** Returns the stored manual theme override, or null when none exists. */
+function getStoredTheme() {
+  try {
+    const value = localStorage.getItem(THEME_STORAGE_KEY);
+    return value === 'dark' || value === 'light' ? value : null;
+  } catch {
+    return null;
   }
+}
+
+/** Updates the toggle button's label, aria-label and aria-pressed state. */
+function syncThemeToggleButton(theme) {
+  const btn = document.getElementById('themeToggle');
+  if (!btn) return;
+  btn.textContent = theme === 'dark' ? '☀️ Light' : '🌙 Dark';
+  btn.setAttribute('aria-label', theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
+  btn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+}
+
+/**
+ * Applies a theme to the document. When `persist` is true the choice is saved
+ * as a manual override in localStorage.
+ */
+function applyTheme(theme, persist = true) {
+  const resolved = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', resolved);
+  if (persist) {
+    try { localStorage.setItem(THEME_STORAGE_KEY, resolved); } catch { /* ignore */ }
+  }
+  syncThemeToggleButton(resolved);
 }
 
 const themeToggleBtn = document.getElementById('themeToggle');
 if (themeToggleBtn) {
   themeToggleBtn.addEventListener('click', () => {
     const current = document.documentElement.getAttribute('data-theme') || 'light';
-    applyTheme(current === 'dark' ? 'light' : 'dark');
+    applyTheme(current === 'dark' ? 'light' : 'dark', true);
   });
-  const initialTheme = document.documentElement.getAttribute('data-theme') || 'light';
-  themeToggleBtn.textContent = initialTheme === 'dark' ? '☀️ Light' : '🌙 Dark';
-  themeToggleBtn.setAttribute('aria-label', initialTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
-  themeToggleBtn.setAttribute('aria-pressed', initialTheme === 'dark' ? 'true' : 'false');
+  // Initialise button state from the current data-theme attribute
+  syncThemeToggleButton(document.documentElement.getAttribute('data-theme') || 'light');
 }
+
+// Follow system preference changes only when the user has not manually chosen.
+(function initSystemThemeSync() {
+  if (typeof window.matchMedia !== 'function') return;
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  const onChange = (e) => {
+    if (getStoredTheme()) return; // manual override wins
+    applyTheme(e.matches ? 'dark' : 'light', false);
+  };
+  if (typeof mq.addEventListener === 'function') {
+    mq.addEventListener('change', onChange);
+  } else if (typeof mq.addListener === 'function') {
+    mq.addListener(onChange);
+  }
+})();
 
 // ── Health badge ──────────────────────────────────────────────────────────────
 /**
@@ -1602,15 +1793,17 @@ function renderHealthBadge(health) {
   const known = deps.filter(([, dep]) => dep && typeof dep.ok === 'boolean');
   const allOk = known.length === deps.length && known.every(([, dep]) => dep.ok);
 
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+
   let label = 'Unknown';
-  let color = '#6c757d';
+  let color = isDark ? '#adb5bd' : '#6c757d';
   if (known.length) {
     if (allOk) {
       label = 'Healthy';
-      color = '#1a7f37';
+      color = isDark ? '#75d69c' : '#1a7f37';
     } else {
       label = 'Degraded';
-      color = '#b02a37';
+      color = isDark ? '#ff8a95' : '#b02a37';
     }
   }
 
@@ -1653,8 +1846,8 @@ setInterval(refreshHealth, HEALTH_POLL_INTERVAL_MS);
     'position:sticky', 'top:0', 'z-index:1000',
     'padding:0.4rem 1rem', 'font-size:0.8rem', 'font-weight:600', 'text-align:center',
     DEMO_MODE
-      ? 'background:#fff3cd;color:#856404;'
-      : 'background:#d1f3e0;color:#1a5e37;',
+      ? 'background:var(--lf-banner-demo-bg, #fff3cd);color:var(--lf-banner-demo-fg, #856404);'
+      : 'background:var(--lf-banner-live-bg, #d1f3e0);color:var(--lf-banner-live-fg, #1a5e37);',
   ].join(';');
   banner.textContent = DEMO_MODE
     ? '⚠ Demo mode – displaying mock data. Set LUMENFLOW_CONTRACT_ID to connect to a live contract.'
@@ -1664,6 +1857,33 @@ setInterval(refreshHealth, HEALTH_POLL_INTERVAL_MS);
 
 // ── Accessibility: ensure the live region exists on load ─────────────────────
 announce('Merchant dashboard loaded');
+
+// ── PWA: service worker registration + install prompt capture ────────────────
+(function registerDashboardServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+
+  const register = () => {
+    try {
+      navigator.serviceWorker
+        .register('/dashboard/sw.js', { scope: '/dashboard/' })
+        .catch((err) => console.warn('Dashboard service worker registration failed:', err));
+    } catch (err) {
+      console.warn('Dashboard service worker registration failed:', err);
+    }
+  };
+
+  if (document.readyState === 'complete') {
+    register();
+  } else {
+    window.addEventListener('load', register, { once: true });
+  }
+})();
+
+// Capture the install prompt for a future install button (no UI added here).
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  window.__lumenflowInstallPrompt = e;
+});
 
 // ── Initialise ────────────────────────────────────────────────────────────────
 
@@ -1688,6 +1908,11 @@ if (savedWallet) {
 // Initial fetch + poll every 30 s
 fetchRefunds();
 setInterval(fetchRefunds, 30_000);
+
+// Load merchant limit usage for the restored wallet, if any
+if (state.wallet && state.wallet.account) {
+  loadMerchantLimits(state.wallet.account);
+}
 
 // ── API key management UI ─────────────────────────────────────────────────────
 (function initApiKeyUi() {

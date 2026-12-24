@@ -25,7 +25,7 @@ import {
   idempotencyKey,
 } from '../webhookRelay';
 import { Logger, LogLevel } from '../logging';
-import { redact } from '../logRedaction';
+import { redactLogData } from '../security/logRedaction';
 
 const noSleep = () => Promise.resolve();
 
@@ -353,13 +353,43 @@ describe('WebhookRelay — structured logging', () => {
   });
 
   it('uses logRedaction to redact raw payloads before logging', () => {
-    const redacted = redact({
+    const redacted = redactLogData({
       private_key: 'SABCDEFGHIJKLMNOPQRSTUVWXYZ234567',
       payload: { amount: 1000 },
     }) as Record<string, unknown>;
 
     expect(redacted.private_key).toBe('[REDACTED]');
     expect(JSON.stringify(redacted)).not.toContain('SABCDEFGHIJKLMNOPQRSTUVWXYZ234567');
+  });
+
+  it('redacts all sensitive fields (privateKey, secret, signature, authorization, password) in log output', async () => {
+    const { fn } = scriptedWebhook([], 200);
+    const { logger, lines } = captureLogger();
+    const relay = new WebhookRelay({ deliver: fn, sleep: noSleep, logger });
+
+    const secrets = {
+      privateKey: 'SABCDEFGHIJKLMNOPQRSTUVWXYZ234567',
+      secret: 'super-secret-value',
+      signature: 'sig-abcdef123456',
+      authorization: 'Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
+      password: 'hunter2-password',
+    };
+
+    await relay.relay(
+      event({
+        value: {
+          order_id: 'ORDER-1',
+          ...secrets,
+        },
+      }),
+      { correlationId: 'corr-redact-all' },
+    );
+
+    const serialised = JSON.stringify(lines);
+    for (const raw of Object.values(secrets)) {
+      expect(serialised).not.toContain(raw);
+    }
+    expect(serialised).toContain('[REDACTED]');
   });
 });
 
@@ -474,5 +504,213 @@ describe('WebhookRelay — optional CSRF token propagation', () => {
     for (const headers of headersPerCall) {
       expect(headers?.['x-csrf-token']).toBe('csrf-token-retry');
     }
+  });
+});
+
+describe('WebhookRelay — idempotent event replay (issue #1638)', () => {
+  const HOUR = 60 * 60 * 1000;
+  const TEN_MINUTES = 10 * 60 * 1000;
+
+  function replayEvent(pagingToken: string, timestamp: number): RelayEvent {
+    return event({
+      pagingToken,
+      id: `evt-${pagingToken}`,
+      timestamp,
+    });
+  }
+
+  it('rejects a replay request without an API key', async () => {
+    const { fn } = scriptedWebhook([], 200);
+    const relay = new WebhookRelay({ deliver: fn, sleep: noSleep });
+
+    await expect(
+      relay.replay({
+        merchantId: 'GMERCHANT',
+        apiKey: undefined,
+        from: 1_000_000,
+        to: 1_000_000 + HOUR,
+        events: [],
+      }),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('rejects a replay request with an invalid API key', async () => {
+    const { fn } = scriptedWebhook([], 200);
+    const relay = new WebhookRelay({
+      deliver: fn,
+      sleep: noSleep,
+      authenticate: (merchantId, apiKey) => merchantId === 'GMERCHANT' && apiKey === 'valid-key',
+    });
+
+    await expect(
+      relay.replay({
+        merchantId: 'GMERCHANT',
+        apiKey: 'wrong-key',
+        from: 1_000_000,
+        to: 1_000_000 + HOUR,
+        events: [],
+      }),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('rejects a replay request with missing from/to parameters', async () => {
+    const { fn } = scriptedWebhook([], 200);
+    const relay = new WebhookRelay({ deliver: fn, sleep: noSleep });
+
+    await expect(
+      relay.replay({
+        merchantId: 'GMERCHANT',
+        apiKey: 'valid-key',
+        from: undefined,
+        to: 1_000_000 + HOUR,
+        events: [],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+
+    await expect(
+      relay.replay({
+        merchantId: 'GMERCHANT',
+        apiKey: 'valid-key',
+        from: 1_000_000,
+        to: undefined,
+        events: [],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('rejects a replay window where from is after to', async () => {
+    const { fn } = scriptedWebhook([], 200);
+    const relay = new WebhookRelay({ deliver: fn, sleep: noSleep });
+
+    await expect(
+      relay.replay({
+        merchantId: 'GMERCHANT',
+        apiKey: 'valid-key',
+        from: 2_000_000,
+        to: 1_000_000,
+        events: [],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('rejects a replay window larger than 72 hours', async () => {
+    const { fn } = scriptedWebhook([], 200);
+    const relay = new WebhookRelay({ deliver: fn, sleep: noSleep });
+
+    await expect(
+      relay.replay({
+        merchantId: 'GMERCHANT',
+        apiKey: 'valid-key',
+        from: 1_000_000,
+        to: 1_000_000 + 72 * HOUR + 1,
+        events: [],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('accepts a replay window of exactly 72 hours', async () => {
+    const { fn } = scriptedWebhook([], 200);
+    const relay = new WebhookRelay({ deliver: fn, sleep: noSleep });
+
+    const result = await relay.replay({
+      merchantId: 'GMERCHANT',
+      apiKey: 'valid-key',
+      from: 1_000_000,
+      to: 1_000_000 + 72 * HOUR,
+      events: [],
+    });
+
+    expect(result.replayed).toBe(0);
+  });
+
+  it('replays events in chronological order', async () => {
+    const { fn, calls } = scriptedWebhook([], 200);
+    const relay = new WebhookRelay({ deliver: fn, sleep: noSleep });
+
+    const result = await relay.replay({
+      merchantId: 'GMERCHANT',
+      apiKey: 'valid-key',
+      from: 1_000_000,
+      to: 1_000_000 + HOUR,
+      events: [
+        replayEvent('t3', 1_000_000 + 3000),
+        replayEvent('t1', 1_000_000 + 1000),
+        replayEvent('t2', 1_000_000 + 2000),
+      ],
+    });
+
+    expect(result.replayed).toBe(3);
+    expect(calls.map((c) => c.pagingToken)).toEqual(['t1', 't2', 't3']);
+  });
+
+  it('deduplicates replayed events against already-delivered event IDs', async () => {
+    const { fn, calls } = scriptedWebhook([], 200);
+    const store = new MemoryDedupeStore();
+    const relay = new WebhookRelay({ deliver: fn, store, sleep: noSleep });
+
+    // t1 was already delivered before the replay.
+    await relay.relay(replayEvent('t1', 1_000_000 + 1000));
+
+    const result = await relay.replay({
+      merchantId: 'GMERCHANT',
+      apiKey: 'valid-key',
+      from: 1_000_000,
+      to: 1_000_000 + HOUR,
+      events: [
+        replayEvent('t1', 1_000_000 + 1000),
+        replayEvent('t2', 1_000_000 + 2000),
+      ],
+    });
+
+    expect(result.replayed).toBe(1);
+    expect(result.skipped).toBe(1);
+    expect(calls.map((c) => c.pagingToken)).toEqual(['t1', 't2']);
+  });
+
+  it('rate limits to one replay request per merchant per 10 minutes', async () => {
+    const { fn } = scriptedWebhook([], 200);
+    let now = 10_000_000;
+    const relay = new WebhookRelay({
+      deliver: fn,
+      sleep: noSleep,
+      now: () => now,
+    });
+
+    const request = {
+      merchantId: 'GMERCHANT',
+      apiKey: 'valid-key',
+      from: 1_000_000,
+      to: 1_000_000 + HOUR,
+      events: [],
+    };
+
+    await relay.replay(request);
+
+    // Second request within 10 minutes is rejected with 429.
+    now += TEN_MINUTES - 1;
+    await expect(relay.replay(request)).rejects.toMatchObject({ status: 429 });
+
+    // After the window elapses, the request is allowed again.
+    now += 1;
+    await expect(relay.replay(request)).resolves.toMatchObject({ replayed: 0 });
+  });
+
+  it('rate limits per merchant independently', async () => {
+    const { fn } = scriptedWebhook([], 200);
+    let now = 10_000_000;
+    const relay = new WebhookRelay({
+      deliver: fn,
+      sleep: noSleep,
+      now: () => now,
+    });
+
+    const base = { apiKey: 'valid-key', from: 1_000_000, to: 1_000_000 + HOUR, events: [] };
+
+    await relay.replay({ ...base, merchantId: 'GMERCHANT_A' });
+    await expect(relay.replay({ ...base, merchantId: 'GMERCHANT_B' })).resolves.toMatchObject({
+      replayed: 0,
+    });
   });
 });
