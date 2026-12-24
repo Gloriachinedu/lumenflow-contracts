@@ -251,6 +251,7 @@
       text.textContent = `✔ Wallet connected: ${publicKey.slice(0, 8)}…${publicKey.slice(-4)}`;
       btn.textContent = 'Disconnect';
       btn.onclick = disconnectWallet;
+      loadPendingPayments({ append: false });
     } catch (e) {
       bar.className = 'error';
       text.textContent = `✖ ${e.message}`;
@@ -261,6 +262,9 @@
 
   function disconnectWallet() {
     connectedPublicKey = null;
+    _pendingItems = [];
+    _pendingCursor = null;
+    renderPendingList();
     const bar  = document.getElementById('wallet-bar');
     const text = document.getElementById('wallet-bar-text');
     const btn  = document.getElementById('connect-wallet-btn');
@@ -384,6 +388,155 @@
       return { success: true };
     } catch (e) {
       return { success: false, error: e.message };
+    }
+  }
+
+  // ── Pending approvals (get_pending_multisig_payments) ──────────────────────
+  // Lists every MultisigPayment where the connected signer is a required
+  // signer and has not signed yet. Supports cursor-based "load more".
+
+  const PENDING_PAGE_SIZE = 10;
+  let _pendingCursor = null;
+  let _pendingItems  = [];
+  let _pendingLoading = false;
+
+  /**
+   * Query the contract for payments awaiting the given signer's approval.
+   *
+   * @param {string} signer
+   * @param {{cursor?: string|null, limit?: number}} [opts]
+   * @returns {Promise<{success: boolean, data?: {items: object[], next_cursor: string|null}, error?: string}>}
+   */
+  async function callGetPendingMultisigPayments(signer, { cursor = null, limit = PENDING_PAGE_SIZE } = {}) {
+    if (!CONTRACT_ID) {
+      // Demo mode: derive pending items from the local in-memory state.
+      const items = state && state.signers.includes(signer) && !state.signatures.has(signer)
+        ? [{
+            payment_id: state.paymentId,
+            amount: state.amount,
+            token_address: state.tokenAddress,
+            merchant_address: state.merchantAddress,
+            signers: state.signers,
+            required_signatures: state.required,
+            collected: Array.from(state.signatures),
+          }]
+        : [];
+      return { success: true, data: { items, next_cursor: null } };
+    }
+    if (!connectedPublicKey) {
+      return { success: false, error: 'Wallet not connected.' };
+    }
+    try {
+      const { SorobanRpc, Contract, nativeToScVal, Networks, TransactionBuilder, BASE_FEE, scValToNative } =
+        await import('https://cdn.jsdelivr.net/npm/@stellar/stellar-sdk@12/+esm');
+      const server   = new SorobanRpc.Server(RPC_URL);
+      const contract = new Contract(CONTRACT_ID);
+      const account  = await server.getAccount(connectedPublicKey);
+      const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: Networks.TESTNET })
+        .addOperation(contract.call(
+          'get_pending_multisig_payments',
+          nativeToScVal(signer, { type: 'address' }),
+          nativeToScVal(cursor ?? '', { type: 'string' }),
+          nativeToScVal(limit, { type: 'u32' }),
+        ))
+        .setTimeout(30)
+        .build();
+      const sim = await server.simulateTransaction(tx);
+      if (SorobanRpc.Api.isSimulationError(sim)) throw new Error(sim.error);
+      const raw = scValToNative(sim.result?.retval) || {};
+      const items = Array.isArray(raw) ? raw : (raw.items || raw.payments || []);
+      const nextCursor = raw.next_cursor ?? raw.cursor ?? null;
+      return { success: true, data: { items, next_cursor: nextCursor || null } };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  }
+
+  function renderPendingList() {
+    const list = document.getElementById('pending-list');
+    const empty = document.getElementById('pending-empty');
+    const moreBtn = document.getElementById('pending-load-more');
+    if (!list) return;
+
+    list.innerHTML = '';
+    if (empty) empty.style.display = _pendingItems.length ? 'none' : 'block';
+
+    _pendingItems.forEach(item => {
+      const paymentId = item.payment_id ?? item.paymentId ?? '';
+      const amount    = item.amount ?? '';
+      const signers   = item.signers ?? [];
+      const signed    = Array.isArray(item.collected) ? item.collected.length : (item.signed_count ?? 0);
+      const required  = item.required_signatures ?? item.required ?? 0;
+
+      const li = document.createElement('li');
+      li.className = 'pending-item';
+      li.innerHTML = `
+        <div class="pending-item-head">
+          <code>${paymentId}</code>
+          <span class="pending-amount">${formatAmount(amount)}</span>
+        </div>
+        <div class="pending-item-meta">
+          <span>${signed} / ${required} signed</span>
+          <span>${signers.length} signer(s)</span>
+        </div>
+        <button type="button" class="btn-secondary pending-sign-btn" data-payment-id="${paymentId}">
+          Sign
+        </button>`;
+      li.querySelector('.pending-sign-btn').addEventListener('click', () => signPendingPayment(paymentId));
+      list.appendChild(li);
+    });
+
+    if (moreBtn) {
+      moreBtn.style.display = _pendingCursor ? 'inline-block' : 'none';
+    }
+  }
+
+  async function loadPendingPayments({ append = false } = {}) {
+    if (_pendingLoading) return;
+    if (!connectedPublicKey) {
+      _pendingItems = [];
+      _pendingCursor = null;
+      renderPendingList();
+      return;
+    }
+    _pendingLoading = true;
+    const moreBtn = document.getElementById('pending-load-more');
+    if (moreBtn) { moreBtn.disabled = true; moreBtn.textContent = 'Loading…'; }
+
+    const cursor = append ? _pendingCursor : null;
+    const result = await callGetPendingMultisigPayments(connectedPublicKey, { cursor });
+
+    if (result.success) {
+      const { items, next_cursor } = result.data;
+      _pendingItems = append ? _pendingItems.concat(items) : items;
+      _pendingCursor = next_cursor || null;
+    } else {
+      const alertEl = document.getElementById('pending-alert');
+      if (alertEl) {
+        alertEl.textContent = result.error || 'Failed to load pending approvals.';
+        alertEl.className = 'alert alert-error';
+        alertEl.style.display = 'block';
+      }
+    }
+
+    _pendingLoading = false;
+    if (moreBtn) { moreBtn.disabled = false; moreBtn.textContent = 'Load more'; }
+    renderPendingList();
+  }
+
+  async function signPendingPayment(paymentId) {
+    if (!connectedPublicKey) return;
+    const result = await callSignMultisig(paymentId, connectedPublicKey);
+    if (result.success) {
+      // Refresh the pending list after signing so the item disappears.
+      await loadPendingPayments({ append: false });
+    } else {
+      const alertEl = document.getElementById('pending-alert');
+      if (alertEl) {
+        alertEl.textContent = result.error || 'Signing failed.';
+        alertEl.className = 'alert alert-error';
+        alertEl.style.display = 'block';
+      }
     }
   }
 
@@ -736,6 +889,13 @@
   window.showConfirmModal   = showConfirmModal;
   window.closeConfirmModal  = closeConfirmModal;
   window.confirmModalSubmit = confirmModalSubmit;
+  window.loadPendingPayments = loadPendingPayments;
+  window.signPendingPayment  = signPendingPayment;
+
+  const pendingLoadMoreBtn = document.getElementById('pending-load-more');
+  if (pendingLoadMoreBtn) {
+    pendingLoadMoreBtn.addEventListener('click', () => loadPendingPayments({ append: true }));
+  }
 
   document.getElementById('required-sigs').addEventListener('input', () => {
     validateThreshold();
@@ -759,3 +919,4 @@
   renderModeBanner();
   initCopyButtons(document.body);
   updateThresholdLabel();
+  renderPendingList();

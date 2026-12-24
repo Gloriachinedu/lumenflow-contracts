@@ -11,6 +11,9 @@ limiting, and boundary cases.
 > [`docs/audit/threat-model-batch-payments.md`](audit/threat-model-batch-payments.md)
 > for the STRIDE threat model covering replay attacks, partial failure
 > exploitation, resource exhaustion, and signature substitution.
+>
+> **Off-chain pre-flight:** see [section 17](#17-turret-based-pre-flight-validation)
+> for the optional Stellar Turret pre-flight validation path.
 
 ---
 
@@ -32,6 +35,7 @@ limiting, and boundary cases.
 14. [Idempotent Re-submission](#14-idempotent-re-submission)
 15. [CLI Usage](#15-cli-usage)
 16. [Error Recovery Patterns](#16-error-recovery-patterns)
+17. [Turret-Based Pre-Flight Validation](#17-turret-based-pre-flight-validation)
 
 ---
 
@@ -894,3 +898,131 @@ remaining items can be resubmitted with the same `order_id` values.
 | Merchant nonce incremented | ❌ No | ✅ Yes |
 | Transfer grouping | ✅ By (token, merchant) | N/A |
 | Rate limit check | Per item in Phase 1 | Per call |
+
+---
+
+## 17. Turret-Based Pre-Flight Validation
+
+Complex fee calculations or eligibility checks that are too expensive to run
+on-chain can be offloaded to a **Stellar Turret** as an optional *pre-flight*
+check. The Turret is advisory only: it never replaces the contract's own
+validation, and the on-chain `batch_payment` call remains the source of truth.
+
+### 17.1 What the pre-flight check does
+
+Before submitting a batch, the SDK's `validateBatchPayment` helper can POST the
+batch payload to a configured Turret endpoint. The Turret function
+(`validate_batch_payment`) runs the same structural checks as Phase 1 of
+`batch_payment` — batch size, positive amounts, `order_id` format and
+intra-batch uniqueness, tag limits, allow-listed tokens, registered/active
+merchants, and signature verification — and returns a structured report:
+
+```json
+{
+  "valid": false,
+  "errors": [
+    { "index": 3, "code": 23, "name": "InvalidSignature", "message": "signature mismatch" }
+  ],
+  "warnings": []
+}
+```
+
+This lets callers surface the **offending item index** before paying for a
+failed on-chain transaction. Note that the contract itself only returns a
+single `PaymentError` code (see section 16.1).
+
+### 17.2 Configuring the Turret endpoint
+
+The endpoint is opt-in and configured on the SDK client:
+
+```typescript
+import { LumenFlowClient } from "@lumenflow/sdk";
+
+const client = new LumenFlowClient({
+  contractId,
+  network,
+  rpcUrl,
+  // Optional: enables Turret pre-flight validation
+  turretUrl: "https://turret.example.com/validate_batch_payment",
+  turretTimeoutMs: 3000, // default 3000 ms
+});
+```
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `turretUrl` | `string \| undefined` | `undefined` | Base URL of the Turret function. When unset, no pre-flight call is made. |
+| `turretTimeoutMs` | `number` | `3000` | Timeout for the pre-flight request, in milliseconds. |
+
+The same option can be supplied per call:
+
+```typescript
+await client.validateBatchPayment({
+  payer: payerAddress,
+  payments: items,
+  turretUrl: "https://turret.example.com/validate_batch_payment",
+});
+```
+
+### 17.3 Calling `validateBatchPayment`
+
+```typescript
+const report = await client.validateBatchPayment({
+  payer: payerAddress,
+  payments: items,
+});
+
+if (!report.valid) {
+  for (const err of report.errors) {
+    console.error(`item ${err.index}: [${err.code}] ${err.name} — ${err.message}`);
+  }
+  // Fix the offending items before calling batchPayment
+} else {
+  await client.batchPayment({ payer: payerAddress, payments: items });
+}
+```
+
+`validateBatchPayment` returns `{ valid: boolean, errors: TurretValidationError[], warnings: string[] }`.
+It never throws for validation failures — only for programming errors such as a
+malformed payload.
+
+### 17.4 Fallback behaviour when the Turret is unavailable
+
+The Turret is a **best-effort optimisation**, not a dependency. If the endpoint
+is unreachable, times out, or returns a non-2xx response, the SDK degrades
+gracefully:
+
+| Condition | Behaviour |
+|-----------|-----------|
+| `turretUrl` not configured | No pre-flight request is made; `validateBatchPayment` returns `{ valid: true, errors: [], warnings: ["turret not configured"] }`. |
+| Request times out (`turretTimeoutMs`) | Treated as unavailable; returns `valid: true` with a warning. |
+| Network error / DNS failure | Treated as unavailable; returns `valid: true` with a warning. |
+| Non-2xx HTTP response | Treated as unavailable; returns `valid: true` with a warning. |
+| Malformed response body | Treated as unavailable; returns `valid: true` with a warning. |
+
+In every fallback case the caller may proceed to `batchPayment`, which performs
+the authoritative on-chain validation. Callers that want strict behaviour can
+inspect `report.warnings` and refuse to submit when the Turret was skipped:
+
+```typescript
+const report = await client.validateBatchPayment({ payer, payments: items });
+if (report.warnings.some((w) => w.includes("turret unavailable"))) {
+  throw new Error("Pre-flight validation unavailable — aborting submission");
+}
+```
+
+> ⚠️ **Never treat a Turret `valid: true` result as a guarantee of success.**
+> The Turret has no access to live on-chain state such as existing `order_id`
+> values, current rate-limit counters, or payer token balances. Those checks
+> still happen in Phase 1 and Phase 3 of `batch_payment`.
+
+### 17.5 Prototype Turret function
+
+A reference implementation of the Turret function lives in
+`turrets/validate_batch_payment/`. It is a plain HTTP handler that accepts the
+same JSON payload as the SDK and returns the report shape shown in section
+17.1. It is intended as a starting point for deployments that need heavier
+off-chain checks (e.g. fee estimation or eligibility lookups) and is not
+required for normal operation.
+
+See [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) for the ADR evaluating Turret
+versus on-chain computation for pre-flight checks.

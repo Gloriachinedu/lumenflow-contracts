@@ -1,3 +1,4 @@
+  // DATA: PII - see docs/data-classification.md
   // ── Mock data (replace with contract call) ─────────────────────────────────
   const MOCK_PAYMENTS = [
     { order_id: 'ORDER_001', merchant_address: 'GDUT...XZ1A', amount: 1000, status: 'Completed',          paid_at: '2026-06-01' },
@@ -30,6 +31,11 @@
   let totalRecords = 0;
 
   // ── URL helpers ────────────────────────────────────────────────────────────
+  // Sort field, sort direction and status filter live in the query string, so
+  // a filtered view can be bookmarked, shared and restored on reload (issue
+  // #1733). Pagination keeps using the same mechanism with `cursor`/`limit`.
+  const SORT_FIELDS = ['order_id', 'merchant_address', 'amount', 'status', 'paid_at'];
+
   function readUrlState() {
     const params = new URLSearchParams(window.location.search);
     const cursor = params.get('cursor');
@@ -37,10 +43,27 @@
     if (!isNaN(limit) && limit > 0) {
       pageSize = limit;
     }
+
+    const sort = params.get('sort');
+    if (SORT_FIELDS.includes(sort)) {
+      sortField = sort;
+    }
+
+    const dir = params.get('dir');
+    if (dir === 'asc' || dir === 'desc') {
+      sortAsc = dir === 'asc';
+    }
+
+    const status = params.get('status');
+    const statusSelect = document.getElementById('status-filter');
+    if (statusSelect) {
+      statusSelect.value = status || '';
+    }
+
     return cursor || null;
   }
 
-  function writeUrlState(cursor) {
+  function writeUrlState(cursor, { replace = false } = {}) {
     const params = new URLSearchParams(window.location.search);
     if (cursor) {
       params.set('cursor', cursor);
@@ -48,9 +71,62 @@
       params.delete('cursor');
     }
     params.set('limit', String(pageSize));
+
+    params.set('sort', sortField);
+    params.set('dir', sortAsc ? 'asc' : 'desc');
+
+    const statusSelect = document.getElementById('status-filter');
+    const status = statusSelect ? statusSelect.value : '';
+    if (status) {
+      params.set('status', status);
+    } else {
+      params.delete('status');
+    }
+
     const qs = params.toString();
     const url = window.location.pathname + (qs ? '?' + qs : '');
-    history.pushState({ cursor }, '', url);
+    if (replace) {
+      history.replaceState({ cursor, sortField, sortAsc }, '', url);
+    } else {
+      history.pushState({ cursor, sortField, sortAsc }, '', url);
+    }
+  }
+
+  function currentCursor() {
+    return cursorStack[cursorStack.length - 1];
+  }
+
+  /**
+   * Applies the current sort state to the column headers.
+   */
+  function syncSortIndicators() {
+    const headers = ['order_id', 'merchant_address', 'amount', 'status', 'paid_at'];
+    const ths = document.querySelectorAll('thead th');
+
+    ths.forEach(th => {
+      th.classList.remove('active');
+      th.setAttribute('aria-sort', 'none');
+      const icon = th.querySelector('.sort-icon');
+      if (icon) icon.textContent = '↕';
+    });
+
+    const idx = headers.indexOf(sortField);
+    if (idx === -1 || !ths[idx]) return;
+
+    ths[idx].classList.add('active');
+    ths[idx].setAttribute('aria-sort', sortAsc ? 'ascending' : 'descending');
+    const icon = ths[idx].querySelector('.sort-icon');
+    if (icon) icon.textContent = sortAsc ? '↑' : '↓';
+  }
+
+  /**
+   * Rebuilds the visible records from the status filter. The search box is a
+   * transient input and is deliberately not part of the URL.
+   */
+  function filterByStatus(status) {
+    filtered = status
+      ? MOCK_PAYMENTS.filter(p => p.status === status)
+      : [...MOCK_PAYMENTS];
   }
 
   // ── Filtering ──────────────────────────────────────────────────────────────
@@ -66,6 +142,10 @@
     });
 
     currentPage = 1;
+    cursorStack = [null];
+    // Typing in the search box fires on every keystroke, so the filter state
+    // replaces the current entry instead of flooding the back button.
+    writeUrlState(null, { replace: true });
     sortAndRender();
   }
 
@@ -74,6 +154,8 @@
     document.getElementById('status-filter').value = '';
     filtered = [...MOCK_PAYMENTS];
     currentPage = 1;
+    cursorStack = [null];
+    writeUrlState(null, { replace: true });
     sortAndRender();
   }
 
@@ -85,15 +167,8 @@
       sortField = field;
       sortAsc = true;
     }
-    // Update header icons
-    document.querySelectorAll('thead th').forEach(th => th.classList.remove('active'));
-    const headers = ['order_id', 'merchant_address', 'amount', 'status', 'paid_at'];
-    const idx = headers.indexOf(field);
-    if (idx !== -1) {
-      const ths = document.querySelectorAll('thead th');
-      ths[idx].classList.add('active');
-      ths[idx].querySelector('.sort-icon').textContent = sortAsc ? '↑' : '↓';
-    }
+    syncSortIndicators();
+    writeUrlState(currentCursor(), { replace: true });
     sortAndRender();
   }
 
@@ -323,6 +398,8 @@
   // ── Init ───────────────────────────────────────────────────────────────────
   function init() {
     const initialCursor = readUrlState();
+    syncSortIndicators();
+    filterByStatus(document.getElementById('status-filter').value);
     if (initialCursor) {
       cursorStack = [null, initialCursor];
       currentPage = 2;
@@ -335,6 +412,8 @@
 
   window.addEventListener('popstate', () => {
     const cursor = readUrlState();
+    syncSortIndicators();
+    filterByStatus(document.getElementById('status-filter').value);
     if (cursor) {
       cursorStack = [null, cursor];
       currentPage = 2;

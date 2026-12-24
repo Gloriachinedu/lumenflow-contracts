@@ -25,6 +25,7 @@
     "build:cjs": "tsup --format cjs",
     "build:esm": "tsup --format esm",
     "test": "jest",
+    "test:integration": "jest --config jest.integration.config.js",
     "test:cjs": "CJS_BUILD=1 jest",
     "smoke:esm": "node scripts/smoke-test-esm.mjs",
     "smoke:cjs": "node scripts/smoke-test-cjs.cjs",
@@ -42,23 +43,29 @@
   "publishConfig": {
     "access": "public"
   },
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
     "@opentelemetry/api": "^1.9.0",
-    "@opentelemetry/exporter-jaeger": "^1.30.1",
+    "@opentelemetry/exporter-jaeger": "^2.12.0",
     "@opentelemetry/exporter-trace-otlp-http": "^0.57.1",
+    "@opentelemetry/instrumentation-fetch": "^0.57.1",
+    "@opentelemetry/instrumentation-http": "^0.303.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.303.0",
     "@opentelemetry/instrumentation-fetch": "^0.57.1",
     "@opentelemetry/instrumentation-http": "^0.57.1",
     "@opentelemetry/resources": "^1.30.1",
     "@opentelemetry/sdk-node": "^0.57.1",
     "@opentelemetry/semantic-conventions": "^1.30.1",
-    "@stellar/stellar-sdk": "^17.2.1",
+    "@stellar/stellar-sdk": "^17.5.0",
     "tweetnacl": "1.0.3"
   },
   "devDependencies": {
-    "@types/jest": "30.0.0",
-    "@types/node": "26.6.5",
-    "jest": "30.5.2",
-    "ts-jest": "29.4.15",
-    "typescript": "7.0.2"
+    "@types/jest": "29.5.14",
+    "@types/node": "18.19.64",
+    "jest": "29.7.0",
+    "ts-jest": "29.2.5",
+    "typescript": "5.6.3"
   }
 }

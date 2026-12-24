@@ -46,7 +46,12 @@ test('renders mobile-friendly receipt layout and handles missing receipts', asyn
     await page.goto(`http://127.0.0.1:${port}/frontend/receipt.html?orderId=ORDER_001`);
     await expect(page.locator('#receipt-content')).toBeVisible();
     await expect(page.locator('.receipt')).toBeVisible();
-    await expect(page.locator('.actions .btn')).toHaveCount(2);
+    await expect(page.locator('.actions .btn')).toHaveCount(3);
+
+    const qr = page.locator('#receipt-qr');
+    await expect(qr).toBeVisible();
+    await expect(qr).toHaveAttribute('alt', 'https://lumenflow.app/receipt?order_id=ORDER_001');
+    await expect(page.locator('#download-qr')).toBeVisible();
   } finally {
     server.close();
   }

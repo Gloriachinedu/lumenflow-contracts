@@ -1,6 +1,7 @@
 import {
   subscribeToPayments,
   parsePaymentEvent,
+  cancelPendingPayment,
   IEventSource,
   PaymentCallback,
   SubscribeOptions,
@@ -334,5 +335,65 @@ describe('batch payment partial failure', () => {
       success: false,
       errorCode: 'SUBMISSION_FAILED',
     });
+  });
+});
+
+// ── cancelPendingPayment tests ───────────────────────────────────────────────
+
+describe('cancelPendingPayment', () => {
+  it('invokes the contract with the correct method and args', async () => {
+    const invokeContract = jest.fn().mockResolvedValue({ txHash: 'tx-123' });
+
+    const result = await cancelPendingPayment('ORDER-42', {
+      payer: 'GPAYER',
+      invokeContract,
+    });
+
+    expect(invokeContract).toHaveBeenCalledTimes(1);
+    expect(invokeContract).toHaveBeenCalledWith({
+      method: 'cancel_pending_payment',
+      args: { order_id: 'ORDER-42' },
+      signer: 'GPAYER',
+    });
+    expect(result).toEqual({ txHash: 'tx-123' });
+  });
+
+  it('propagates unauthorized errors from the contract', async () => {
+    const invokeContract = jest
+      .fn()
+      .mockRejectedValue(new Error('PaymentError::Unauthorized'));
+
+    await expect(
+      cancelPendingPayment('ORDER-42', {
+        payer: 'GPAYER',
+        invokeContract,
+      }),
+    ).rejects.toThrow('PaymentError::Unauthorized');
+  });
+
+  it('propagates AlreadyProcessed errors when payment is not Pending', async () => {
+    const invokeContract = jest
+      .fn()
+      .mockRejectedValue(new Error('PaymentError::AlreadyProcessed'));
+
+    await expect(
+      cancelPendingPayment('ORDER-42', {
+        payer: 'GPAYER',
+        invokeContract,
+      }),
+    ).rejects.toThrow('PaymentError::AlreadyProcessed');
+  });
+
+  it('rejects when order_id is empty without calling the contract', async () => {
+    const invokeContract = jest.fn();
+
+    await expect(
+      cancelPendingPayment('', {
+        payer: 'GPAYER',
+        invokeContract,
+      }),
+    ).rejects.toThrow();
+
+    expect(invokeContract).not.toHaveBeenCalled();
   });
 });

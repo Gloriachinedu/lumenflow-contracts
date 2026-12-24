@@ -7,6 +7,8 @@ feat/sdk-rpc-retry-integration
 import { LumenFlowError } from './errors';
 import { withRetry, RetryConfig, DEFAULT_RETRY_CONFIG } from './retry';
 import { WebhookStatusTracker } from './webhookStatus';
+import { Address } from '@stellar/stellar-sdk';
+import { DisputeStatus, DisputePage } from './types';
 
 /**
  * Delivery status of a webhook event, as returned by
@@ -98,6 +100,49 @@ export class Client {
   }
 
   /**
+   * List disputes for the admin review queue.
+   *
+   * Admin-only: the contract enforces `require_auth` on `admin`, so the
+   * supplied address must be the contract administrator and must sign the
+   * transaction.
+   *
+   * Results are sorted by `opened_at` ascending (oldest disputes first) so
+   * that the review queue surfaces the longest-waiting cases at the top.
+   *
+   * @param admin - Stellar address of the contract administrator.
+   * @param statusFilter - Optional {@link DisputeStatus} to filter by; pass
+   *   `null` to return disputes in every status.
+   * @param page - Zero-based page index to fetch.
+   * @param limit - Maximum number of {@link DisputeRecord} entries per page.
+   * @returns A Promise resolving to a paginated {@link DisputePage}.
+   * @throws {LumenFlowError} if the caller is not the contract admin.
+   *
+   * @example
+   * const page = await client.listDisputes(
+   *   "GADMIN...",
+   *   DisputeStatus.Open,
+   *   0,
+   *   20,
+   * );
+   * for (const dispute of page.records) {
+   *   console.log(dispute.id, dispute.openedAt);
+   * }
+   */
+  async listDisputes(
+    admin: string,
+    statusFilter: DisputeStatus | null,
+    page: number,
+    limit: number
+  ): Promise<DisputePage> {
+    return await this.invoke("list_disputes", [
+      new Address(admin),
+      statusFilter,
+      page,
+      limit,
+    ]);
+  }
+
+  /**
    * Look up the delivery status of a webhook event.
    *
    * Delegates to the configured {@link WebhookStatusTracker} so merchants can
@@ -119,6 +164,30 @@ export class Client {
         ? new Date(status.lastAttemptAt).toISOString()
         : '',
     };
+  }
+
+  /**
+   * Cancel a pending payment as the payer.
+   *
+   * The payer must authorise the transaction; the contract enforces this with
+   * `require_auth` on the `payer` address. The payment must currently be in
+   * `Pending` status — if it has already been processed (or is otherwise not
+   * pending) the contract returns `PaymentError::AlreadyProcessed`.
+   *
+   * On success the contract emits a `PaymentCancelledByPayerEvent`.
+   *
+   * @param payer - Stellar address of the payer cancelling the payment (must sign).
+   * @param orderId - Unique order identifier of the pending payment to cancel.
+   * @returns A Promise that resolves when the cancellation is confirmed.
+   * @throws {LumenFlowError} with `PaymentErrorCode.AlreadyProcessed` if the
+   *   payment status is not `Pending`.
+   * @throws {LumenFlowError} with `PaymentErrorCode.PaymentNotFound` if the
+   *   order does not exist.
+   * @throws {LumenFlowError} with `PaymentErrorCode.Unauthorized` if `payer`
+   *   is not the payment's payer.
+   */
+  async cancelPendingPayment(payer: string, orderId: string): Promise<void> {
+    await this.invoke('cancel_pending_payment', [new Address(payer), orderId]);
   }
 }
 
@@ -179,6 +248,7 @@ import {
   DisputeOutcome,
   DisputeRecord,
   MultisigPayment,
+  MultisigPaymentPage,
   SortField,
   SortOrder,
   StatusFilter,
@@ -192,6 +262,7 @@ import {
 import { LumenFlowError, PaymentErrorCode } from "./errors";
 import { withIdempotency, IdempotentResult } from "./idempotency";
 import { withRetry, RetryConfig, DEFAULT_RETRY_CONFIG } from "./retry";
+import { validateClientConfig } from "./config";
 
 /**
  * A function that signs a Stellar transaction.
@@ -361,6 +432,14 @@ export interface ClientConfig {
    * bypass retry immediately.
    */
   retryConfig?: Partial<RetryConfig>;
+  /**
+   * Optional Stellar Turret endpoint URL used for off-chain pre-flight checks.
+   *
+   * When configured, {@link LumenFlowClient.validateBatchPayment} delegates
+   * batch payload validation to this Turret instead of performing the check
+   * on-chain.
+   */
+  turretEndpoint?: string;
 }
 
 /**
@@ -394,6 +473,9 @@ export class LumenFlowClient {
   private skipVersionCheck: boolean;
   private strictVersionCheck: boolean;
   private retryConfig: RetryConfig;
+  private destroyed = false;
+  private readonly subscriptionStops = new Set<() => void>();
+  private turretEndpoint?: string;
 
   /**
    * Creates a new {@link LumenFlowClient}.
@@ -408,6 +490,7 @@ export class LumenFlowClient {
    * });
    */
   constructor(config: ClientConfig) {
+    validateClientConfig(config);
     this.contract = new Contract(config.contractId);
     this.server = new rpc.Server(config.rpcUrl, {
       headers: { "X-SDK-Version": VERSION },
@@ -418,6 +501,7 @@ export class LumenFlowClient {
     this.skipVersionCheck = config.skipVersionCheck ?? false;
     this.strictVersionCheck = config.strictVersionCheck ?? false;
     this.retryConfig = { ...DEFAULT_RETRY_CONFIG, ...config.retryConfig };
+    this.turretEndpoint = config.turretEndpoint;
   }
 
   /**
@@ -425,6 +509,57 @@ export class LumenFlowClient {
    */
   getRetryConfig(): RetryConfig {
     return { ...this.retryConfig };
+  }
+
+  /** `true` once {@link destroy} has been called on this client. */
+  get isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
+  /**
+   * Releases everything this client holds open.
+   *
+   * Every {@link subscribe} poller is stopped and its interval cleared, so a
+   * client that is no longer needed stops talking to the RPC endpoint. Safe to
+   * call more than once. After this call the client is unusable and every
+   * method that talks to the contract throws a
+   * {@link LumenFlowError} with code `ClientDestroyed`.
+   */
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    for (const stop of this.subscriptionStops) {
+      stop();
+    }
+    this.subscriptionStops.clear();
+  }
+
+  /**
+   * Guards contract access after {@link destroy}.
+   *
+   * @throws {LumenFlowError} with code `ClientDestroyed`.
+   */
+  private assertNotDestroyed(): void {
+    if (this.destroyed) {
+      throw new LumenFlowError(PaymentErrorCode.ClientDestroyed);
+    }
+  }
+
+  /**
+   * Returns the configured Stellar Turret endpoint URL, if any.
+   */
+  getTurretEndpoint(): string | undefined {
+    return this.turretEndpoint;
+  }
+
+  /**
+   * Sets or clears the Stellar Turret endpoint used for off-chain pre-flight
+   * checks such as {@link validateBatchPayment}.
+   *
+   * @param endpoint - The Turret endpoint URL, or `undefined` to disable.
+   */
+  setTurretEndpoint(endpoint: string | undefined): void {
+    this.turretEndpoint = endpoint;
   }
 
   /**
@@ -961,6 +1096,61 @@ export class LumenFlowClient {
   }
 
   /**
+   * Validates a batch payment payload before submission.
+   *
+   * When a Stellar Turret endpoint is configured on this client (via
+   * {@link ClientConfig.turretEndpoint} or {@link setTurretEndpoint}), the
+   * validation is delegated to the Turret's off-chain `validate_batch_payment`
+   * function. Otherwise, the check is performed on-chain via simulation.
+   *
+   * @param payer - Stellar address of the account funding the batch.
+   * @param payments - The batch payment items to validate.
+   * @returns A Promise resolving to the validation result.
+   */
+  async validateBatchPayment(
+    payer: string,
+    payments: BatchPaymentItem[]
+  ): Promise<any> {
+    if (this.turretEndpoint) {
+      const response = await fetch(this.turretEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          function: "validate_batch_payment",
+          payer,
+          payments: payments.map(p => ({
+            orderId: p.orderId,
+            merchantAddress: p.merchantAddress,
+            tokenAddress: p.tokenAddress,
+            amount: p.amount.toString(),
+            memo: p.memo,
+          })),
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(
+          `Turret validation failed with status ${response.status}`
+        );
+      }
+      return await response.json();
+    }
+
+    const paymentsSc = payments.map(p => ({
+      order_id: p.orderId,
+      merchant_address: new Address(p.merchantAddress),
+      token_address: new Address(p.tokenAddress),
+      amount: p.amount,
+      memo: p.memo,
+      signature: p.signature,
+      merchant_public_key: p.merchantPublicKey,
+    }));
+    return await this.call("validate_batch_payment", [
+      new Address(payer),
+      paymentsSc,
+    ]);
+  }
+
+  /**
    * Retrieves a single {@link PaymentOrder} by its unique order ID.
    * The caller must be the payer, the merchant, or an admin.
    *
@@ -1289,6 +1479,44 @@ export class LumenFlowClient {
   }
 
   /**
+   * Fetches the status of a specific dispute by its ID.
+   *
+   * Calls the read-only `get_dispute` contract entrypoint. No signer is
+   * required. When `caller` is supplied, the contract verifies that the
+   * caller is the payer of the underlying payment, the merchant, or the
+   * contract admin, and returns the full {@link DisputeRecord}. When
+   * `caller` is omitted, only the public-safe dispute status (outcome) is
+   * returned, with sensitive fields gated.
+   *
+   * @param disputeId - Unique identifier of the dispute to query.
+   * @param caller - Optional Stellar address of the requesting party (payer,
+   *   merchant, or admin). Omit to retrieve the public-safe status projection.
+   * @returns A Promise resolving to the {@link DisputeRecord} (or public-safe
+   *   status projection when `caller` is omitted).
+   * @throws {@link LumenFlowError} with `PaymentErrorCode.DisputeNotFound` if
+   *   no dispute exists for `disputeId`.
+   * @throws {@link LumenFlowError} with `PaymentErrorCode.Unauthorized` if
+   *   `caller` is not the payer, merchant, or admin.
+   *
+   * @example
+   * // Full record for an involved party
+   * const dispute = await client.getDispute("refund-001", "GPAYER...");
+   *
+   * // Public-safe status only (no caller)
+   * const status = await client.getDispute("refund-001");
+   */
+  async getDispute(
+    disputeId: string,
+    caller?: string
+  ): Promise<DisputeRecord> {
+    const args: any[] = [disputeId];
+    if (caller !== undefined) {
+      args.push(new Address(caller));
+    }
+    return await this.call("get_dispute", args);
+  }
+
+  /**
    * List all refunds for a given order.
    * Caller must be the payer, merchant, or admin.
    */
@@ -1497,6 +1725,39 @@ export class LumenFlowClient {
     await this.invoke("execute_multisig_payment", [
       new Address(payer),
       paymentId,
+    ]);
+  }
+
+  /**
+   * Returns a paginated list of multisig payments that are still awaiting the
+   * given signer's approval.
+   *
+   * Only payments where `signer` appears in the required signers list **and**
+   * has not yet signed are included. The contract enforces `require_auth` on
+   * `signer`, so the signer's authorisation is required.
+   *
+   * @param signer - Stellar address of the signer whose pending payments to list.
+   * @param cursor - Opaque pagination cursor from a previous response, or `null` to start from the beginning.
+   * @param limit - Maximum number of records per page (1–100). Defaults to `20`.
+   * @returns A Promise resolving to a {@link MultisigPaymentPage} containing the
+   *   pending {@link MultisigPayment} records and the next cursor.
+   * @throws {@link LumenFlowError} if the caller is not authorised.
+   *
+   * @example
+   * const page = await client.getPendingMultisigPayments("GSIGNER...", null, 20);
+   * for (const payment of page.records) {
+   *   console.log(payment.paymentId, payment.amount);
+   * }
+   */
+  async getPendingMultisigPayments(
+    signer: string,
+    cursor: string | null = null,
+    limit: number = 20
+  ): Promise<MultisigPaymentPage> {
+    return await this.call("get_pending_multisig_payments", [
+      new Address(signer),
+      cursor,
+      limit,
     ]);
   }
 
@@ -1718,6 +1979,8 @@ export class LumenFlowClient {
   // ── Helpers ───────────────────────────────────────────────────────────────
 
   private async call(method: string, args: any[] = []): Promise<any> {
+    this.assertNotDestroyed();
+
     return withRetry(async () => {
       const tx = new TransactionBuilder(
         new SorobanRpc.Account("GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF", "0"),
@@ -1743,6 +2006,8 @@ export class LumenFlowClient {
   }
 
   private async invoke(method: string, args: any[] = []): Promise<any> {
+    this.assertNotDestroyed();
+
     return this.withLogging(`invoke:${method}`, () => this.executeInvoke(method, args));
   }
 
@@ -1855,6 +2120,8 @@ export class LumenFlowClient {
     handler: (payload: TypedEventPayload) => void,
     options: SubscribeOptions = {}
   ): Unsubscribe {
+    this.assertNotDestroyed();
+
     const intervalMs = options.intervalMs ?? 5000;
     let stopped = false;
     let inFlight = false;
@@ -1905,12 +2172,21 @@ export class LumenFlowClient {
       void tick();
     }, intervalMs);
 
-    return () => {
+    const stop = (): void => {
       if (stopped) {
         return;
       }
       stopped = true;
       clearInterval(intervalId);
+    };
+
+    // Track the poller so destroy() can stop it, and forget it once the
+    // caller unsubscribes on its own.
+    this.subscriptionStops.add(stop);
+
+    return () => {
+      this.subscriptionStops.delete(stop);
+      stop();
     };
   }
 }

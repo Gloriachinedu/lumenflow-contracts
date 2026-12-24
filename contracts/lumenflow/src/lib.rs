@@ -13,6 +13,8 @@ pub mod invariant_refund;
 mod test;
 #[cfg(test)]
 mod test_error_codes;
+#[cfg(test)]
+mod rate_limit_tests;
 
 use soroban_sdk::{contract, contractimpl, crypto::Hash, token, xdr::ToXdr, Address, Bytes, Env, String, Vec};
 
@@ -25,13 +27,20 @@ use helper::{
 };
 use types::{
     BatchPaymentItem, DisputeOutcome, DisputeStatus, EscrowRecord, EscrowStatus, GlobalStats,
+    GlobalSuspensionEvent, Merchant, MerchantCategory, MerchantCommitment, MerchantPage,
+    MerchantStats, MultisigExecutedEvent, MultisigInitiatedEvent, MultisigPayment, PaymentFilter,
+    PaymentOrder, PaymentPage, PaymentRequest, PaymentStatus, PaymentStatusUpdatedEvent,
+    PaymentSummary, RefundRecord, RefundStatus, SignatureEntry, SortField, SortOrder, StatusFilter,
+    Subscription, SubscriptionPlan, SubscriptionStatus, SuspiciousActivityReason,
     Merchant, MerchantCategory, MerchantCommitment, MerchantPage, MerchantStats,
-    MultisigExecutedEvent, MultisigInitiatedEvent, MultisigPayment, PaymentFilter, PaymentOrder,
+    MultisigExecutedEvent, MultisigInitiatedEvent, MultisigPayment, MultisigPaymentPage, PaymentFilter, PaymentOrder,
     PaymentPage, PaymentRequest, PaymentStatus, PaymentStatusUpdatedEvent, PaymentSummary,
     RefundRecord, RefundStatus, SignatureEntry, SortField, SortOrder, StatusFilter, Subscription,
     SubscriptionPlan, SubscriptionStatus, SuspiciousActivityReason,
     AdminActionType, AdminAuditEntry, EscrowHold, EscrowHoldStatus,
     PaymentProcessedDiagnostic, RefundIssuedDiagnostic, BatchPaymentCompletedDiagnostic,
+    PaymentCancelledByPayerEvent,
+    MerchantLimitApproachingEvent,
 };
 
 // ── Contract ──────────────────────────────────────────────────────────────────
@@ -742,9 +751,76 @@ impl PaymentProcessingContract {
             return Err(PaymentError::InvalidInput);
         }
         storage::set_rate_limit_per_window(&env, limit);
+        // Issue #1649: limit reconfigured — allow the approaching-limit
+        // notification to fire again for the new limit.
+        storage::clear_merchant_limit_approaching_flags(&env);
         Self::append_audit(&env, AdminActionType::SetRateLimit, &admin, String::from_str(&env, ""));
         env.events().publish(("lumenflow", "rate_limit_set"), limit);
         Ok(())
+    }
+
+    /// Internal helper: evaluate whether `merchant` has reached 80% of either
+    /// its `max_payment_amount` or the configured rate-limit quota, and emit a
+    /// [`MerchantLimitApproachingEvent`] exactly once per limit period.
+    ///
+    /// Issue #1649. The deduplication flags are stored per merchant and are
+    /// cleared when the rate-limit window rolls over or when the relevant
+    /// limit is reconfigured.
+    fn check_merchant_limit_approaching(env: &Env, merchant: &Address) {
+        const THRESHOLD_PERCENT: i128 = 80;
+
+        // ── max_payment_amount threshold ──
+        if let Some(max_amount) = storage::get_merchant_max_payment_amount(env, merchant) {
+            if max_amount > 0 {
+                let usage = storage::get_merchant_limit_usage(env, merchant);
+                if usage.saturating_mul(100) >= max_amount.saturating_mul(THRESHOLD_PERCENT)
+                    && !storage::is_merchant_limit_approaching_notified(env, merchant)
+                {
+                    storage::set_merchant_limit_approaching_notified(env, merchant, true);
+                    env.events().publish(
+                        ("lumenflow", "merchant_limit_approaching"),
+                        MerchantLimitApproachingEvent {
+                            merchant: merchant.clone(),
+                            limit_type: String::from_str(env, "max_payment_amount"),
+                            current_usage: usage,
+                            limit: max_amount,
+                            threshold_percent: THRESHOLD_PERCENT as u32,
+                            timestamp: env.ledger().timestamp(),
+                        },
+                    );
+                }
+            }
+        }
+
+        // ── rate-limit quota threshold ──
+        let rate_limit = storage::get_rate_limit_per_window(env);
+        if rate_limit > 0 {
+            let window = storage::get_rate_limit_window(env, merchant);
+            let current_window = env.ledger().sequence() / storage::RATE_LIMIT_WINDOW_LEDGERS;
+            if window == current_window {
+                let count = storage::get_rate_limit_count(env, merchant);
+                if count.saturating_mul(100) >= rate_limit.saturating_mul(THRESHOLD_PERCENT as u32)
+                    && !storage::is_merchant_rate_limit_approaching_notified(env, merchant)
+                {
+                    storage::set_merchant_rate_limit_approaching_notified(env, merchant, true);
+                    env.events().publish(
+                        ("lumenflow", "merchant_limit_approaching"),
+                        MerchantLimitApproachingEvent {
+                            merchant: merchant.clone(),
+                            limit_type: String::from_str(env, "rate_limit"),
+                            current_usage: count as i128,
+                            limit: rate_limit as i128,
+                            threshold_percent: THRESHOLD_PERCENT as u32,
+                            timestamp: env.ledger().timestamp(),
+                        },
+                    );
+                }
+            } else {
+                // New window — reset the dedup flag so the notification can
+                // fire again once the threshold is reached in this window.
+                storage::set_merchant_rate_limit_approaching_notified(env, merchant, false);
+            }
+        }
     }
 
     /// Set the maximum number of merchants that may be registered (issue #1510).
@@ -779,6 +855,98 @@ impl PaymentProcessingContract {
         env.events()
             .publish(("lumenflow", "merchant_cap_set"), cap);
         Ok(())
+    }
+
+    /// Set the per-merchant maximum payment amount used for approaching-limit
+    /// notifications (issue #1649). Admin only.
+    ///
+    /// When a merchant's cumulative usage reaches 80% of this limit a
+    /// `merchant_limit_approaching` event is emitted once per limit period.
+    /// A value of `0` disables the notification for this merchant.
+    pub fn set_merchant_max_payment_amount(
+        env: Env,
+        admin: Address,
+        merchant: Address,
+        max_amount: i128,
+    ) -> Result<(), PaymentError> {
+        require_admin(&env, &admin)?;
+        if max_amount < 0 {
+            return Err(PaymentError::InvalidInput);
+        }
+        storage::set_merchant_max_payment_amount(&env, &merchant, max_amount);
+        // Limit reconfigured — reset usage and dedup flag for the new period.
+        storage::set_merchant_limit_usage(&env, &merchant, 0);
+        storage::set_merchant_limit_approaching_notified(&env, &merchant, false);
+        env.events().publish(
+            ("lumenflow", "merchant_max_payment_amount_set"),
+            (merchant, max_amount),
+    /// Emergency admin entrypoint: suspend all merchant activity globally (issue #1674).
+    ///
+    /// Sets the global `AllMerchantsSuspended` flag so that `process_payment` and
+    /// `batch_payment` reject all payments with [`PaymentError::GlobalSuspension`]
+    /// until the flag is cleared via [`lift_global_suspension`].
+    ///
+    /// # Arguments
+    /// * `admin` - Must be the configured administrator. Must sign the call.
+    ///
+    /// # Returns
+    /// `Ok(())` on success.
+    ///
+    /// # Errors
+    /// * [`PaymentError::Unauthorized`] — `admin` is not the configured administrator.
+    pub fn suspend_all_merchants(env: Env, admin: Address) -> Result<(), PaymentError> {
+        require_admin(&env, &admin)?;
+        storage::set_all_merchants_suspended(&env, true);
+        Self::append_audit(
+            &env,
+            AdminActionType::SuspendAllMerchants,
+            &admin,
+            String::from_str(&env, "suspend_all_merchants"),
+        );
+        env.events().publish(
+            ("lumenflow", "global_suspension"),
+            GlobalSuspensionEvent {
+                timestamp: env.ledger().timestamp(),
+                admin,
+            },
+        );
+        Ok(())
+    }
+
+    /// Emergency admin entrypoint: lift the global merchant suspension (issue #1674).
+    ///
+    /// Clears the `AllMerchantsSuspended` flag so payments may resume.
+    ///
+    /// # Arguments
+    /// * `admin` - Must be the configured administrator. Must sign the call.
+    ///
+    /// # Returns
+    /// `Ok(())` on success.
+    ///
+    /// # Errors
+    /// * [`PaymentError::Unauthorized`] — `admin` is not the configured administrator.
+    pub fn lift_global_suspension(env: Env, admin: Address) -> Result<(), PaymentError> {
+        require_admin(&env, &admin)?;
+        storage::set_all_merchants_suspended(&env, false);
+        Self::append_audit(
+            &env,
+            AdminActionType::LiftGlobalSuspension,
+            &admin,
+            String::from_str(&env, "lift_global_suspension"),
+        );
+        env.events().publish(
+            ("lumenflow", "global_suspension"),
+            GlobalSuspensionEvent {
+                timestamp: env.ledger().timestamp(),
+                admin,
+            },
+        );
+        Ok(())
+    }
+
+    /// Read-only getter for the global merchant suspension flag (issue #1674).
+    pub fn get_all_merchants_suspended(env: Env) -> bool {
+        storage::get_all_merchants_suspended(&env)
     }
 
     // ── Token and issuer allowlist management ─────────────────────────────────
@@ -871,6 +1039,9 @@ impl PaymentProcessingContract {
             return Err(PaymentError::InvalidInput);
         }
         storage::set_payment_rate_limit(&env, limit);
+        // Issue #1649: limit reconfigured — allow the approaching-limit
+        // notification to fire again for the new limit.
+        storage::clear_merchant_limit_approaching_flags(&env);
         Self::append_audit(&env, AdminActionType::SetPaymentRateLimit, &admin, String::from_str(&env, ""));
         Ok(())
     }
@@ -2152,6 +2323,43 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Cancel a pending payment request. Payer only.
+    ///
+    /// Allows the payer to self-cancel a payment that is still in `Pending`
+    /// state before the merchant processes it.
+    ///
+    /// # Arguments
+    /// * `order_id` - The unique order identifier of the pending payment.
+    ///
+    /// # Returns
+    /// `Ok(())` on success.
+    ///
+    /// # Errors
+    /// * [`PaymentError::PaymentNotFound`] — no payment exists with `order_id`.
+    /// * [`PaymentError::AlreadyProcessed`] — payment status is not `Pending`.
+    pub fn cancel_pending_payment(env: Env, order_id: String) -> Result<(), PaymentError> {
+        let mut payment =
+            storage::get_payment(&env, &order_id).ok_or(PaymentError::PaymentNotFound)?;
+
+        payment.payer.require_auth();
+
+        if payment.status != PaymentStatus::Pending {
+            return Err(PaymentError::AlreadyProcessed);
+        }
+
+        payment.status = PaymentStatus::Cancelled;
+        storage::set_payment(&env, &payment);
+
+        env.events().publish(
+            ("lumenflow", "payment_cancelled_by_payer"),
+            PaymentCancelledByPayerEvent {
+                order_id,
+                payer: payment.payer,
+            },
+        );
+        Ok(())
+    }
+
     /// Get a single payment by order ID. Caller must be payer, merchant, or admin.
     ///
     /// # Arguments
@@ -2671,6 +2879,7 @@ impl PaymentProcessingContract {
             reason,
             status: RefundStatus::Pending,
             created_at: now,
+            payment_created_at: Some(payment.paid_at),
         };
         storage::set_refund(&env, &refund);
         storage::add_order_refund_id(&env, &order_id, &refund_id);
@@ -2833,11 +3042,15 @@ impl PaymentProcessingContract {
         r.status = RefundStatus::Completed;
         storage::set_refund(&env, &r);
 
-        // Update merchant stats
+        // Update merchant stats (issue #1651): total_refunded / refund_count
         let mut merchant_stats = storage::get_merchant_stats(&env, &payment.merchant_address);
         merchant_stats.total_refunds += 1;
         merchant_stats.total_refund_volume =
             merchant_stats.total_refund_volume.saturating_add(r.amount);
+        merchant_stats.total_refunded = merchant_stats
+            .total_refunded
+            .saturating_add(refund_amount);
+        merchant_stats.refund_count = merchant_stats.refund_count.saturating_add(1);
         storage::set_merchant_stats(&env, &payment.merchant_address, &merchant_stats);
 
         let mut stats = storage::get_global_stats(&env);
@@ -3036,6 +3249,16 @@ impl PaymentProcessingContract {
         dispute.resolution = Some(resolution.clone());
         storage::set_dispute(&env, &dispute);
 
+        // Update merchant stats (issue #1651): resolved_dispute_count, atomically
+        // with the dispute status change.
+        if let Some(payment) = storage::get_payment(&env, &dispute.order_id) {
+            let mut merchant_stats =
+                storage::get_merchant_stats(&env, &payment.merchant_address);
+            merchant_stats.resolved_dispute_count =
+                merchant_stats.resolved_dispute_count.saturating_add(1);
+            storage::set_merchant_stats(&env, &payment.merchant_address, &merchant_stats);
+        }
+
         if force_refund {
             let refund = storage::get_refund(&env, &dispute.refund_id)
                 .ok_or(PaymentError::RefundNotFound)?;
@@ -3064,12 +3287,16 @@ impl PaymentProcessingContract {
             stats.total_refund_volume = stats.total_refund_volume.saturating_add(refund_amount);
             storage::set_global_stats(&env, &stats);
 
-            // Update merchant stats
+            // Update merchant stats (issue #1651): total_refunded / refund_count
             let mut merchant_stats = storage::get_merchant_stats(&env, &payment.merchant_address);
             merchant_stats.total_refunds += 1;
             merchant_stats.total_refund_volume = merchant_stats
                 .total_refund_volume
                 .saturating_add(refund_amount);
+            merchant_stats.total_refunded = merchant_stats
+                .total_refunded
+                .saturating_add(refund_amount);
+            merchant_stats.refund_count = merchant_stats.refund_count.saturating_add(1);
             storage::set_merchant_stats(&env, &payment.merchant_address, &merchant_stats);
 
             // Interaction: forced token transfer from merchant to payer
@@ -3219,6 +3446,10 @@ impl PaymentProcessingContract {
                 merchant_stats.total_refund_volume = merchant_stats
                     .total_refund_volume
                     .saturating_add(refund_amount);
+                merchant_stats.total_refunded = merchant_stats
+                    .total_refunded
+                    .saturating_add(refund_amount);
+                merchant_stats.refund_count = merchant_stats.refund_count.saturating_add(1);
                 storage::set_merchant_stats(&env, &payment.merchant_address, &merchant_stats);
 
                 token_client.transfer(&payment.merchant_address, &payment.payer, &refund_amount);
@@ -3252,16 +3483,92 @@ impl PaymentProcessingContract {
 
     /// Get a dispute record by ID.
     ///
+    /// Read-only entrypoint for querying the status of a specific dispute
+    /// without enumerating all disputes (issue #1657).
+    ///
+    /// # Access rules
+    /// * **Authorized parties** — the payer of the associated payment, the
+    ///   merchant of the associated payment, or the contract admin — receive
+    ///   the full [`DisputeRecord`], including the initiator, reason, and
+    ///   resolution notes.
+    /// * **Public / unauthenticated callers** — receive a public-safe
+    ///   projection of the record: the dispute status and outcome are
+    ///   populated, while sensitive fields (`initiator`, `reason`,
+    ///   `resolution`) are redacted (empty / `None`).
+    ///
+    /// No authorization is required for the public status path. Callers that
+    /// wish to establish authorized-party identity must authenticate via
+    /// [`get_dispute_for_caller`].
+    ///
     /// # Arguments
     /// * `dispute_id` - The dispute identifier to look up.
     ///
     /// # Returns
-    /// The [`DisputeRecord`] on success.
+    /// The [`DisputeRecord`] (full for authorized parties, redacted for the
+    /// public) on success.
     ///
     /// # Errors
     /// * [`PaymentError::DisputeNotFound`] — no dispute exists with `dispute_id`.
     pub fn get_dispute(env: Env, dispute_id: String) -> Result<types::DisputeRecord, PaymentError> {
-        storage::get_dispute(&env, &dispute_id).ok_or(PaymentError::DisputeNotFound)
+        let dispute =
+            storage::get_dispute(&env, &dispute_id).ok_or(PaymentError::DisputeNotFound)?;
+        Ok(Self::public_dispute_projection(&env, dispute))
+    }
+
+    /// Get a dispute record by ID on behalf of an authenticated caller.
+    ///
+    /// The caller must sign the invocation. If `caller` is the payer of the
+    /// associated payment, the merchant of the associated payment, or the
+    /// contract admin, the full [`DisputeRecord`] is returned. Otherwise the
+    /// public-safe projection (status and outcome only) is returned.
+    ///
+    /// # Arguments
+    /// * `caller` - The address querying the dispute. Must sign the call.
+    /// * `dispute_id` - The dispute identifier to look up.
+    ///
+    /// # Returns
+    /// The full [`DisputeRecord`] for authorized parties, or the redacted
+    /// public projection for everyone else.
+    ///
+    /// # Errors
+    /// * [`PaymentError::DisputeNotFound`] — no dispute exists with `dispute_id`.
+    pub fn get_dispute_for_caller(
+        env: Env,
+        caller: Address,
+        dispute_id: String,
+    ) -> Result<types::DisputeRecord, PaymentError> {
+        caller.require_auth();
+        let dispute =
+            storage::get_dispute(&env, &dispute_id).ok_or(PaymentError::DisputeNotFound)?;
+
+        let is_admin = storage::get_admin(&env).map_or(false, |a| a == caller);
+        if is_admin {
+            return Ok(dispute);
+        }
+
+        if let Some(payment) = storage::get_payment(&env, &dispute.order_id) {
+            if caller == payment.payer || caller == payment.merchant_address {
+                return Ok(dispute);
+            }
+        }
+
+        Ok(Self::public_dispute_projection(&env, dispute))
+    }
+
+    /// Internal helper: redact sensitive fields from a dispute record so it
+    /// can be safely returned to unauthenticated callers.
+    fn public_dispute_projection(env: &Env, dispute: types::DisputeRecord) -> types::DisputeRecord {
+        types::DisputeRecord {
+            dispute_id: dispute.dispute_id,
+            refund_id: dispute.refund_id,
+            order_id: dispute.order_id,
+            initiator: env.current_contract_address(),
+            reason: String::from_str(env, ""),
+            status: dispute.status,
+            outcome: dispute.outcome,
+            resolution: None,
+            created_at: dispute.created_at,
+        }
     }
 
     /// Internal helper: single source of truth for dispute state transitions.
@@ -3672,6 +3979,83 @@ impl PaymentProcessingContract {
         Ok(ms)
     }
 
+    /// List all multisig payments awaiting `signer`'s approval, paginated.
+    ///
+    /// Returns only payments where `signer` is in the required signers list and
+    /// has not yet signed. Executed, cancelled, and expired payments are excluded.
+    ///
+    /// # Arguments
+    /// * `signer` - The signer whose pending payments are queried. Must sign the call.
+    /// * `cursor` - Optional `payment_id` of the last item from the previous page.
+    /// * `limit` - Maximum number of records to return.
+    ///
+    /// # Returns
+    /// A [`MultisigPaymentPage`] containing the matching payments.
+    ///
+    /// # Errors
+    /// * [`PaymentError::InvalidInput`] — `limit` is invalid (0 or above the max).
+    pub fn get_pending_multisig_payments(
+        env: Env,
+        signer: Address,
+        cursor: Option<String>,
+        limit: u32,
+    ) -> Result<MultisigPaymentPage, PaymentError> {
+        signer.require_auth();
+        require_valid_limit(limit)?;
+
+        let now = env.ledger().timestamp();
+        let ids = storage::get_multisig_list(&env);
+
+        let mut pending: Vec<MultisigPayment> = Vec::new(&env);
+        for id in ids.iter() {
+            if let Some(ms) = storage::get_multisig(&env, &id) {
+                if ms.executed || ms.cancelled {
+                    continue;
+                }
+                if env.ledger().timestamp() >= ms.expires_at.unwrap_or(u64::MAX) {
+                    continue;
+                }
+                if !ms.signers.contains(&signer) {
+                    continue;
+                }
+                if ms.collected.iter().any(|e| e.signer == signer) {
+                    continue;
+                }
+                pending.push_back(ms);
+            }
+        }
+        let _ = now;
+
+        let total = pending.len();
+        let start_idx = if let Some(ref cursor_id) = cursor {
+            pending
+                .iter()
+                .position(|p| p.payment_id == *cursor_id)
+                .map(|pos| pos + 1)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let mut result: Vec<MultisigPayment> = Vec::new(&env);
+        let mut next_cursor: Option<String> = None;
+        for (count, i) in (start_idx..pending.len() as usize).enumerate() {
+            if count as u32 >= limit {
+                next_cursor = result.last().map(|p| p.payment_id.clone());
+                break;
+            }
+            if let Some(p) = pending.get(i as u32) {
+                result.push_back(p);
+            }
+        }
+
+        Ok(MultisigPaymentPage {
+            payments: result,
+            next_cursor,
+            total,
+        })
+    }
+
     /// Execute a multisig payment once enough signatures are collected.
     ///
     /// Transfers `amount` tokens from `payer` to the merchant, records the payment in
@@ -3980,9 +4364,17 @@ impl PaymentProcessingContract {
         // "alloc" feature, which re-exports the global allocator for no_std WASM.
         let mut native: alloc::vec::Vec<PaymentOrder> = payments.iter().collect();
         native.sort_unstable_by(|a, b| {
-            let cmp = match sort_field {
+            let primary = match sort_field {
                 SortField::Date => a.paid_at.cmp(&b.paid_at),
                 SortField::Amount => a.amount.cmp(&b.amount),
+            };
+            // Ties are broken on `order_id`, which makes the total order
+            // deterministic: two records with the same date or amount always
+            // come back in the same sequence, so a cursor taken from page N
+            // keeps page N+1 consistent (issue #1720).
+            let cmp = match primary {
+                core::cmp::Ordering::Equal => a.order_id.cmp(&b.order_id),
+                other => other,
             };
             match sort_order {
                 SortOrder::Ascending => cmp,
@@ -4555,6 +4947,81 @@ impl PaymentProcessingContract {
         env.events().publish(
             ("lumenflow", "subscription_charged"),
             (subscription_id, sub.cycles_charged, plan.amount),
+        );
+        Ok(())
+    }
+
+    /// Suspend a subscription while a failed charge is being sorted out.
+    ///
+    /// Only the merchant can suspend, and only an `Active` or `PastDue`
+    /// subscription can be suspended. No billing cycle is charged while the
+    /// subscription is `Suspended`.
+    ///
+    /// # Arguments
+    /// * `caller` - The subscription's merchant. Must sign.
+    /// * `subscription_id` - ID of the subscription to suspend.
+    pub fn suspend_subscription(
+        env: Env,
+        caller: Address,
+        subscription_id: String,
+    ) -> Result<(), PaymentError> {
+        require_not_paused(&env)?;
+        caller.require_auth();
+
+        let mut sub = storage::get_subscription(&env, &subscription_id)
+            .ok_or(PaymentError::SubscriptionNotFound)?;
+        if caller != sub.merchant {
+            return Err(PaymentError::Unauthorized);
+        }
+        if !matches!(
+            sub.status,
+            SubscriptionStatus::Active | SubscriptionStatus::PastDue
+        ) {
+            return Err(PaymentError::SubscriptionNotActive);
+        }
+
+        sub.status = SubscriptionStatus::Suspended;
+        storage::set_subscription(&env, &sub);
+
+        env.events().publish(
+            ("lumenflow", "subscription_suspended"),
+            (subscription_id, sub.merchant, sub.subscriber),
+        );
+        Ok(())
+    }
+
+    /// Resume a suspended subscription.
+    ///
+    /// Returns the subscription to `Active`, so the next billing cycle is
+    /// charged once its due date has passed. Only the merchant can resume, and
+    /// only a `Suspended` subscription can be resumed.
+    ///
+    /// # Arguments
+    /// * `caller` - The subscription's merchant. Must sign.
+    /// * `subscription_id` - ID of the subscription to resume.
+    pub fn resume_subscription(
+        env: Env,
+        caller: Address,
+        subscription_id: String,
+    ) -> Result<(), PaymentError> {
+        require_not_paused(&env)?;
+        caller.require_auth();
+
+        let mut sub = storage::get_subscription(&env, &subscription_id)
+            .ok_or(PaymentError::SubscriptionNotFound)?;
+        if caller != sub.merchant {
+            return Err(PaymentError::Unauthorized);
+        }
+        if !matches!(sub.status, SubscriptionStatus::Suspended) {
+            return Err(PaymentError::SubscriptionNotActive);
+        }
+
+        sub.status = SubscriptionStatus::Active;
+        storage::set_subscription(&env, &sub);
+
+        env.events().publish(
+            ("lumenflow", "subscription_resumed"),
+            (subscription_id, sub.merchant, sub.subscriber),
         );
         Ok(())
     }
@@ -5151,9 +5618,14 @@ impl PaymentProcessingContract {
     /// * [`PaymentError::InvalidInput`] — `escrow_id` empty, `timeout_at` in the past,
     ///   or `condition_hash` is not exactly 32 bytes.
     /// * [`PaymentError::TokenNotAllowed`] — `token` not on the allow-list.
-    /// * [`PaymentError::EscrowAlreadyExists`] — a hold with `escrow_id` already exists.
+    /// * [`PaymentError::ConflictingEscrowId`] — a hold with `escrow_id` already exists
+    ///   but was created with different parameters.
     /// * [`PaymentError::MerchantNotFound`] — no merchant at `merchant`.
     /// * [`PaymentError::MerchantInactive`] — merchant is deactivated.
+    ///
+    /// # Idempotency
+    /// Re-submitting the same `escrow_id` with identical parameters returns the
+    /// existing [`EscrowHold`] without writing state or transferring funds again.
     pub fn escrow_hold(
         env: Env,
         payer: Address,
@@ -5166,6 +5638,9 @@ impl PaymentProcessingContract {
         timeout_at: u64,
     ) -> Result<EscrowHold, PaymentError> {
         require_not_paused(&env)?;
+        if storage::get_all_merchants_suspended(&env) {
+            return Err(PaymentError::GlobalSuspension);
+        }
         payer.require_auth();
         require_positive(amount)?;
         require_valid_id(&escrow_id)?;
@@ -5184,8 +5659,18 @@ impl PaymentProcessingContract {
             return Err(PaymentError::TokenNotAllowed);
         }
 
-        if storage::get_escrow_hold(&env, &escrow_id).is_some() {
-            return Err(PaymentError::EscrowAlreadyExists);
+        if let Some(existing) = storage::get_escrow_hold(&env, &escrow_id) {
+            if existing.payer == payer
+                && existing.merchant == merchant
+                && existing.token == token
+                && existing.amount == amount
+                && existing.condition_hash == condition_hash
+                && existing.arbiter == arbiter
+                && existing.timeout_at == timeout_at
+            {
+                return Ok(existing);
+            }
+            return Err(PaymentError::ConflictingEscrowId);
         }
 
         let m = storage::get_merchant(&env, &merchant).ok_or(PaymentError::MerchantNotFound)?;
@@ -5579,5 +6064,135 @@ impl PaymentProcessingContract {
         }
         let effective_limit = limit.min(100);
         Ok(storage::get_admin_audit_page(&env, start, effective_limit))
+    }
+
+    // ── Merchant limit notifications (Issue #1649) ────────────────────────────
+
+    /// Record a successful payment against a merchant's limit usage and emit a
+    /// [`MerchantLimitApproachingEvent`] when usage reaches 80% of either the
+    /// merchant's `max_payment_amount` or the configured rate-limit quota.
+    ///
+    /// The notification is emitted at most once per limit period; the
+    /// deduplication flag is reset when the rate-limit window rolls over or
+    /// when the corresponding limit is reconfigured.
+    pub fn record_merchant_limit_usage(
+        env: Env,
+        merchant: Address,
+        amount: i128,
+    ) -> Result<(), PaymentError> {
+        if amount < 0 {
+            return Err(PaymentError::InvalidInput);
+        }
+        let current = storage::get_merchant_limit_usage(&env, &merchant);
+        storage::set_merchant_limit_usage(&env, &merchant, current.saturating_add(amount));
+        Self::check_merchant_limit_approaching(&env, &merchant);
+        Ok(())
+    }
+
+    /// Read the current usage vs. limit for a merchant (issue #1649).
+    ///
+    /// Returns `(current_usage, max_payment_amount, rate_limit_count, rate_limit_quota)`.
+    /// Used by the merchant dashboard to render the usage-vs-limit warning badge.
+    pub fn get_merchant_limit_usage(
+        env: Env,
+        merchant: Address,
+    ) -> (i128, i128, u32, u32) {
+        let usage = storage::get_merchant_limit_usage(&env, &merchant);
+        let max_amount = storage::get_merchant_max_payment_amount(&env, &merchant).unwrap_or(0);
+        let window = storage::get_rate_limit_window(&env, &merchant);
+        let current_window = env.ledger().sequence() / storage::RATE_LIMIT_WINDOW_LEDGERS;
+        let rate_count = if window == current_window {
+            storage::get_rate_limit_count(&env, &merchant)
+        } else {
+            0
+        };
+        let rate_quota = storage::get_rate_limit_per_window(&env);
+        (usage, max_amount, rate_count, rate_quota)
+    // ── Dispute listing (Issue #1666) ─────────────────────────────────────────
+
+    /// List disputes for the admin review queue, optionally filtered by status.
+    ///
+    /// Admin only. Returns a paginated list of [`DisputeRecord`]s sorted by
+    /// `opened_at` ascending (oldest first), with ties broken by `dispute_id`.
+    ///
+    /// # Arguments
+    /// * `admin` - Must be the configured administrator. Must sign the call.
+    /// * `status_filter` - Optional [`DisputeStatus`] to restrict results to a
+    ///   single status (e.g. `Some(DisputeStatus::Open)` for the review queue).
+    /// * `page` - Zero-based page index.
+    /// * `limit` - Number of results per page; must be between 1 and 100 inclusive.
+    ///
+    /// # Returns
+    /// A [`DisputePage`] containing the page's disputes, the total number of
+    /// matching disputes after filtering, and the requested `page` and `limit`.
+    /// When the page offset is at or beyond the total, `disputes` is empty.
+    ///
+    /// # Errors
+    /// * [`PaymentError::Unauthorized`] — `admin` is not the configured administrator.
+    /// * [`PaymentError::InvalidInput`] — `limit` is 0 or exceeds 100.
+    pub fn list_disputes(
+        env: Env,
+        admin: Address,
+        status_filter: Option<DisputeStatus>,
+        page: u32,
+        limit: u32,
+    ) -> Result<DisputePage, PaymentError> {
+        require_admin_rate_limited(&env, &admin)?;
+        require_valid_limit(limit)?;
+
+        let all = storage::get_all_disputes(&env);
+
+        // Filter by status when requested.
+        let mut filtered: Vec<DisputeRecord> = Vec::new(&env);
+        for d in all.iter() {
+            let matches = match &status_filter {
+                Some(s) => d.status == *s,
+                None => true,
+            };
+            if matches {
+                filtered.push_back(d);
+            }
+        }
+
+        // Stable insertion sort by `opened_at` ascending, tie-break by `dispute_id`.
+        let len = filtered.len();
+        let mut i: u32 = 1;
+        while i < len {
+            let key = filtered.get(i).unwrap();
+            let mut j = i;
+            while j > 0 {
+                let prev = filtered.get(j - 1).unwrap();
+                let prev_after_key = prev.opened_at > key.opened_at
+                    || (prev.opened_at == key.opened_at && prev.dispute_id > key.dispute_id);
+                if !prev_after_key {
+                    break;
+                }
+                filtered.set(j, &prev);
+                filtered.set(j - 1, &key);
+                j -= 1;
+            }
+            i += 1;
+        }
+
+        let total = filtered.len();
+        let offset = page.saturating_mul(limit);
+        let mut disputes: Vec<DisputeRecord> = Vec::new(&env);
+        if offset < total {
+            let end = offset.saturating_add(limit).min(total);
+            let mut idx = offset;
+            while idx < end {
+                if let Some(d) = filtered.get(idx) {
+                    disputes.push_back(d);
+                }
+                idx += 1;
+            }
+        }
+
+        Ok(DisputePage {
+            disputes,
+            total,
+            page,
+            limit,
+        })
     }
 }

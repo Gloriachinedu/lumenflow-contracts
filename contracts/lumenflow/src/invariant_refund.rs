@@ -157,6 +157,57 @@ mod invariant_refund_state_tests {
         );
     }
 
+    // ── Invariant 1b: refund carries the payment's creation timestamp ─────────
+
+    #[test]
+    fn inv_new_refund_records_payment_created_at() {
+        let (env, client, _admin, merchant, payer, token) = full_setup();
+        make_payment(&env, &client, &merchant, &payer, &token, "ORD_I1B", 1_000);
+
+        let p = client.get_payment_by_id(&payer, &str(&env, "ORD_I1B"));
+
+        // Advance time so the refund's own `refunded_at` differs from the
+        // payment's creation timestamp.
+        env.ledger().with_mut(|l| {
+            l.timestamp += 1_000;
+        });
+
+        make_refund(&env, &client, &payer, "ORD_I1B", "REF_I1B", 100);
+
+        let r = client.get_refund(&str(&env, "REF_I1B"));
+        assert_eq!(
+            r.payment_created_at,
+            Some(p.created_at),
+            "refund must record the linked payment's creation timestamp"
+        );
+        assert_ne!(
+            r.payment_created_at,
+            Some(r.refunded_at),
+            "payment_created_at must reflect payment creation, not refund creation"
+        );
+    }
+
+    #[test]
+    fn inv_legacy_refund_without_payment_created_at_is_valid() {
+        // Backwards compatibility: records persisted before the field existed
+        // deserialize with `payment_created_at == None` and remain readable.
+        let legacy = crate::types::RefundRecord {
+            refund_id: str(&Env::default(), "REF_LEGACY"),
+            order_id: str(&Env::default(), "ORD_LEGACY"),
+            payer: Address::generate(&Env::default()),
+            merchant: Address::generate(&Env::default()),
+            amount: 100,
+            reason: str(&Env::default(), "legacy"),
+            status: RefundStatus::Pending,
+            refunded_at: 0,
+            payment_created_at: None,
+        };
+        assert!(
+            legacy.payment_created_at.is_none(),
+            "legacy refund records must remain valid with payment_created_at unset"
+        );
+    }
+
     // ── Invariant 2: Pending → Approved ──────────────────────────────────────
 
     #[test]

@@ -3,8 +3,14 @@ name: OpenAPI Validation
 on:
   pull_request:
     branches: [main, develop]
+    paths:
+      - 'docs/openapi.yaml'
+      - '.github/workflows/openapi.yml'
   push:
     branches: [main, develop]
+    paths:
+      - 'docs/openapi.yaml'
+      - '.github/workflows/openapi.yml'
 
 jobs:
   validate-openapi:
@@ -65,3 +71,66 @@ jobs:
           if [ -f /tmp/mock-server.pid ]; then
             kill "$(cat /tmp/mock-server.pid)" || true
           fi
+
+  postman-sync:
+    runs-on: ubuntu-latest
+    needs: validate-openapi
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sync Postman collection with OpenAPI spec
+        id: sync
+        env:
+          POSTMAN_API_KEY: ${{ secrets.POSTMAN_API_KEY }}
+          POSTMAN_COLLECTION_UID: ${{ vars.POSTMAN_COLLECTION_UID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${POSTMAN_API_KEY:-}" ]; then
+            echo "POSTMAN_API_KEY secret is not configured" >&2
+            echo "status=failure" >> "$GITHUB_OUTPUT"
+            echo "message=POSTMAN_API_KEY secret is not configured" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          if [ -z "${POSTMAN_COLLECTION_UID:-}" ]; then
+            echo "POSTMAN_COLLECTION_UID repository variable is not configured" >&2
+            echo "status=failure" >> "$GITHUB_OUTPUT"
+            echo "message=POSTMAN_COLLECTION_UID repository variable is not configured" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          response_file=$(mktemp)
+          http_code=$(curl -sS -o "$response_file" -w '%{http_code}' \
+            -X PUT "https://api.getpostman.com/collections/${POSTMAN_COLLECTION_UID}" \
+            -H "X-Api-Key: ${POSTMAN_API_KEY}" \
+            -H "Content-Type: application/json" \
+            --data-binary @docs/openapi.yaml)
+          if [ "$http_code" -ge 200 ] && [ "$http_code" -lt 300 ]; then
+            echo "status=success" >> "$GITHUB_OUTPUT"
+            echo "message=Postman collection synced (HTTP ${http_code})" >> "$GITHUB_OUTPUT"
+          else
+            echo "Postman API returned HTTP ${http_code}" >&2
+            head -c 500 "$response_file" >&2 || true
+            echo "status=failure" >> "$GITHUB_OUTPUT"
+            echo "message=Postman API returned HTTP ${http_code}" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+      - name: Comment sync result on PR
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        env:
+          SYNC_STATUS: ${{ steps.sync.outputs.status }}
+          SYNC_MESSAGE: ${{ steps.sync.outputs.message }}
+        with:
+          script: |
+            const status = process.env.SYNC_STATUS || 'failure';
+            const message = process.env.SYNC_MESSAGE || 'Postman sync did not run';
+            const icon = status === 'success' ? '✅' : '❌';
+            const body = `${icon} **Postman collection sync: ${status}**\n\n${message}`;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });

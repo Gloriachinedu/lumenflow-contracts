@@ -31,13 +31,20 @@ export * from "./idempotency";
 export * from "./signPaymentPayload";
 export * from "./wallet";
 export * from "./eventCatalog";
+export * from "./events";
 export * from "./security";
+export * from "./security/dataEncryption";
+export * from "./security/fieldMinimization";
 export * from "./lazyRoute";
 export * from "./refundRecovery";
 
 // Fee module (configurable recipient and basis points)
 export type { FeeConfig, SetFeeConfigParams } from './types';
 export { setFeeConfig, getFeeConfig } from './client';
+
+// Dispute listing (admin review queue)
+export type { DisputeStatus, DisputeRecord, DisputePage } from './types';
+export { listDisputes } from './client';
 
 // Cross-asset payment support (Stellar DEX path conversion)
 export type {
@@ -46,3 +53,34 @@ export type {
   PathPaymentPayload,
 } from './types';
 export { processPaymentCrossAsset, buildPathPaymentPayload } from './client';
+
+// Payer-initiated cancellation of pending payments
+export { cancelPendingPayment } from './client';
+export type { PaymentCancelledByPayerEvent } from './types';
+// Stellar Turret integration (off-chain pre-flight validation)
+export type {
+  TurretConfig,
+  TurretValidationResult,
+  TurretBatchPaymentPayload,
+} from './turret';
+export {
+  configureTurret,
+  getTurretConfig,
+  isTurretEnabled,
+  validateBatchPaymentWithTurret,
+  validateBatchPayment,
+} from './turret';
+// Dispute status query (public-safe dispute record)
+export type { DisputeRecord, PublicDisputeStatus } from './types';
+export { getDispute, toPublicDisputeStatus } from './client';
+
+// Batch payment builder (fluent API)
+export { BatchPaymentBuilder, MAX_BATCH_SIZE } from './batchPaymentBuilder';
+export type { BatchPaymentItem, BatchPaymentBuilderOptions } from './types';
+
+// Split payment (marketplace merchant-to-merchant forwarding)
+export type { SplitRecipient, SplitPaymentParams } from './types';
+export { splitPayment } from './client';
+
+// Merchant name secondary index lookup
+export { getMerchantByName } from './client';
