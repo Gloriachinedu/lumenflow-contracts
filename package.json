@@ -11,16 +11,27 @@
     "test:lighthouse": "npm --prefix frontend run test:lighthouse",
     "lint:html": "htmlhint \"frontend/**/*.html\" --config .htmlhintrc",
     "lint:js": "eslint \"frontend/**/*.js\" \"tests/**/*.js\"",
+    "lint:commit": "commitlint --edit",
+    "lint:pr-title": "commitlint --verbose",
     "check:i18n": "node scripts/check-i18n-locales.mjs",
     "check:roadmap": "node scripts/check-roadmap-tracking.mjs",
-    "test:roadmap": "node --test \"scripts/*.test.mjs\""
+    "test:roadmap": "node --test \"scripts/*.test.mjs\"",
+    "release": "semantic-release"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.10.2",
+    "@commitlint/cli": "^19.6.1",
+    "@commitlint/config-conventional": "^19.6.0",
     "@html-eslint/eslint-plugin": "^0.67.0",
     "@playwright/test": "^1.63.0",
+    "@semantic-release/changelog": "^6.0.3",
+    "@semantic-release/commit-analyzer": "^13.0.1",
+    "@semantic-release/git": "^10.0.1",
+    "@semantic-release/github": "^11.0.1",
+    "@semantic-release/release-notes-generator": "^14.0.3",
     "eslint": "^10.13.0",
     "globals": "^17.13.0",
-    "htmlhint": "^1.9.2"
+    "htmlhint": "^1.9.2",
+    "semantic-release": "^24.2.1"
   }
 }
