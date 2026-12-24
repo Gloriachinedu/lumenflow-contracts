@@ -2,8 +2,12 @@ import {
   getDefaultConfig,
   resolveConfig,
   LumenFlowClient,
+  LumenFlowConfigError,
   ResolvedLumenFlowConfig,
 } from './config';
+
+const VALID_CONTRACT_ID =
+  'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
 
 describe('getDefaultConfig', () => {
   it('returns correct local preset', () => {
@@ -171,5 +175,112 @@ describe('LumenFlowClient', () => {
           turretEndpoint: 'invalid-endpoint',
         }),
     ).toThrow(/turretEndpoint/);
+  });
+});
+
+describe('LumenFlowClient config validation', () => {
+  it('constructs successfully with a valid config', () => {
+    const client = new LumenFlowClient({
+      network: 'testnet',
+      rpcUrl: 'https://soroban-testnet.stellar.org',
+      contractId: VALID_CONTRACT_ID,
+      networkPassphrase: 'Test SDF Network ; September 2015',
+    });
+    expect(client.config.rpcUrl).toBe('https://soroban-testnet.stellar.org');
+    expect(client.config.contractId).toBe(VALID_CONTRACT_ID);
+    expect(client.config.networkPassphrase).toBe(
+      'Test SDF Network ; September 2015',
+    );
+  });
+
+  it('throws LumenFlowConfigError when rpcUrl is missing', () => {
+    expect(
+      () =>
+        new LumenFlowClient({
+          network: 'testnet',
+          rpcUrl: '',
+          contractId: VALID_CONTRACT_ID,
+        }),
+    ).toThrow(LumenFlowConfigError);
+    expect(
+      () =>
+        new LumenFlowClient({
+          network: 'testnet',
+          rpcUrl: '',
+          contractId: VALID_CONTRACT_ID,
+        }),
+    ).toThrow(/rpcUrl/);
+  });
+
+  it('throws LumenFlowConfigError when contractId is missing', () => {
+    expect(
+      () =>
+        new LumenFlowClient({
+          network: 'testnet',
+          contractId: '',
+        }),
+    ).toThrow(LumenFlowConfigError);
+    expect(
+      () =>
+        new LumenFlowClient({
+          network: 'testnet',
+          contractId: '',
+        }),
+    ).toThrow(/contractId/);
+  });
+
+  it('throws LumenFlowConfigError when networkPassphrase is missing', () => {
+    expect(
+      () =>
+        new LumenFlowClient({
+          network: 'testnet',
+          contractId: VALID_CONTRACT_ID,
+          networkPassphrase: '',
+        }),
+    ).toThrow(LumenFlowConfigError);
+    expect(
+      () =>
+        new LumenFlowClient({
+          network: 'testnet',
+          contractId: VALID_CONTRACT_ID,
+          networkPassphrase: '',
+        }),
+    ).toThrow(/networkPassphrase/);
+  });
+
+  it('throws LumenFlowConfigError when rpcUrl is not a valid URL', () => {
+    expect(
+      () =>
+        new LumenFlowClient({
+          network: 'testnet',
+          rpcUrl: 'not-a-url',
+          contractId: VALID_CONTRACT_ID,
+        }),
+    ).toThrow(LumenFlowConfigError);
+    expect(
+      () =>
+        new LumenFlowClient({
+          network: 'testnet',
+          rpcUrl: 'not-a-url',
+          contractId: VALID_CONTRACT_ID,
+        }),
+    ).toThrow(/rpcUrl/);
+  });
+
+  it('throws LumenFlowConfigError when contractId is not a valid Stellar contract address', () => {
+    expect(
+      () =>
+        new LumenFlowClient({
+          network: 'testnet',
+          contractId: 'not-a-contract',
+        }),
+    ).toThrow(LumenFlowConfigError);
+    expect(
+      () =>
+        new LumenFlowClient({
+          network: 'testnet',
+          contractId: 'not-a-contract',
+        }),
+    ).toThrow(/contractId/);
   });
 });

@@ -33,11 +33,14 @@
  * `scripts/check-i18n-locales.mjs` enforces this in CI — when adding a new
  * key, add it to all locale files at the same time.
  */
-const SUPPORTED_LOCALES = {
+export const SUPPORTED_LOCALES = {
   en: 'en',
   es: 'es',
   pt: 'pt',
 };
+
+/** Canonical list of supported locale codes, e.g. ['en', 'es', 'pt']. */
+export const SUPPORTED_LOCALE_CODES = Object.keys(SUPPORTED_LOCALES);
 
 const DEFAULT_LOCALE = 'en';
 const STORAGE_KEY    = 'lf-lang';

@@ -346,6 +346,42 @@ logging.basicConfig(
 )
 log = logging.getLogger("lumenflow_exporter")
 
+
+def _redact_log_value(value):
+    """Redact sensitive fields from a log argument before emission."""
+    try:
+        from redact import redact_string
+    except ImportError:  # pragma: no cover - redact module unavailable
+        return value
+    if isinstance(value, str):
+        return redact_string(value)
+    if isinstance(value, dict):
+        return redact_string(json.dumps(value, default=str))
+    return value
+
+
+class _RedactingFilter(logging.Filter):
+    """Logging filter that scrubs sensitive fields from every log record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            from redact import redact_string
+        except ImportError:  # pragma: no cover - redact module unavailable
+            return True
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001
+            return True
+        redacted = redact_string(message)
+        if redacted != message:
+            record.msg = redacted
+            record.args = ()
+        return True
+
+
+log.addFilter(_RedactingFilter())
+=======
+
 # ─── Configuration ─────────────────────────────────────────────────────────────
 CONTRACT_ID     = os.environ.get("CONTRACT_ID", "")
 HORIZON_URL     = os.environ.get("HORIZON_URL", "https://horizon-testnet.stellar.org")
@@ -502,6 +538,15 @@ payment_amount = Histogram(
     buckets=[100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000],
 )
 
+# SLI backing the payment confirmation SLOs (see docs/payment-confirmation-slos.md).
+# Buckets span sub-second through 60s+ so the 10s P99 threshold is well resolved.
+payment_confirmation_latency_seconds = Histogram(
+    "lumenflow_payment_confirmation_latency_seconds",
+    "Server-side payment confirmation latency (confirmed_at - submitted_at) in seconds",
+    LABELS,
+    buckets=[0.1, 0.25, 0.5, 1, 2, 5, 6, 10, 20, 30, 60, 120],
+)
+
 active_merchants = Gauge(
     "lumenflow_active_merchants",
     "Approximate count of active (registered) merchants (increments only)",
@@ -600,6 +645,30 @@ def process_event(event: dict) -> None:
             except (ValueError, TypeError):
                 pass
 
+        # Record confirmation latency for the payment confirmation SLO.
+        submitted_at = value.get("submitted_at")
+        confirmed_at = value.get("confirmed_at")
+        if submitted_at is not None and confirmed_at is not None:
+            try:
+                latency = float(confirmed_at) - float(submitted_at)
+            except (ValueError, TypeError):
+                log.warning(
+                    "Skipping payment confirmation latency sample: non-numeric "
+                    "timestamps submitted_at=%r confirmed_at=%r",
+                    submitted_at,
+                    confirmed_at,
+                )
+            else:
+                if latency < 0:
+                    log.warning(
+                        "Dropping negative payment confirmation latency sample "
+                        "(%.3fs) for contract %s",
+                        latency,
+                        CONTRACT_ID,
+                    )
+                else:
+                    payment_confirmation_latency_seconds.labels(*lbl).observe(latency)
+
     elif event_name == "refund_initiated":
         refunds_initiated_total.labels(*lbl).inc()
 
@@ -650,7 +719,11 @@ def process_event(event: dict) -> None:
 
     # Redact before any debug/info logging of the raw event payload
     safe = redact_event(event)
-    log.debug("Processed event: %s payload=%s", event_name, safe.get("value", {}))
+    log.debug(
+        "Processed event: %s payload=%s",
+        _redact_log_value(event_name),
+        _redact_log_value(safe.get("value", {})),
+    )
 
 
 # ─── Scrape loop ───────────────────────────────────────────────────────────────
@@ -669,7 +742,7 @@ def scrape_once(cursor: str) -> str:
         resp = SESSION.get(url, timeout=15)
         resp.raise_for_status()
     except Exception as exc:
-        log.warning("Horizon request failed: %s", exc)
+        log.warning("Horizon request failed: %s", _redact_log_value(str(exc)))
         scrape_errors_total.labels(CONTRACT_ID).inc()
         return cursor
 
@@ -683,7 +756,7 @@ def scrape_once(cursor: str) -> str:
             cursor = paging_token
 
     last_scrape_timestamp.labels(CONTRACT_ID).set(time.time())
-    log.info("Scraped %d events; cursor=%s", len(records), cursor)
+    log.info("Scraped %d events; cursor=%s", len(records), _redact_log_value(cursor))
     return cursor
 
 
@@ -701,9 +774,9 @@ def _make_tls_server_class(ssl_context: ssl.SSLContext):
 
 def main() -> None:
     log.info("Starting LumenFlow Prometheus exporter")
-    log.info("Contract : %s", CONTRACT_ID)
+    log.info("Contract : %s", _redact_log_value(CONTRACT_ID))
     log.info("Build    : %s (%s)", BUILD_VERSION, BUILD_COMMIT)
-    log.info("Horizon  : %s", HORIZON_URL)
+    log.info("Horizon  : %s", _redact_log_value(HORIZON_URL))
     log.info("Port     : %d", EXPORTER_PORT)
     log.info("Interval : %ds", SCRAPE_INTERVAL)
 
