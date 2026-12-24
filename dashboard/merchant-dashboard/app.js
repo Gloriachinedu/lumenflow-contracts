@@ -165,6 +165,230 @@ const accountEl  = document.getElementById('account');
 const tableBody  = document.querySelector('#refundsTable tbody');
 const emptyEl    = document.getElementById('empty');
 
+// ── Net-term escrow helpers ───────────────────────────────────────────────────
+
+/**
+ * Returns true when an escrow record represents a net-term (B2B) escrow,
+ * i.e. one created with `create_net_term_escrow` and carrying a net-days term.
+ *
+ * @param {object} escrow
+ * @returns {boolean}
+ */
+function isNetTermEscrow(escrow) {
+  if (!escrow) return false;
+  if (escrow.netDays != null || escrow.net_days != null) return true;
+  return String(escrow.escrowType || escrow.escrow_type || '').toLowerCase() === 'net_term';
+}
+
+/**
+ * Splits a list of escrows into standard and net-term buckets.
+ *
+ * @param {object[]} escrows
+ * @returns {{standard: object[], netTerm: object[]}}
+ */
+function partitionEscrows(escrows) {
+  const standard = [];
+  const netTerm  = [];
+  for (const e of escrows || []) {
+    if (isNetTermEscrow(e)) netTerm.push(e);
+    else standard.push(e);
+  }
+  return { standard, netTerm };
+}
+
+/**
+ * Normalises a raw escrow record (camelCase or snake_case) into the shape
+ * used by the dashboard renderers.
+ *
+ * @param {object} e
+ * @returns {object}
+ */
+function normalizeEscrow(e) {
+  const netDays = e.netDays != null ? Number(e.netDays)
+    : (e.net_days != null ? Number(e.net_days) : null);
+  return {
+    id:        e.id || e.escrowId || e.escrow_id || '',
+    orderId:   e.orderId || e.order_id || '',
+    merchant:  e.merchant || '',
+    amount:    Number(e.amount || 0),
+    token:     e.token || 'native',
+    status:    e.status || '',
+    createdAt: e.createdAt != null ? Number(e.createdAt)
+      : (e.created_at != null ? Number(e.created_at) : null),
+    unlockAt:  e.unlockAt != null ? Number(e.unlockAt)
+      : (e.unlock_at != null ? Number(e.unlock_at) : null),
+    netDays,
+    isNetTerm: isNetTermEscrow(e),
+  };
+}
+
+/**
+ * Formats a Unix timestamp (seconds) as a local date-time string, or '—'.
+ * @param {number|null} ts
+ * @returns {string}
+ */
+function formatUnixTs(ts) {
+  if (ts == null || isNaN(ts)) return '—';
+  return new Date(ts * 1000).toLocaleString();
+}
+
+/**
+ * Renders the standard escrow list into #standardEscrowsTable.
+ * @param {object[]} escrows - normalised escrow records
+ */
+function renderStandardEscrows(escrows) {
+  const bodyEl  = document.querySelector('#standardEscrowsTable tbody');
+  const emptyEl2 = document.getElementById('standardEscrowsEmpty');
+  if (!bodyEl) return;
+
+  bodyEl.innerHTML = '';
+  if (!escrows.length) {
+    if (emptyEl2) emptyEl2.style.display = 'block';
+    return;
+  }
+  if (emptyEl2) emptyEl2.style.display = 'none';
+
+  escrows.forEach(e => {
+    const tr = document.createElement('tr');
+    tr.dataset.escrowType = 'standard';
+    tr.innerHTML = `
+      <td>${e.id}</td>
+      <td>${e.orderId}</td>
+      <td>${formatAmount(e.amount, e.token)}</td>
+      <td>${e.status}</td>
+      <td>${formatUnixTs(e.createdAt)}</td>
+    `;
+    bodyEl.appendChild(tr);
+  });
+}
+
+/**
+ * Renders the net-term (B2B) escrow list into #netTermEscrowsTable, showing
+ * the net days and the scheduled unlock_at timestamp.
+ * @param {object[]} escrows - normalised escrow records
+ */
+function renderNetTermEscrows(escrows) {
+  const bodyEl  = document.querySelector('#netTermEscrowsTable tbody');
+  const emptyEl2 = document.getElementById('netTermEscrowsEmpty');
+  if (!bodyEl) return;
+
+  bodyEl.innerHTML = '';
+  if (!escrows.length) {
+    if (emptyEl2) emptyEl2.style.display = 'block';
+    return;
+  }
+  if (emptyEl2) emptyEl2.style.display = 'none';
+
+  escrows.forEach(e => {
+    const tr = document.createElement('tr');
+    tr.dataset.escrowType = 'net_term';
+    tr.innerHTML = `
+      <td>${e.id}</td>
+      <td>${e.orderId}</td>
+      <td>${formatAmount(e.amount, e.token)}</td>
+      <td>${e.netDays != null ? `Net-${e.netDays}` : '—'}</td>
+      <td>${formatUnixTs(e.unlockAt)}</td>
+      <td>${e.status}</td>
+    `;
+    bodyEl.appendChild(tr);
+  });
+}
+
+/**
+ * Fetches escrows for the connected merchant and renders standard and
+ * net-term escrows in their separate dashboard sections.
+ */
+async function fetchEscrows() {
+  const standardBody = document.querySelector('#standardEscrowsTable tbody');
+  const netTermBody  = document.querySelector('#netTermEscrowsTable tbody');
+  if (!standardBody && !netTermBody) return;
+
+  if (DEMO_MODE || !state.client) {
+    const mock = buildMockEscrows().map(normalizeEscrow);
+    const { standard, netTerm } = partitionEscrows(mock);
+    renderStandardEscrows(standard);
+    renderNetTermEscrows(netTerm);
+    return;
+  }
+
+  if (!state.wallet) {
+    renderStandardEscrows([]);
+    renderNetTermEscrows([]);
+    return;
+  }
+
+  const merchant = state.wallet.account;
+  if (!getApiKey()) {
+    // API key error is already surfaced by fetchRefunds; just render empty.
+    renderStandardEscrows([]);
+    renderNetTermEscrows([]);
+    return;
+  }
+
+  try {
+    const res = await apiFetch(
+      `/dashboard/merchants/${encodeURIComponent(merchant)}/escrows?limit=50`
+    );
+    if (!res.ok) throw new Error(`Failed to load escrows (${res.status})`);
+    const body = await res.json();
+    const raw = Array.isArray(body) ? body : (body.escrows || []);
+    const escrows = raw.map(normalizeEscrow);
+    const { standard, netTerm } = partitionEscrows(escrows);
+    renderStandardEscrows(standard);
+    renderNetTermEscrows(netTerm);
+  } catch (err) {
+    if (err && (err.status === 401 || err.status === 429)) return; // already surfaced
+    showError(friendlyError(err));
+  }
+}
+
+/** Mock escrow data for demo mode, including net-term escrows. */
+function buildMockEscrows() {
+  const now = Math.floor(Date.now() / 1000);
+  return [
+    {
+      id: 'esc_001',
+      orderId: 'ORDER_001',
+      merchant: 'demo-merchant',
+      amount: 10_0000000,
+      token: 'native',
+      status: 'locked',
+      createdAt: now - 86_400,
+    },
+    {
+      id: 'esc_002',
+      orderId: 'ORDER_002',
+      merchant: 'demo-merchant',
+      amount: 5_0000000,
+      token: 'native',
+      status: 'released',
+      createdAt: now - 3 * 86_400,
+    },
+    {
+      id: 'esc_net_001',
+      orderId: 'ORDER_B2B_001',
+      merchant: 'demo-merchant',
+      amount: 50_0000000,
+      token: 'USDC',
+      status: 'locked',
+      createdAt: now - 2 * 86_400,
+      netDays: 30,
+      unlockAt: now - 2 * 86_400 + 30 * 86_400,
+    },
+    {
+      id: 'esc_net_002',
+      orderId: 'ORDER_B2B_002',
+      merchant: 'demo-merchant',
+      amount: 25_0000000,
+      token: 'USDC',
+      status: 'locked',
+      createdAt: now - 86_400,
+      netDays: 30,
+      unlockAt: now - 86_400 + 30 * 86_400,
+    },
+  ];
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //  PAYMENT LINK GENERATOR
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1572,6 +1796,7 @@ function applyWallet(info) {
 
   // Refresh data for the newly connected wallet
   fetchRefunds();
+  fetchEscrows();
   loadMerchantTier(info.account);
   loadMerchantLimits(info.account);
   refreshSettlementReport();
@@ -1695,7 +1920,9 @@ function exportToCsv() {
 
 // Poll every 10s
 fetchRefunds();
+fetchEscrows();
 setInterval(fetchRefunds, 10000);
+setInterval(fetchEscrows, 10000);
 
 // ── Restore wallet from localStorage ─────────────────────────────────────────
 
@@ -1908,7 +2135,9 @@ if (savedWallet) {
 
 // Initial fetch + poll every 30 s
 fetchRefunds();
+fetchEscrows();
 setInterval(fetchRefunds, 30_000);
+setInterval(fetchEscrows, 30_000);
 
 // Initial referral summary load for the restored wallet (if any)
 loadReferralSummary(state.wallet ? state.wallet.account : null);
@@ -2065,6 +2294,7 @@ async function loadReferralSummary(merchant) {
         statusEl.textContent = `✔ API key ${created.id} created for ${shorten(created.merchant || merchant)}.`;
       }
       fetchRefunds();
+      fetchEscrows();
     } catch (err) {
       showError(err.message || 'Failed to generate API key.');
     }

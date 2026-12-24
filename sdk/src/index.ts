@@ -73,6 +73,13 @@ export {
 // Dispute status query (public-safe dispute record)
 export type { DisputeRecord, PublicDisputeStatus } from './types';
 export { getDispute, toPublicDisputeStatus } from './client';
+// Net-term escrow support (Shopify B2B / Net-30 payment terms)
+export type {
+  NetTermEscrowParams,
+  NetTermEscrow,
+  NetTermEscrowStatus,
+} from './types';
+export { create_net_term_escrow } from './client';
 
 // Batch payment builder (fluent API)
 export { BatchPaymentBuilder, MAX_BATCH_SIZE } from './batchPaymentBuilder';

@@ -47,7 +47,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.87.0
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Install cross-compilation tools (Windows target)
@@ -70,11 +70,20 @@ jobs:
 
       - name: Build CLI binary
         run: |
+          set -o pipefail
           cargo build \
             --locked \
             --release \
             --package lumenflow-cli \
-            --target ${{ matrix.target }}
+            --target ${{ matrix.target }} 2>&1 | tee build-${{ matrix.target }}.log
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cli-nightly-build-log-${{ matrix.target }}-${{ github.run_id }}
+          path: build-${{ matrix.target }}.log
+          retention-days: 14
 
       - name: Determine build date and short SHA
         id: meta
@@ -149,7 +158,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.87.0
+          toolchain: stable
           targets: wasm32-unknown-unknown
 
       - name: Cache cargo registry
@@ -234,12 +243,66 @@ jobs:
           echo "## ❌ CLI Integration Tests FAILED" >> "$GITHUB_STEP_SUMMARY"
           echo "See artifact \`cli-integration-test-results-${{ github.run_id }}\` for the full log." >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Open GitHub Issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          LOG_FILE="integration-test-results/cli-integration.log"
+          LOG_TAIL=""
+          if [[ -f "$LOG_FILE" ]]; then
+            LOG_TAIL=$(tail -n 200 "$LOG_FILE")
+          fi
+          BODY=$(cat <<EOF
+          The nightly CLI integration tests against the latest Rust stable toolchain failed.
+
+          - **Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          - **Commit:** \`${{ github.sha }}\`
+          - **Date (UTC):** $(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+          ### Build / test log (last 200 lines)
+
+          \`\`\`
+          ${LOG_TAIL}
+          \`\`\`
+          EOF
+          )
+          gh issue create \
+            --repo "${{ github.repository }}" \
+            --title "Nightly CLI build failed against Rust stable ($(date -u +%Y-%m-%d))" \
+            --body "$BODY" \
+            --label "ci,nightly"
+
+  # NOTE: This workflow is intentionally NOT a required status check for PRs.
+  # It runs only on a nightly schedule (and manual dispatch), so failures here
+  # never block daytime PR merges.
   notify-failure:
     name: Notify Slack on Failure
     runs-on: ubuntu-latest
     needs: [build, integration-test]
     if: failure()
     steps:
+      - name: Open GitHub Issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BODY=$(cat <<EOF
+          The nightly CLI build against the latest Rust stable toolchain failed.
+
+          - **Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          - **Commit:** \`${{ github.sha }}\`
+          - **Date (UTC):** $(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+          See the run logs and the \`cli-nightly-build-log-*\` artifacts for the full build log.
+          EOF
+          )
+          gh issue create \
+            --repo "${{ github.repository }}" \
+            --title "Nightly CLI build failed against Rust stable ($(date -u +%Y-%m-%d))" \
+            --body "$BODY" \
+            --label "ci,nightly"
+
       - name: Post to #ci-alerts Slack channel
         uses: slackapi/slack-github-action@v4.1.0
         with:
