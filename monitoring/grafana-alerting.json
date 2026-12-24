@@ -50,7 +50,7 @@
         {
           "receiver": "slack-alerts",
           "object_matchers": [
-            ["alertname", "=~", "Payment Failure Rate High|Webhook Delivery Failure Rate High|RPC Error Rate High"]
+            ["alertname", "=~", "Payment Failure Rate High|Webhook Delivery Failure Rate High|RPC Error Rate High|Payment Confirmation Latency P99 High|Payment Confirmation Error Budget Burn Rate High"]
           ],
           "group_wait": "10s",
           "group_interval": "1m",
@@ -173,6 +173,80 @@
           "labels": {
             "severity": "critical",
             "team": "platform",
+            "service": "lumenflow"
+          },
+          "isPaused": false
+        },
+        {
+          "uid": "payment-confirmation-latency-p99-high",
+          "title": "Payment Confirmation Latency P99 High",
+          "condition": "A",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 300,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "editorMode": "code",
+                "expr": "histogram_quantile(0.99, sum by (le) (rate(lumenflow_payment_confirmation_latency_seconds_bucket[5m]))) > 10",
+                "instant": true,
+                "range": false,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200
+              }
+            }
+          ],
+          "noDataState": "NoData",
+          "execErrState": "Error",
+          "for": "5m",
+          "annotations": {
+            "summary": "Payment confirmation latency P99 is above 10s",
+            "description": "Payment confirmation latency P99 has exceeded the 10s SLO threshold for 5 consecutive minutes. Current value: {{ $value }}s. Investigate payment confirmation pipeline and downstream dependencies."
+          },
+          "labels": {
+            "severity": "critical",
+            "team": "payments",
+            "service": "lumenflow"
+          },
+          "isPaused": false
+        },
+        {
+          "uid": "payment-confirmation-error-budget-burn-rate-high",
+          "title": "Payment Confirmation Error Budget Burn Rate High",
+          "condition": "A",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 3600,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "editorMode": "code",
+                "expr": "(sum(rate(lumenflow_payment_confirmation_latency_seconds_bucket{le=\"10\"}[1h])) / clamp_min(sum(rate(lumenflow_payment_confirmation_latency_seconds_count[1h])), 0.001)) / 0.01 > 2",
+                "instant": true,
+                "range": false,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200
+              }
+            }
+          ],
+          "noDataState": "NoData",
+          "execErrState": "Error",
+          "for": "1h",
+          "annotations": {
+            "summary": "Payment confirmation error budget burn rate is above 2x",
+            "description": "Payment confirmation error budget is burning at more than 2x the sustainable rate over the last 1-hour window. Current burn rate: {{ $value }}x. Review payment confirmation latency and error trends."
+          },
+          "labels": {
+            "severity": "warning",
+            "team": "payments",
             "service": "lumenflow"
           },
           "isPaused": false

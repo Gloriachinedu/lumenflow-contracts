@@ -1,3 +1,4 @@
+// DATA: PII - see docs/data-classification.md
 /**
  * Field-level minimization for merchant and payer records (issue #894).
  *

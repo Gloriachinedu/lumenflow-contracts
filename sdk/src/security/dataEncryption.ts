@@ -1,3 +1,4 @@
+// DATA: PII - see docs/data-classification.md
 /**
  * Encrypt sensitive merchant data at rest with managed keys (issue #893).
  *

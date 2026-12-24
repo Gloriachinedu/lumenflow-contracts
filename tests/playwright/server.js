@@ -34,6 +34,29 @@ const MIME = {
 const server = http.createServer((req, res) => {
   const reqUrl = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const pathname = reqUrl.pathname === '/' ? '/frontend/index.html' : reqUrl.pathname;
+
+  // Test-only route: serves a minimal page that loads the global error
+  // boundary script so Playwright can inject thrown errors / rejections.
+  if (pathname === '/__test__/error-boundary.html') {
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Error Boundary Test Harness</title>
+</head>
+<body>
+  <main id="app">
+    <h1>Error Boundary Test Harness</h1>
+    <p id="harness-content">Content rendered successfully.</p>
+  </main>
+  <script src="/frontend/js/error-boundary.js"></script>
+</body>
+</html>`;
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html);
+    return;
+  }
+
   const filePath = path.join(ROOT, pathname);
 
   // Security: prevent path traversal outside the repo root.
@@ -60,6 +83,9 @@ const server = http.createServer((req, res) => {
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`Static server listening on http://127.0.0.1:${PORT}`);
 });
+
+// Export the server for programmatic use (e.g. Playwright specs).
+module.exports = server;
 
 // Handle clean shutdown.
 process.on('SIGTERM', () => server.close());
