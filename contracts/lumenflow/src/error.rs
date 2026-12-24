@@ -236,4 +236,21 @@ pub enum PaymentError {
     /// The sum of the split recipient amounts does not equal the payment total.
     /// Remediation: Ensure the recipient amounts sum exactly to the payment total (after any platform fee).
     SplitAmountMismatch = 121,
+    // Admin key rotation
+    /// No pending admin key rotation request exists. Remediation: Initiate a rotation via
+    /// `rotate_admin` before approving, cancelling, or finalizing it.
+    AdminRotationNotFound = 120,
+    /// The pending admin key rotation request has expired (48-hour timeout elapsed without
+    /// reaching quorum). Remediation: Start a new rotation request via `rotate_admin`.
+    AdminRotationExpired = 121,
+    /// The caller has already approved this admin key rotation request. Remediation: Wait for
+    /// other admin signers to approve.
+    AdminRotationAlreadyApproved = 122,
+    /// The admin key rotation request lacks the required number of signer approvals to finalize.
+    /// Remediation: Collect approvals from the required quorum of admin signers.
+    InsufficientAdminRotationApprovals = 123,
+    /// The supplied rotation quorum configuration is invalid (e.g. zero threshold, threshold
+    /// greater than the number of signers, or too many signers). Remediation: Provide a valid
+    /// quorum configuration such as the default 2-of-3.
+    InvalidRotationQuorum = 124,
 }
