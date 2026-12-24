@@ -9,6 +9,7 @@ import { withRetry, RetryConfig, DEFAULT_RETRY_CONFIG } from './retry';
 import { WebhookStatusTracker } from './webhookStatus';
 import { Address } from '@stellar/stellar-sdk';
 import { DisputeStatus, DisputePage } from './types';
+import { PaymentSummaryCache } from './paymentSummaryCache';
 
 /**
  * Delivery status of a webhook event, as returned by
@@ -442,6 +443,12 @@ export interface ClientConfig {
    * on-chain.
    */
   turretEndpoint?: string;
+   * Cache `getPaymentSummary` lookups in memory for a short window
+   * (30 seconds, max 500 entries). Cached entries are invalidated when the
+   * client submits a refund or a status change for the order.
+   * Defaults to `true`; pass `false` to disable the cache.
+   */
+  cacheEnabled?: boolean;
 }
 
 /**
@@ -478,6 +485,7 @@ export class LumenFlowClient {
   private destroyed = false;
   private readonly subscriptionStops = new Set<() => void>();
   private turretEndpoint?: string;
+  private paymentSummaryCache?: PaymentSummaryCache;
 
   /**
    * Creates a new {@link LumenFlowClient}.
@@ -504,6 +512,8 @@ export class LumenFlowClient {
     this.strictVersionCheck = config.strictVersionCheck ?? false;
     this.retryConfig = { ...DEFAULT_RETRY_CONFIG, ...config.retryConfig };
     this.turretEndpoint = config.turretEndpoint;
+    this.paymentSummaryCache =
+      config.cacheEnabled === false ? undefined : new PaymentSummaryCache();
   }
 
   /**
@@ -1107,7 +1117,7 @@ export class LumenFlowClient {
     idempotencyKey?: string,
     externalId?: string | null
   ): Promise<void> {
-    return withIdempotency(idempotencyKey, () =>
+    await withIdempotency(idempotencyKey, () =>
       this.processPaymentWithNonce(
         payer,
         orderId,
@@ -1120,6 +1130,7 @@ export class LumenFlowClient {
         externalId
       )
     );
+    this.paymentSummaryCache?.invalidate(orderId);
   }
 
   async batchPayment(
@@ -1277,7 +1288,14 @@ export class LumenFlowClient {
    * @throws {@link LumenFlowError} with `PaymentErrorCode.PaymentNotFound` if the order does not exist.
    */
   async getPaymentSummary(orderId: string): Promise<PaymentSummary> {
-    return await this.call("get_payment_summary", [orderId]);
+    const cached = this.paymentSummaryCache?.get(orderId);
+    if (cached) return cached;
+
+    const summary: PaymentSummary = await this.call("get_payment_summary", [
+      orderId,
+    ]);
+    this.paymentSummaryCache?.set(orderId, summary);
+    return summary;
   }
 
   /**
@@ -1301,6 +1319,7 @@ export class LumenFlowClient {
       orderId,
       refundedAmount,
     ]);
+    this.paymentSummaryCache?.invalidate(orderId);
   }
 
   /**
@@ -1495,6 +1514,7 @@ export class LumenFlowClient {
       amount,
       reason,
     ]);
+    this.paymentSummaryCache?.invalidate(orderId);
   }
 
   /**
