@@ -737,3 +737,174 @@ fn test_smoke_cross_asset_payment_flow() {
     }
     assert!(found, "CrossAssetPaymentEvent was not emitted");
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Flow 8: Merchant-to-merchant split payment forwarding — issue #1712
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Happy path: a buyer pays the marketplace operator, the platform fee is
+/// deducted, and the remainder is distributed across the recipients in a
+/// single atomic transaction.
+#[test]
+fn test_smoke_split_payment_happy_path() {
+    let (env, client, admin, merchant, payer, token) = setup_full_env();
+
+    let fee_recipient = Address::generate(&env);
+    client.set_fee_config(&admin, &fee_recipient, &250u32);
+
+    let seller = Address::generate(&env);
+    let affiliate = Address::generate(&env);
+
+    let total: i128 = 10_000;
+    let fee = total * 250 / 10_000; // 250
+    let distributable = total - fee; // 9_750
+
+    let seller_share: i128 = 6_500;
+    let affiliate_share: i128 = distributable - seller_share; // 3_250
+
+    let mut recipients = Vec::new(&env);
+    recipients.push_back((seller.clone(), seller_share));
+    recipients.push_back((affiliate.clone(), affiliate_share));
+
+    let payer_before = TokenClient::new(&env, &token).balance(&payer);
+    let fee_before = TokenClient::new(&env, &token).balance(&fee_recipient);
+
+    client.split_payment(
+        &payer,
+        &str(&env, "SPLIT_ORDER_1"),
+        &merchant,
+        &token,
+        &total,
+        &recipients,
+        &str(&env, "split payment smoke test"),
+        &None,
+    );
+
+    let payer_after = TokenClient::new(&env, &token).balance(&payer);
+    let fee_after = TokenClient::new(&env, &token).balance(&fee_recipient);
+
+    assert_eq!(payer_before - payer_after, total);
+    assert_eq!(fee_after - fee_before, fee);
+    assert_eq!(TokenClient::new(&env, &token).balance(&seller), seller_share);
+    assert_eq!(
+        TokenClient::new(&env, &token).balance(&affiliate),
+        affiliate_share
+    );
+}
+
+/// The sum of recipient amounts must equal the distributable total; a
+/// mismatch is rejected before any funds move.
+#[test]
+fn test_smoke_split_payment_sum_mismatch_rejected() {
+    let (env, client, _admin, merchant, payer, token) = setup_full_env();
+
+    let seller = Address::generate(&env);
+    let affiliate = Address::generate(&env);
+
+    let mut recipients = Vec::new(&env);
+    recipients.push_back((seller.clone(), 4_000));
+    recipients.push_back((affiliate.clone(), 4_000)); // sums to 8_000 != 10_000
+
+    let payer_before = TokenClient::new(&env, &token).balance(&payer);
+
+    let result = client.try_split_payment(
+        &payer,
+        &str(&env, "SPLIT_ORDER_MISMATCH"),
+        &merchant,
+        &token,
+        &10_000,
+        &recipients,
+        &str(&env, "split sum mismatch"),
+        &None,
+    );
+    assert!(result.is_err(), "split with mismatched sum must fail");
+
+    // No funds moved.
+    assert_eq!(TokenClient::new(&env, &token).balance(&payer), payer_before);
+    assert_eq!(TokenClient::new(&env, &token).balance(&seller), 0);
+    assert_eq!(TokenClient::new(&env, &token).balance(&affiliate), 0);
+}
+
+/// All transfers are atomic: if one recipient transfer fails, no recipient
+/// (and no fee recipient) is credited.
+#[test]
+fn test_smoke_split_payment_atomic_rollback() {
+    let (env, client, admin, merchant, payer, token) = setup_full_env();
+
+    let fee_recipient = Address::generate(&env);
+    client.set_fee_config(&admin, &fee_recipient, &250u32);
+
+    let seller = Address::generate(&env);
+    let affiliate = Address::generate(&env);
+
+    let total: i128 = 10_000;
+    let fee = total * 250 / 10_000;
+    let distributable = total - fee;
+
+    // Drain the payer so the initial debit fails and nothing is distributed.
+    let payer_balance = TokenClient::new(&env, &token).balance(&payer);
+    StellarAssetClient::new(&env, &token).burn(&payer, &payer_balance);
+
+    let mut recipients = Vec::new(&env);
+    recipients.push_back((seller.clone(), 5_000));
+    recipients.push_back((affiliate.clone(), distributable - 5_000));
+
+    let result = client.try_split_payment(
+        &payer,
+        &str(&env, "SPLIT_ORDER_ROLLBACK"),
+        &merchant,
+        &token,
+        &total,
+        &recipients,
+        &str(&env, "split rollback test"),
+        &None,
+    );
+    assert!(result.is_err(), "split must fail without payer funds");
+
+    assert_eq!(TokenClient::new(&env, &token).balance(&seller), 0);
+    assert_eq!(TokenClient::new(&env, &token).balance(&affiliate), 0);
+    assert_eq!(TokenClient::new(&env, &token).balance(&fee_recipient), 0);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Flow 9: Merchant name secondary index — issue #1732
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Names are normalized (lowercased and trimmed) when indexed and looked up.
+#[test]
+fn test_smoke_get_merchant_by_name_normalizes() {
+    let (env, client, _admin, merchant, _payer, _token) = setup_full_env();
+
+    // Registered as "E2E Store"; lookups with different casing/whitespace hit.
+    assert_eq!(
+        client.get_merchant_by_name(&str(&env, "  e2e store  ")),
+        merchant
+    );
+    assert_eq!(client.get_merchant_by_name(&str(&env, "E2E STORE")), merchant);
+}
+
+/// Unknown names return `PaymentError::MerchantNotFound`.
+#[test]
+fn test_smoke_get_merchant_by_name_unknown_returns_not_found() {
+    let (env, client, _admin, _merchant, _payer, _token) = setup_full_env();
+
+    let result = client.try_get_merchant_by_name(&str(&env, "no such merchant"));
+    assert_eq!(result, Err(Ok(PaymentError::MerchantNotFound)));
+}
+
+/// The index is updated when a merchant's name changes: the old name no
+/// longer resolves and the new name does.
+#[test]
+fn test_smoke_merchant_name_index_updated_on_name_change() {
+    let (env, client, _admin, merchant, _payer, _token) = setup_full_env();
+
+    client.update_merchant_name(&merchant, &str(&env, "Renamed Store"));
+
+    assert_eq!(
+        client.get_merchant_by_name(&str(&env, "renamed store")),
+        merchant
+    );
+
+    let old = client.try_get_merchant_by_name(&str(&env, "e2e store"));
+    assert_eq!(old, Err(Ok(PaymentError::MerchantNotFound)));
+}

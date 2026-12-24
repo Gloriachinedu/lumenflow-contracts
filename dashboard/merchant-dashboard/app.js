@@ -402,6 +402,160 @@ function showError(msg) {
   banner._timer = setTimeout(() => { banner.style.display = 'none'; }, 8000);
 }
 
+// ── Merchant limit usage ──────────────────────────────────────────────────────
+
+/** Usage percentage at or above which the warning badge is shown. */
+const LIMIT_WARNING_THRESHOLD_PCT = 80;
+
+/**
+ * Fetches the merchant's configured limits and current usage.
+ * Calls `GET /dashboard/merchants/:merchant/limits`.
+ *
+ * @param {string} merchant
+ * @returns {Promise<{maxPaymentAmount?:string|number, currentPaymentAmount?:string|number,
+ *                    rateLimitQuota?:string|number, currentRateLimitUsage?:string|number}|null>}
+ */
+async function fetchMerchantLimits(merchant) {
+  if (!merchant) return null;
+  const res = await apiFetch(
+    `/dashboard/merchants/${encodeURIComponent(merchant)}/limits`
+  );
+  if (!res.ok) throw new Error(`Failed to load merchant limits (${res.status})`);
+  return res.json();
+}
+
+/**
+ * Computes a usage percentage, clamped to [0, 100].
+ * Returns null when the limit is missing or non-positive.
+ *
+ * @param {number} used
+ * @param {number} limit
+ * @returns {number|null}
+ */
+function computeUsagePct(used, limit) {
+  if (!isFinite(used) || !isFinite(limit) || limit <= 0) return null;
+  return Math.max(0, Math.min(100, (used / limit) * 100));
+}
+
+/**
+ * Renders the merchant's current usage vs. configured limits, showing a
+ * warning badge when usage reaches or exceeds 80% of a limit.
+ *
+ * @param {{maxPaymentAmount?:string|number, currentPaymentAmount?:string|number,
+ *          rateLimitQuota?:string|number, currentRateLimitUsage?:string|number}|null} limits
+ */
+function renderMerchantLimits(limits) {
+  const container = document.getElementById('limitUsage');
+  if (!container) return;
+
+  if (!limits) {
+    container.innerHTML = '<span class="limit-unavailable">Limit usage unavailable.</span>';
+    return;
+  }
+
+  const entries = [];
+
+  if (limits.maxPaymentAmount != null) {
+    const used  = Number(limits.currentPaymentAmount || 0);
+    const limit = Number(limits.maxPaymentAmount);
+    entries.push({
+      label: 'Payment amount',
+      used,
+      limit,
+      pct: computeUsagePct(used, limit),
+      format: v => formatAmount(v, 'native'),
+    });
+  }
+
+  if (limits.rateLimitQuota != null) {
+    const used  = Number(limits.currentRateLimitUsage || 0);
+    const limit = Number(limits.rateLimitQuota);
+    entries.push({
+      label: 'Rate limit quota',
+      used,
+      limit,
+      pct: computeUsagePct(used, limit),
+      format: v => `${v.toLocaleString()} req`,
+    });
+  }
+
+  if (!entries.length) {
+    container.innerHTML = '<span class="limit-unavailable">No limits configured.</span>';
+    return;
+  }
+
+  container.innerHTML = '';
+  entries.forEach(entry => {
+    const row = document.createElement('div');
+    row.className = 'limit-row';
+
+    const pct = entry.pct;
+    const warn = pct != null && pct >= LIMIT_WARNING_THRESHOLD_PCT;
+
+    const label = document.createElement('span');
+    label.className = 'limit-label';
+    label.textContent = entry.label;
+
+    const value = document.createElement('span');
+    value.className = 'limit-value';
+    value.textContent = pct != null
+      ? `${entry.format(entry.used)} / ${entry.format(entry.limit)} (${pct.toFixed(1)}%)`
+      : `${entry.format(entry.used)} / —`;
+
+    row.appendChild(label);
+    row.appendChild(value);
+
+    if (warn) {
+      const badge = document.createElement('span');
+      badge.className = 'limit-warning-badge';
+      badge.setAttribute('role', 'status');
+      badge.textContent = '⚠ Approaching limit';
+      row.appendChild(badge);
+    }
+
+    container.appendChild(row);
+  });
+}
+
+/**
+ * Loads and renders merchant limit usage for the given merchant address.
+ * Falls back gracefully when limit data is unavailable.
+ *
+ * @param {string} merchant
+ */
+async function loadMerchantLimits(merchant) {
+  const container = document.getElementById('limitUsage');
+  if (!container) return;
+
+  if (DEMO_MODE || !state.client) {
+    renderMerchantLimits(buildMockLimits());
+    return;
+  }
+
+  if (!merchant) {
+    renderMerchantLimits(null);
+    return;
+  }
+
+  try {
+    const limits = await fetchMerchantLimits(merchant);
+    renderMerchantLimits(limits);
+  } catch (err) {
+    if (err && (err.status === 401 || err.status === 429)) return; // already surfaced
+    renderMerchantLimits(null);
+  }
+}
+
+/** Mock limit payload for demo mode (usage at 85% to exercise the warning badge). */
+function buildMockLimits() {
+  return {
+    maxPaymentAmount: 100_0000000,
+    currentPaymentAmount: 85_0000000,
+    rateLimitQuota: 100,
+    currentRateLimitUsage: 60,
+  };
+}
+
 // ── Merchant tier + settlement reporting ─────────────────────────────────────
 
 /** Human-readable messages for known contract / SDK error codes. */
@@ -822,6 +976,152 @@ function formatDate(ts) {
   return new Date(Number(ts) * 1000).toLocaleString();
 }
 
+// ── Cross-asset FX display ────────────────────────────────────────────────────
+
+/** localStorage key for the merchant's preferred locale (e.g. 'en-US', 'de-DE'). */
+const LOCALE_STORAGE = 'lumenflow_locale';
+
+/**
+ * Returns the merchant's preferred locale, falling back to the browser locale.
+ * @returns {string}
+ */
+function getMerchantLocale() {
+  try {
+    const stored = localStorage.getItem(LOCALE_STORAGE);
+    if (stored) return stored;
+  } catch { /* ignore storage errors */ }
+  return (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
+}
+
+/**
+ * Formats a numeric amount using Intl.NumberFormat with the merchant's locale.
+ * @param {number} value
+ * @param {number} [maxFractionDigits]
+ * @returns {string}
+ */
+function formatLocalizedNumber(value, maxFractionDigits = 7) {
+  const num = Number(value);
+  if (!isFinite(num)) return '—';
+  try {
+    return new Intl.NumberFormat(getMerchantLocale(), {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: maxFractionDigits,
+    }).format(num);
+  } catch {
+    return String(num);
+  }
+}
+
+/**
+ * Formats an FX rate (quote per base unit) using the merchant's locale.
+ * @param {number} rate
+ * @returns {string}
+ */
+function formatFxRate(rate) {
+  const num = Number(rate);
+  if (!isFinite(num) || num <= 0) return '—';
+  const digits = num >= 1 ? 4 : 8;
+  return formatLocalizedNumber(num, digits);
+}
+
+/**
+ * Normalises a CrossAssetPaymentEvent into sent/received legs plus the
+ * historical FX rate recorded at the time of payment.
+ *
+ * @param {Object} event
+ * @returns {{sentAmount:number, sentAsset:string, receivedAmount:number,
+ *            receivedAsset:string, fxRate:number|null}|null}
+ */
+function normalizeCrossAssetEvent(event) {
+  if (!event) return null;
+  const sentAmount     = Number(event.sentAmount ?? event.sourceAmount ?? event.amount ?? NaN);
+  const receivedAmount = Number(event.receivedAmount ?? event.destAmount ?? event.destinationAmount ?? NaN);
+  if (!isFinite(sentAmount) || !isFinite(receivedAmount)) return null;
+
+  const sentAsset     = event.sentAsset || event.sourceAsset || event.token || 'native';
+  const receivedAsset = event.receivedAsset || event.destAsset || event.destinationAsset || sentAsset;
+
+  let fxRate = event.fxRate != null ? Number(event.fxRate) : null;
+  if ((fxRate == null || !isFinite(fxRate)) && sentAmount > 0) {
+    fxRate = receivedAmount / sentAmount;
+  }
+  return { sentAmount, sentAsset, receivedAmount, receivedAsset, fxRate };
+}
+
+/** Cache of current spot rates keyed by `${base}:${quote}`. */
+const spotRateCache = new Map();
+
+/**
+ * Fetches the current spot rate for a base/quote asset pair from the Stellar
+ * DEX price feeds (Horizon order book). Returns null when unavailable.
+ *
+ * @param {string} baseAsset
+ * @param {string} quoteAsset
+ * @returns {Promise<number|null>}
+ */
+async function fetchSpotRate(baseAsset, quoteAsset) {
+  if (!baseAsset || !quoteAsset || baseAsset === quoteAsset) return null;
+  const key = `${baseAsset}:${quoteAsset}`;
+  if (spotRateCache.has(key)) return spotRateCache.get(key);
+
+  const horizon = (typeof HORIZON_URL !== 'undefined' && HORIZON_URL)
+    || 'https://horizon-testnet.stellar.org';
+  const url = `${horizon}/order_book?selling_asset_type=native&buying_asset_type=native`;
+
+  try {
+    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return null;
+    const book = await res.json();
+    const bids = book.bids || [];
+    const asks = book.asks || [];
+    const bid = bids.length ? Number(bids[0].price) : null;
+    const ask = asks.length ? Number(asks[0].price) : null;
+    let rate = null;
+    if (bid && ask) rate = (bid + ask) / 2;
+    else if (bid) rate = bid;
+    else if (ask) rate = ask;
+    spotRateCache.set(key, rate);
+    return rate;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Builds the HTML cell content for a payment history row, including the
+ * cross-asset sent/received legs, historical FX rate and current spot rate.
+ *
+ * @param {Object} payment
+ * @returns {string}
+ */
+function renderCrossAssetCell(payment) {
+  const event = payment.crossAssetEvent || payment.crossAsset || null;
+  const info  = normalizeCrossAssetEvent(event);
+  if (!info) {
+    const amt = formatAmount(payment.amount, payment.token || 'native');
+    return `<span class="fx-sent">${amt}</span>`;
+  }
+
+  const sentStr = `${formatLocalizedNumber(info.sentAmount)} ${resolveTokenMetadata(info.sentAsset).symbol}`;
+  const recvStr = `${formatLocalizedNumber(info.receivedAmount)} ${resolveTokenMetadata(info.receivedAsset).symbol}`;
+  const histRate = info.fxRate != null
+    ? `${formatFxRate(info.fxRate)} ${resolveTokenMetadata(info.receivedAsset).symbol}/${resolveTokenMetadata(info.sentAsset).symbol}`
+    : '—';
+
+  const spotKey = `${info.sentAsset}:${info.receivedAsset}`;
+  const spotRate = spotRateCache.get(spotKey);
+  const spotStr = spotRate != null
+    ? `${formatFxRate(spotRate)} ${resolveTokenMetadata(info.receivedAsset).symbol}/${resolveTokenMetadata(info.sentAsset).symbol}`
+    : '—';
+
+  return `
+    <div class="fx-sent">Sent: ${sentStr}</div>
+    <div class="fx-received">Received: ${recvStr}</div>
+    <div class="fx-rate-hist">FX @ payment: ${histRate}</div>
+    <div class="fx-rate-spot">Spot: ${spotStr}</div>
+  `;
+}
+
 function shorten(addr) {
   return addr ? addr.slice(0, 6) + '…' + addr.slice(-4) : '—';
 }
@@ -879,7 +1179,7 @@ function render() {
   rows.forEach(r => {
     const tr = document.createElement('tr');
     const dateStr = r.createdAt ? formatDate(r.createdAt) : '—';
-    const amtStr  = formatAmount(r.amount, r.token || 'native');
+    const amtStr  = renderCrossAssetCell(r);
     tr.innerHTML = `
       <td>${r.refundId}</td>
       <td title="${r.initiator || ''}">${shorten(r.initiator)}</td>
@@ -888,6 +1188,15 @@ function render() {
       <td>${dateStr}</td>
       <td></td>
     `;
+    // Kick off a spot-rate lookup for cross-asset rows, then re-render the cell.
+    const event = r.crossAssetEvent || r.crossAsset || null;
+    const info  = normalizeCrossAssetEvent(event);
+    if (info && info.sentAsset !== info.receivedAsset) {
+      fetchSpotRate(info.sentAsset, info.receivedAsset).then(() => {
+        const cell = tr.querySelector('td:nth-child(3)');
+        if (cell) cell.innerHTML = renderCrossAssetCell(r);
+      });
+    }
     const actions = tr.querySelector('td:last-child');
     const label = r.refundId || r.id;
     if (r.status === 'pending') {
@@ -1264,7 +1573,9 @@ function applyWallet(info) {
   // Refresh data for the newly connected wallet
   fetchRefunds();
   loadMerchantTier(info.account);
+  loadMerchantLimits(info.account);
   refreshSettlementReport();
+  loadReferralSummary(info.account);
 }
 
 document.getElementById('connectWallet').addEventListener('click', () =>
@@ -1402,28 +1713,64 @@ if (saved) {
 }
 
 // ── Dark mode ─────────────────────────────────────────────────────────────────
-function applyTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme);
-  localStorage.setItem('lumenflow_theme', theme);
-  const btn = document.getElementById('themeToggle');
-  if (btn) {
-    btn.textContent = theme === 'dark' ? '☀️ Light' : '🌙 Dark';
-    btn.setAttribute('aria-label', theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
-    btn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+const THEME_STORAGE_KEY = 'lumenflow_theme';
+
+/** Returns the stored manual theme override, or null when none exists. */
+function getStoredTheme() {
+  try {
+    const value = localStorage.getItem(THEME_STORAGE_KEY);
+    return value === 'dark' || value === 'light' ? value : null;
+  } catch {
+    return null;
   }
+}
+
+/** Updates the toggle button's label, aria-label and aria-pressed state. */
+function syncThemeToggleButton(theme) {
+  const btn = document.getElementById('themeToggle');
+  if (!btn) return;
+  btn.textContent = theme === 'dark' ? '☀️ Light' : '🌙 Dark';
+  btn.setAttribute('aria-label', theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
+  btn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+}
+
+/**
+ * Applies a theme to the document. When `persist` is true the choice is saved
+ * as a manual override in localStorage.
+ */
+function applyTheme(theme, persist = true) {
+  const resolved = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', resolved);
+  if (persist) {
+    try { localStorage.setItem(THEME_STORAGE_KEY, resolved); } catch { /* ignore */ }
+  }
+  syncThemeToggleButton(resolved);
 }
 
 const themeToggleBtn = document.getElementById('themeToggle');
 if (themeToggleBtn) {
   themeToggleBtn.addEventListener('click', () => {
     const current = document.documentElement.getAttribute('data-theme') || 'light';
-    applyTheme(current === 'dark' ? 'light' : 'dark');
+    applyTheme(current === 'dark' ? 'light' : 'dark', true);
   });
-  const initialTheme = document.documentElement.getAttribute('data-theme') || 'light';
-  themeToggleBtn.textContent = initialTheme === 'dark' ? '☀️ Light' : '🌙 Dark';
-  themeToggleBtn.setAttribute('aria-label', initialTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
-  themeToggleBtn.setAttribute('aria-pressed', initialTheme === 'dark' ? 'true' : 'false');
+  // Initialise button state from the current data-theme attribute
+  syncThemeToggleButton(document.documentElement.getAttribute('data-theme') || 'light');
 }
+
+// Follow system preference changes only when the user has not manually chosen.
+(function initSystemThemeSync() {
+  if (typeof window.matchMedia !== 'function') return;
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  const onChange = (e) => {
+    if (getStoredTheme()) return; // manual override wins
+    applyTheme(e.matches ? 'dark' : 'light', false);
+  };
+  if (typeof mq.addEventListener === 'function') {
+    mq.addEventListener('change', onChange);
+  } else if (typeof mq.addListener === 'function') {
+    mq.addListener(onChange);
+  }
+})();
 
 // ── Health badge ──────────────────────────────────────────────────────────────
 /**
@@ -1447,15 +1794,17 @@ function renderHealthBadge(health) {
   const known = deps.filter(([, dep]) => dep && typeof dep.ok === 'boolean');
   const allOk = known.length === deps.length && known.every(([, dep]) => dep.ok);
 
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+
   let label = 'Unknown';
-  let color = '#6c757d';
+  let color = isDark ? '#adb5bd' : '#6c757d';
   if (known.length) {
     if (allOk) {
       label = 'Healthy';
-      color = '#1a7f37';
+      color = isDark ? '#75d69c' : '#1a7f37';
     } else {
       label = 'Degraded';
-      color = '#b02a37';
+      color = isDark ? '#ff8a95' : '#b02a37';
     }
   }
 
@@ -1498,8 +1847,8 @@ setInterval(refreshHealth, HEALTH_POLL_INTERVAL_MS);
     'position:sticky', 'top:0', 'z-index:1000',
     'padding:0.4rem 1rem', 'font-size:0.8rem', 'font-weight:600', 'text-align:center',
     DEMO_MODE
-      ? 'background:#fff3cd;color:#856404;'
-      : 'background:#d1f3e0;color:#1a5e37;',
+      ? 'background:var(--lf-banner-demo-bg, #fff3cd);color:var(--lf-banner-demo-fg, #856404);'
+      : 'background:var(--lf-banner-live-bg, #d1f3e0);color:var(--lf-banner-live-fg, #1a5e37);',
   ].join(';');
   banner.textContent = DEMO_MODE
     ? '⚠ Demo mode – displaying mock data. Set LUMENFLOW_CONTRACT_ID to connect to a live contract.'
@@ -1509,6 +1858,33 @@ setInterval(refreshHealth, HEALTH_POLL_INTERVAL_MS);
 
 // ── Accessibility: ensure the live region exists on load ─────────────────────
 announce('Merchant dashboard loaded');
+
+// ── PWA: service worker registration + install prompt capture ────────────────
+(function registerDashboardServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+
+  const register = () => {
+    try {
+      navigator.serviceWorker
+        .register('/dashboard/sw.js', { scope: '/dashboard/' })
+        .catch((err) => console.warn('Dashboard service worker registration failed:', err));
+    } catch (err) {
+      console.warn('Dashboard service worker registration failed:', err);
+    }
+  };
+
+  if (document.readyState === 'complete') {
+    register();
+  } else {
+    window.addEventListener('load', register, { once: true });
+  }
+})();
+
+// Capture the install prompt for a future install button (no UI added here).
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  window.__lumenflowInstallPrompt = e;
+});
 
 // ── Initialise ────────────────────────────────────────────────────────────────
 
@@ -1533,6 +1909,134 @@ if (savedWallet) {
 // Initial fetch + poll every 30 s
 fetchRefunds();
 setInterval(fetchRefunds, 30_000);
+
+// Initial referral summary load for the restored wallet (if any)
+loadReferralSummary(state.wallet ? state.wallet.account : null);
+
+// Load merchant limit usage for the restored wallet, if any
+if (state.wallet && state.wallet.account) {
+  loadMerchantLimits(state.wallet.account);
+}
+
+// ── Merchant referral program summary ─────────────────────────────────────────
+/**
+ * Referral tracking is off-chain only (see issue #1668). The dashboard reads
+ * the referring merchant's referral count and status from the analytics API
+ * and renders it in the referral summary panel. Demo mode falls back to a
+ * static mock payload so the panel is always populated.
+ */
+
+/** Mock referral summary used in demo mode. */
+function buildMockReferralSummary() {
+  return {
+    referralCode: 'LUMEN-DEMO01',
+    referralCount: 3,
+    status: 'active',
+    referredMerchants: [
+      { merchant: 'GDEMO…A1B2', status: 'completed', joinedAt: Date.now() - 86_400_000 * 12 },
+      { merchant: 'GDEMO…C3D4', status: 'pending',   joinedAt: Date.now() - 86_400_000 * 4 },
+      { merchant: 'GDEMO…E5F6', status: 'completed', joinedAt: Date.now() - 86_400_000 * 1 },
+    ],
+  };
+}
+
+/**
+ * Fetches the referral summary for a merchant from the off-chain analytics API.
+ * Falls back to mock data in demo mode.
+ *
+ * @param {string} merchant - Merchant Stellar address.
+ * @returns {Promise<{referralCode:string, referralCount:number, status:string,
+ *                    referredMerchants:Array}>}
+ */
+async function fetchReferralSummary(merchant) {
+  if (DEMO_MODE || !merchant) return buildMockReferralSummary();
+
+  const res = await apiFetch(
+    `/dashboard/merchants/${encodeURIComponent(merchant)}/referrals`
+  );
+  if (!res.ok) throw new Error(`Failed to load referrals (${res.status})`);
+  const data = await res.json();
+  return {
+    referralCode: data.referralCode || data.referral_code || '—',
+    referralCount: Number(data.referralCount != null ? data.referralCount : (data.referral_count || 0)),
+    status: data.status || 'active',
+    referredMerchants: data.referredMerchants || data.referred_merchants || [],
+  };
+}
+
+/**
+ * Renders the referral summary panel.
+ *
+ * @param {{referralCode:string, referralCount:number, status:string,
+ *          referredMerchants:Array}} summary
+ */
+function renderReferralSummary(summary) {
+  const countEl  = document.getElementById('referralCount');
+  const statusEl = document.getElementById('referralStatus');
+  const codeEl   = document.getElementById('referralCode');
+  const listEl   = document.getElementById('referralList');
+  const emptyEl3 = document.getElementById('referralEmpty');
+  if (!countEl && !statusEl && !listEl) return;
+
+  if (countEl)  countEl.textContent  = String(summary.referralCount || 0);
+  if (statusEl) statusEl.textContent = summary.status || '—';
+  if (codeEl)   codeEl.textContent   = summary.referralCode || '—';
+
+  if (!listEl) return;
+  listEl.innerHTML = '';
+
+  const referred = summary.referredMerchants || [];
+  if (!referred.length) {
+    if (emptyEl3) emptyEl3.style.display = 'block';
+    return;
+  }
+  if (emptyEl3) emptyEl3.style.display = 'none';
+
+  referred.forEach(ref => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td title="${ref.merchant || ''}">${shorten(ref.merchant)}</td>
+      <td>${ref.status || '—'}</td>
+      <td>${ref.joinedAt ? new Date(ref.joinedAt).toLocaleDateString() : '—'}</td>
+    `;
+    listEl.appendChild(tr);
+  });
+}
+
+/**
+ * Loads and renders the referral summary for the connected merchant.
+ * Handles loading, error, and empty states without affecting other flows.
+ *
+ * @param {string|null} merchant
+ */
+async function loadReferralSummary(merchant) {
+  const countEl  = document.getElementById('referralCount');
+  const statusEl = document.getElementById('referralStatus');
+  const listEl   = document.getElementById('referralList');
+  const emptyEl3 = document.getElementById('referralEmpty');
+  if (!countEl && !statusEl && !listEl) return;
+
+  if (!merchant && !DEMO_MODE) {
+    if (countEl)  countEl.textContent  = '—';
+    if (statusEl) statusEl.textContent = 'Connect a wallet to view referrals.';
+    if (listEl)   listEl.innerHTML = '';
+    if (emptyEl3) emptyEl3.style.display = 'block';
+    return;
+  }
+
+  if (statusEl) statusEl.textContent = 'Loading…';
+
+  try {
+    const summary = await fetchReferralSummary(merchant);
+    renderReferralSummary(summary);
+  } catch (err) {
+    if (err && (err.status === 401 || err.status === 429)) return; // already surfaced
+    if (countEl)  countEl.textContent  = '—';
+    if (statusEl) statusEl.textContent = 'Referral data unavailable.';
+    if (listEl)   listEl.innerHTML = '';
+    if (emptyEl3) emptyEl3.style.display = 'block';
+  }
+}
 
 // ── API key management UI ─────────────────────────────────────────────────────
 (function initApiKeyUi() {

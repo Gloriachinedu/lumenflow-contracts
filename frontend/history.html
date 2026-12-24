@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
   <!-- Inline theme bootstrap: runs synchronously before first paint to prevent dark-mode flash.
        Must appear before the CSP meta so it executes regardless of inline-script restrictions. -->
   <script>
@@ -525,11 +526,11 @@
     .skip-link:focus { top: 0; }
 
     /* Ensure the main landmark is a valid focus target for the skip link */
-    #history-main:focus { outline: none; }
+    #main-content:focus { outline: none; }
   </style>
 </head>
 <body>
-<a href="#history-main" class="skip-link">Skip to main content</a>
+<a href="#main-content" class="skip-link">Skip to main content</a>
 
 <nav class="lf-nav" aria-label="LumenFlow navigation">
   <span class="lf-nav__brand">⚡ LumenFlow</span>
@@ -537,7 +538,7 @@
   <div id="lf-lang-nav"></div>
 </nav>
 
-<main id="history-main" tabindex="-1">
+<main id="main-content" tabindex="-1">
 <div class="container">
   <header>
     <h1>Payment History</h1>

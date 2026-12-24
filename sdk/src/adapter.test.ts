@@ -1,4 +1,14 @@
-import { WalletAdapter, FreighterAdapter, KeypairAdapter, Keypair } from './adapter';
+import { WalletAdapter, FreighterAdapter, KeypairAdapter, Keypair, translateRpcError } from './adapter';
+import {
+  LumenFlowError,
+  NetworkError,
+  ValidationError,
+  AuthenticationError,
+  NotFoundError,
+  RateLimitError,
+  TimeoutError,
+  InsufficientFundsError,
+} from './errors';
 
 describe('WalletAdapter', () => {
   describe('KeypairAdapter', () => {
@@ -82,6 +92,75 @@ describe('WalletAdapter', () => {
       await expect(adapter.signTransaction(payload)).rejects.toThrow('Freighter wallet is not available');
       
       global.window = originalWindow;
+    });
+  });
+
+  describe('translateRpcError', () => {
+    type RpcErrorFixture = {
+      code: string;
+      expectedClass: new (...args: any[]) => LumenFlowError;
+    };
+
+    const rpcErrorFixtures: RpcErrorFixture[] = [
+      { code: 'tx_bad_seq', expectedClass: ValidationError },
+      { code: 'tx_bad_auth', expectedClass: AuthenticationError },
+      { code: 'tx_insufficient_balance', expectedClass: InsufficientFundsError },
+      { code: 'tx_not_found', expectedClass: NotFoundError },
+      { code: 'tx_too_late', expectedClass: TimeoutError },
+      { code: 'tx_too_early', expectedClass: TimeoutError },
+      { code: 'tx_failed', expectedClass: NetworkError },
+      { code: 'op_underfunded', expectedClass: InsufficientFundsError },
+      { code: 'op_no_destination', expectedClass: NotFoundError },
+      { code: 'op_bad_auth', expectedClass: AuthenticationError },
+      { code: 'op_low_reserve', expectedClass: InsufficientFundsError },
+      { code: 'rate_limit_exceeded', expectedClass: RateLimitError },
+      { code: 'timeout', expectedClass: TimeoutError },
+      { code: 'network_error', expectedClass: NetworkError },
+      { code: 'invalid_request', expectedClass: ValidationError },
+    ];
+
+    it.each(rpcErrorFixtures)(
+      'should map RPC error code "$code" to the expected LumenFlowError subclass',
+      ({ code, expectedClass }) => {
+        const error = translateRpcError({ code, message: `RPC error: ${code}` });
+        expect(error).toBeInstanceOf(LumenFlowError);
+        expect(error).toBeInstanceOf(expectedClass);
+        expect(error.code).toBe(code);
+      },
+    );
+
+    it('should preserve the original code for unknown RPC error codes', () => {
+      const unknownCode = 'some_unknown_rpc_code';
+      const error = translateRpcError({ code: unknownCode, message: 'Unknown error' });
+      expect(error).toBeInstanceOf(LumenFlowError);
+      expect(error.code).toBe(unknownCode);
+    });
+
+    it('should fall back to a LumenFlowError when the code is missing', () => {
+      const error = translateRpcError({ message: 'No code provided' });
+      expect(error).toBeInstanceOf(LumenFlowError);
+      expect(error.code).toBeUndefined();
+    });
+
+    it('should fall back to a LumenFlowError when the code is undefined', () => {
+      const error = translateRpcError({ code: undefined, message: 'Undefined code' });
+      expect(error).toBeInstanceOf(LumenFlowError);
+      expect(error.code).toBeUndefined();
+    });
+
+    it('should fall back to a LumenFlowError for a null response', () => {
+      const error = translateRpcError(null);
+      expect(error).toBeInstanceOf(LumenFlowError);
+    });
+
+    it('should fall back to a LumenFlowError for an undefined response', () => {
+      const error = translateRpcError(undefined);
+      expect(error).toBeInstanceOf(LumenFlowError);
+    });
+
+    it('should fall back to a LumenFlowError for a non-error response object', () => {
+      const error = translateRpcError({ status: 'ok', result: {} });
+      expect(error).toBeInstanceOf(LumenFlowError);
     });
   });
 });

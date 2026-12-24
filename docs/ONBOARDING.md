@@ -30,6 +30,12 @@ stellar contract invoke \
 3. Review incoming payments in the dashboard, then use the refund workflow if a customer requests a reversal.
 4. Use the receipt experience in [frontend/receipt.html](../frontend/receipt.html) to verify the final payment status and any refund history.
 
+> **Referral codes (optional):** During off-chain merchant registration you may supply an optional
+> `referral_code` to credit the merchant who referred you. Referral codes are tracked only in
+> off-chain analytics — they are never written on-chain. Referring merchants can see their referral
+> count and status in the merchant dashboard. See the merchant onboarding guide and the privacy
+> policy for how referral data is collected, stored, and handled.
+
 ### Payer flow
 
 1. Start from the receipt page in [frontend/receipt.html](../frontend/receipt.html) to look up an order by ID.

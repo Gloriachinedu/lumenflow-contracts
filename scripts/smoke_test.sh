@@ -57,7 +57,36 @@
 #   line to unambiguously confirm that a testnet smoke test passed within
 #   the last 24 hours.  Do not change or suppress these lines.
 #
+#   On failure this script exits non-zero and prints:
+#
+#     SMOKE_TEST_RESULT=failed
+#     SMOKE_TEST_CONTRACT_ID=<contract id>
+#     SMOKE_TEST_NETWORK=<network>
+#     SMOKE_TEST_TIMESTAMP=<ISO-8601 UTC timestamp>
+#     SMOKE_TEST_FAILURE=<reason>
+#
+#   Rollback scripts (rollback.sh / rollback-canary.sh) use this summary
+#   together with the exit code to decide whether a rollback succeeded.
+#
 set -euo pipefail
+
+# ── Failure reporting ─────────────────────────────────────────────────────────
+# Emit a machine-readable failure summary and exit non-zero.  Invoked from the
+# ERR trap so that any failing step (including `set -e` aborts) is reported.
+SMOKE_FAILURE_REASON=""
+on_smoke_error() {
+  local exit_code=$?
+  local line_no="${1:-unknown}"
+  SMOKE_FAILURE_REASON="${SMOKE_FAILURE_REASON:-command failed at line ${line_no} (exit ${exit_code})}"
+  echo "❌ Smoke test failed: ${SMOKE_FAILURE_REASON}" >&2
+  echo "SMOKE_TEST_RESULT=failed"
+  echo "SMOKE_TEST_CONTRACT_ID=${CONTRACT_ID:-}"
+  echo "SMOKE_TEST_NETWORK=${NETWORK:-}"
+  echo "SMOKE_TEST_TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "SMOKE_TEST_FAILURE=${SMOKE_FAILURE_REASON}"
+  exit "${exit_code:-1}"
+}
+trap 'on_smoke_error $LINENO' ERR
 
 NETWORK="${NETWORK:-testnet}"
 ADMIN_ADDRESS="${ADMIN_ADDRESS:-}"
@@ -104,10 +133,12 @@ invoke() {
 
 # ── Smoke steps ───────────────────────────────────────────────────────────────
 echo "==> [1/4] set_admin"
+SMOKE_FAILURE_REASON="set_admin failed"
 invoke --source-account "$ADMIN_KEY" -- set_admin --admin "$ADMIN_ADDRESS"
 echo "    OK"
 
 echo "==> [2/4] register_merchant"
+SMOKE_FAILURE_REASON="register_merchant failed"
 invoke --source-account "$MERCHANT_KEY" -- register_merchant \
   --merchant_address "$MERCHANT_ADDRESS" \
   --name "Smoke Test Store" \
@@ -121,6 +152,7 @@ echo "==> [3/4] process_payment_with_signature"
 # Payload layout: network_id (32) || contract_address_xdr || nonce_u64_be (8)
 #                 || order_id_xdr || amount_i128_be (16)
 # See docs/signature-format.md for the full specification.
+SMOKE_FAILURE_REASON="process_payment_with_signature failed"
 invoke --source-account "$PAYER_KEY" -- process_payment_with_signature \
   --payer         "$PAYER_ADDRESS" \
   --order_id      "$SMOKE_ORDER_ID" \
@@ -134,9 +166,11 @@ invoke --source-account "$PAYER_KEY" -- process_payment_with_signature \
 echo "    OK"
 
 echo "==> [4/4] get_merchant"
+SMOKE_FAILURE_REASON="get_merchant failed"
 invoke --source-account "$MERCHANT_KEY" -- get_merchant \
   --merchant_address "$MERCHANT_ADDRESS"
 echo "    OK"
+SMOKE_FAILURE_REASON=""
 
 echo ""
 echo "✅ Smoke test passed."
@@ -146,3 +180,4 @@ echo "SMOKE_TEST_RESULT=passed"
 echo "SMOKE_TEST_CONTRACT_ID=$CONTRACT_ID"
 echo "SMOKE_TEST_NETWORK=$NETWORK"
 echo "SMOKE_TEST_TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+exit 0

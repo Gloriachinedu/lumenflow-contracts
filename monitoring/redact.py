@@ -43,6 +43,32 @@ _CONTACT_INFO_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# Keys whose *values* are secrets and must be removed wholesale from any logged
+# dict (case-insensitive). Mirrors the SDK's canonical sensitive field list
+# (see sdk/src/security/logRedaction.ts) and covers camelCase / snake_case /
+# kebab-case variants.
+_SECRET_KEYS: frozenset[str] = frozenset(
+    {
+        "privatekey",
+        "private_key",
+        "private-key",
+        "secret",
+        "secret_key",
+        "secretkey",
+        "secret-key",
+        "signature",
+        "authorization",
+        "password",
+        "passwd",
+        "api_key",
+        "apikey",
+        "api-key",
+        "webhook_secret",
+        "webhooksecret",
+        "webhook-secret",
+    }
+)
+
 # Keys whose values are Stellar addresses and must be truncated.
 _ADDRESS_KEYS: frozenset[str] = frozenset(
     {
@@ -74,6 +100,28 @@ _AMOUNT_KEYS: frozenset[str] = frozenset(
 
 # Stellar address regex: G-prefixed, 55 characters total (G + 54 base32 chars).
 _STELLAR_ADDR_RE = re.compile(r"\bG[A-Z2-7]{54}\b")
+
+# Stellar secret seed regex: S-prefixed, 56 characters total (S + 55 base32 chars).
+_STELLAR_SECRET_RE = re.compile(r"\bS[A-Z2-7]{55}\b")
+
+# PEM private key blocks (RSA/EC/OPENSSH/PKCS8 etc.).
+_PEM_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+    re.DOTALL,
+)
+
+# Authorization header values: "Bearer <token>" / "Basic <token>".
+_AUTH_SCHEME_RE = re.compile(
+    r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+",
+    re.IGNORECASE,
+)
+
+# key=value / key: value secret assignments embedded in free-text log lines.
+_SECRET_ASSIGNMENT_RE = re.compile(
+    r"(?i)\b(private[_-]?key|secret(?:[_-]?key)?|signature|authorization|password|passwd|api[_-]?key|webhook[_-]?secret)"
+    r"(\s*[:=]\s*)"
+    r"(\"[^\"]*\"|'[^']*'|[^\s,;\"']+)"
+)
 
 # ---------------------------------------------------------------------------
 # Public helpers
@@ -145,14 +193,37 @@ def _redact_addresses_in_string(text: str) -> str:
     return _STELLAR_ADDR_RE.sub(lambda m: redact_address(m.group()), text)
 
 
+def _redact_secrets_in_string(text: str) -> str:
+    """Scrub secrets embedded in a free-text string.
+
+    Handles Stellar secret seeds, PEM private keys, Bearer/Basic authorization
+    values and ``key=value`` secret assignments. Stellar addresses are also
+    truncated. Never raises.
+    """
+    try:
+        result = _PEM_PRIVATE_KEY_RE.sub("[REDACTED]", text)
+        result = _STELLAR_SECRET_RE.sub("[REDACTED]", result)
+        result = _AUTH_SCHEME_RE.sub(lambda m: f"{m.group(1)} [REDACTED]", result)
+        result = _SECRET_ASSIGNMENT_RE.sub(
+            lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", result
+        )
+        result = _redact_addresses_in_string(result)
+        return result
+    except Exception:  # pragma: no cover - defensive: never crash on redaction
+        return text
+
+
 def redact_event(event: Dict[str, Any]) -> Dict[str, Any]:
     """Return a *deep copy* of *event* with sensitive fields redacted.
 
     Rules applied (see ``docs/security/log-redaction.md``):
       - Keys matching ``_CONTACT_INFO_KEYS`` → value replaced with ``"[REDACTED]"``
+      - Keys matching ``_SECRET_KEYS``       → value replaced with ``"[REDACTED]"``
       - Keys matching ``_ADDRESS_KEYS``      → value truncated via ``redact_address``
       - Keys matching ``_AMOUNT_KEYS``       → value replaced with ``amount_bucket``
       - Any Stellar address found inside a string value → truncated in-place
+      - Any embedded secret (Stellar seed, PEM key, Bearer/Basic auth,
+        ``key=value`` secret assignment) in a string value → ``"[REDACTED]"``
       - Nested dicts inside ``"value"`` and ``"topic"`` are recursed into
 
     The original dict is never mutated.
@@ -176,7 +247,7 @@ def _redact_dict(d: Dict[str, Any]) -> None:
         key_lower = key.lower()
         value = d[key]
 
-        if key_lower in _CONTACT_INFO_KEYS:
+        if key_lower in _CONTACT_INFO_KEYS or key_lower in _SECRET_KEYS:
             d[key] = "[REDACTED]"
 
         elif key_lower in _ADDRESS_KEYS:
@@ -198,8 +269,8 @@ def _redact_dict(d: Dict[str, Any]) -> None:
             _redact_list(value, key_lower)
 
         elif isinstance(value, str):
-            # Scrub any raw Stellar address embedded in an arbitrary string value
-            d[key] = _redact_addresses_in_string(value)
+            # Scrub any raw Stellar address or secret embedded in a string value
+            d[key] = _redact_secrets_in_string(value)
 
 
 def _redact_list(lst: list, parent_key: str) -> None:
@@ -208,4 +279,4 @@ def _redact_list(lst: list, parent_key: str) -> None:
         if isinstance(item, dict):
             _redact_dict(item)
         elif isinstance(item, str):
-            lst[i] = _redact_addresses_in_string(item)
+            lst[i] = _redact_secrets_in_string(item)

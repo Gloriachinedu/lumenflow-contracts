@@ -192,6 +192,7 @@ import {
 import { LumenFlowError, PaymentErrorCode } from "./errors";
 import { withIdempotency, IdempotentResult } from "./idempotency";
 import { withRetry, RetryConfig, DEFAULT_RETRY_CONFIG } from "./retry";
+import { validateClientConfig } from "./config";
 
 /**
  * A function that signs a Stellar transaction.
@@ -394,6 +395,8 @@ export class LumenFlowClient {
   private skipVersionCheck: boolean;
   private strictVersionCheck: boolean;
   private retryConfig: RetryConfig;
+  private destroyed = false;
+  private readonly subscriptionStops = new Set<() => void>();
 
   /**
    * Creates a new {@link LumenFlowClient}.
@@ -408,6 +411,7 @@ export class LumenFlowClient {
    * });
    */
   constructor(config: ClientConfig) {
+    validateClientConfig(config);
     this.contract = new Contract(config.contractId);
     this.server = new rpc.Server(config.rpcUrl, {
       headers: { "X-SDK-Version": VERSION },
@@ -425,6 +429,40 @@ export class LumenFlowClient {
    */
   getRetryConfig(): RetryConfig {
     return { ...this.retryConfig };
+  }
+
+  /** `true` once {@link destroy} has been called on this client. */
+  get isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
+  /**
+   * Releases everything this client holds open.
+   *
+   * Every {@link subscribe} poller is stopped and its interval cleared, so a
+   * client that is no longer needed stops talking to the RPC endpoint. Safe to
+   * call more than once. After this call the client is unusable and every
+   * method that talks to the contract throws a
+   * {@link LumenFlowError} with code `ClientDestroyed`.
+   */
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    for (const stop of this.subscriptionStops) {
+      stop();
+    }
+    this.subscriptionStops.clear();
+  }
+
+  /**
+   * Guards contract access after {@link destroy}.
+   *
+   * @throws {LumenFlowError} with code `ClientDestroyed`.
+   */
+  private assertNotDestroyed(): void {
+    if (this.destroyed) {
+      throw new LumenFlowError(PaymentErrorCode.ClientDestroyed);
+    }
   }
 
   /**
@@ -1718,6 +1756,8 @@ export class LumenFlowClient {
   // ── Helpers ───────────────────────────────────────────────────────────────
 
   private async call(method: string, args: any[] = []): Promise<any> {
+    this.assertNotDestroyed();
+
     return withRetry(async () => {
       const tx = new TransactionBuilder(
         new SorobanRpc.Account("GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF", "0"),
@@ -1743,6 +1783,8 @@ export class LumenFlowClient {
   }
 
   private async invoke(method: string, args: any[] = []): Promise<any> {
+    this.assertNotDestroyed();
+
     return this.withLogging(`invoke:${method}`, () => this.executeInvoke(method, args));
   }
 
@@ -1855,6 +1897,8 @@ export class LumenFlowClient {
     handler: (payload: TypedEventPayload) => void,
     options: SubscribeOptions = {}
   ): Unsubscribe {
+    this.assertNotDestroyed();
+
     const intervalMs = options.intervalMs ?? 5000;
     let stopped = false;
     let inFlight = false;
@@ -1905,12 +1949,21 @@ export class LumenFlowClient {
       void tick();
     }, intervalMs);
 
-    return () => {
+    const stop = (): void => {
       if (stopped) {
         return;
       }
       stopped = true;
       clearInterval(intervalId);
+    };
+
+    // Track the poller so destroy() can stop it, and forget it once the
+    // caller unsubscribes on its own.
+    this.subscriptionStops.add(stop);
+
+    return () => {
+      this.subscriptionStops.delete(stop);
+      stop();
     };
   }
 }

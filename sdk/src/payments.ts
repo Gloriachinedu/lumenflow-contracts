@@ -38,6 +38,26 @@ export interface RegisterMerchantParams {
   address: string;
 }
 
+/** A single recipient of a split payment. */
+export interface SplitPaymentRecipient {
+  /** Stellar account address of the recipient; must be a valid address. */
+  address: string;
+  /** Amount in stroops to forward to this recipient; must be positive. */
+  amount: number | bigint;
+}
+
+/** Parameters accepted by `splitPayment`. */
+export interface SplitPaymentParams {
+  /** Merchant order identifier; must be a non-empty string. */
+  orderId: string;
+  /** Stellar address of the token (or `native`); must be a valid address. */
+  tokenAddress: string;
+  /** Total payment amount in stroops; must equal the sum of recipient amounts. */
+  total: number | bigint;
+  /** Recipients receiving a portion of the payment; must be non-empty. */
+  recipients: SplitPaymentRecipient[];
+}
+
 /** Minimal RPC client surface used by the public payment methods. */
 export interface PaymentRpcClient {
   submitTransaction(envelope: Record<string, unknown>): Promise<unknown>;
@@ -60,6 +80,8 @@ export interface PaymentMethodOptions {
  * @param options - Optional RPC client override.
  * @returns The RPC submission result.
  * @throws {LumenFlowValidationError} When any input parameter is invalid.
+ * @see docs/order-id-semantics.md for order ID format, uniqueness, and
+ *   duplicate-handling (`AlreadyExists`) guidance.
  */
 export async function processPayment(
   params: ProcessPaymentParams,
@@ -102,6 +124,168 @@ export async function registerMerchant(
   }
 
   return rpc.registerMerchant({ name: params.name, address: params.address });
+}
+
+/**
+ * Submits an atomic split payment that forwards portions of a single payment
+ * to multiple recipients (marketplace merchant-to-merchant forwarding).
+ *
+ * The sum of all recipient amounts must equal `total`. Any platform fee is
+ * deducted by the contract before distribution. All transfers are atomic:
+ * either every transfer succeeds or the whole transaction fails.
+ *
+ * @param params  - Split payment parameters (`orderId`, `tokenAddress`,
+ *   `total`, `recipients`).
+ * @param options - Optional RPC client override.
+ * @returns The RPC submission result.
+ * @throws {LumenFlowValidationError} When any input parameter is invalid.
+ * @see docs/order-id-semantics.md for order ID format, uniqueness, and
+ *   duplicate-handling (`AlreadyExists`) guidance.
+ */
+export async function splitPayment(
+  params: SplitPaymentParams,
+  options: PaymentMethodOptions = {},
+): Promise<unknown> {
+  if (!params || typeof params.orderId !== 'string' || params.orderId.trim() === '') {
+    throw new LumenFlowValidationError('orderId', 'orderId must be a non-empty string');
+  }
+  if (typeof params.tokenAddress !== 'string' || params.tokenAddress.trim() === '') {
+    throw new LumenFlowValidationError('tokenAddress', 'tokenAddress must be a non-empty string');
+  }
+  if (!Array.isArray(params.recipients) || params.recipients.length === 0) {
+    throw new LumenFlowValidationError('recipients', 'recipients must be a non-empty array');
+  }
+
+  let total: bigint;
+  try {
+    total = BigInt(params.total);
+  } catch {
+    throw new LumenFlowValidationError('total', 'total must be a valid integer amount');
+  }
+  if (total <= 0n) {
+    throw new LumenFlowValidationError('total', 'total must be positive');
+  }
+
+  let sum = 0n;
+  params.recipients.forEach((recipient, index) => {
+    if (!recipient || typeof recipient.address !== 'string' || recipient.address.trim() === '') {
+      throw new LumenFlowValidationError(
+        `recipients[${index}].address`,
+        'recipient address must be a non-empty string',
+      );
+    }
+    let amount: bigint;
+    try {
+      amount = BigInt(recipient.amount);
+    } catch {
+      throw new LumenFlowValidationError(
+        `recipients[${index}].amount`,
+        'recipient amount must be a valid integer amount',
+      );
+    }
+    if (amount <= 0n) {
+      throw new LumenFlowValidationError(
+        `recipients[${index}].amount`,
+        'recipient amount must be positive',
+      );
+    }
+    sum += amount;
+  });
+
+  if (sum !== total) {
+    throw new LumenFlowValidationError(
+      'recipients',
+      'sum of recipient amounts must equal the payment total',
+    );
+  }
+
+  const rpc = options.rpc;
+  if (!rpc) {
+    throw new LumenFlowValidationError('rpc', 'An RPC client is required to process a payment');
+  }
+
+  return rpc.submitTransaction({
+    function: 'split_payment',
+    orderId: params.orderId,
+    tokenAddress: params.tokenAddress,
+    total: total.toString(),
+    recipients: params.recipients.map((recipient) => ({
+      address: recipient.address,
+      amount: BigInt(recipient.amount).toString(),
+    })),
+  });
+}
+
+/**
+ * Looks up a merchant address by name using the contract's secondary index.
+ *
+ * The name is normalized (trimmed and lowercased) before lookup. Calls the
+ * contract's `get_merchant_by_name` read-only method.
+ *
+ * @param name    - Merchant name to look up.
+ * @param options - Optional contract ID and RPC URL overrides.
+ * @returns The merchant's Stellar address.
+ * @throws {LumenFlowValidationError} When `name` is empty.
+ * @throws {Error} When the merchant is unknown (`MerchantNotFound`) or the
+ *   RPC request fails.
+ */
+export async function getMerchantByName(
+  name: string,
+  options: GetPayerPaymentSummaryOptions = {},
+): Promise<string> {
+  if (typeof name !== 'string' || name.trim() === '') {
+    throw new LumenFlowValidationError('name', 'name must be a non-empty string');
+  }
+
+  const serverUrl = options.serverUrl ?? 'https://soroban-testnet.stellar.org';
+  const contractId = options.contractId;
+
+  if (!contractId) {
+    throw new Error('getMerchantByName: contractId is required');
+  }
+
+  const normalizedName = name.trim().toLowerCase();
+
+  const response = await fetch(serverUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: '1',
+      method: 'simulateTransaction',
+      params: {
+        transaction: {
+          contract_id: contractId,
+          function: 'get_merchant_by_name',
+          args: [normalizedName],
+        },
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      `getMerchantByName: RPC request failed with status ${response.status}`,
+    );
+  }
+
+  const body = (await response.json()) as {
+    result?: { retval?: unknown };
+    error?: { message?: string };
+  };
+
+  if (body.error) {
+    throw new Error(
+      `getMerchantByName: ${body.error.message ?? 'RPC error'}`,
+    );
+  }
+
+  const retval = body.result?.retval;
+  if (typeof retval !== 'string' || retval === '') {
+    throw new Error('getMerchantByName: MerchantNotFound');
+  }
+
+  return retval;
 }
 
 /** Object returned by `subscribeToPayments`. Call `unsubscribe()` to close. */
