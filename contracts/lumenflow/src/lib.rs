@@ -1859,6 +1859,67 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Self-service account deactivation (issue #1676).
+    ///
+    /// Allows a merchant to close their own account without admin involvement.
+    /// All pending payments and locked escrows must be settled first; otherwise
+    /// the call is rejected with [`PaymentError::MerchantHasPendingActivity`].
+    ///
+    /// On success the merchant is marked inactive (preventing new payments),
+    /// the global active-merchant count is decremented, and a
+    /// `lumenflow/merchant_self_deactivated` event is emitted so off-chain
+    /// services can trigger GDPR data deletion.
+    ///
+    /// # Arguments
+    /// * `merchant` - The merchant closing their account. Must sign the call.
+    ///
+    /// # Returns
+    /// `Ok(())` on success.
+    ///
+    /// # Errors
+    /// * [`PaymentError::MerchantNotFound`] — no merchant is registered at `merchant`.
+    /// * [`PaymentError::MerchantHasPendingActivity`] — pending payments or locked escrows exist.
+    pub fn deactivate_merchant_self(env: Env, merchant: Address) -> Result<(), PaymentError> {
+        require_not_paused(&env)?;
+        merchant.require_auth();
+
+        let mut record =
+            storage::get_merchant(&env, &merchant).ok_or(PaymentError::MerchantNotFound)?;
+
+        // Block deactivation while any payment is still Pending.
+        let payment_ids = storage::get_merchant_payment_ids(&env, &merchant);
+        for id in payment_ids.iter() {
+            if let Some(payment) = storage::get_payment(&env, &id) {
+                if matches!(payment.status, PaymentStatus::Pending) {
+                    return Err(PaymentError::MerchantHasPendingActivity);
+                }
+            }
+        }
+
+        // Block deactivation while any escrow is still Locked.
+        let escrow_ids = storage::get_merchant_escrow_ids(&env, &merchant);
+        for id in escrow_ids.iter() {
+            if let Some(escrow) = storage::get_escrow(&env, &id) {
+                if matches!(escrow.status, EscrowStatus::Locked) {
+                    return Err(PaymentError::MerchantHasPendingActivity);
+                }
+            }
+        }
+
+        record.active = false;
+        storage::set_merchant(&env, &record);
+
+        let mut stats = storage::get_global_stats(&env);
+        if stats.active_merchants > 0 {
+            stats.active_merchants -= 1;
+        }
+        storage::set_global_stats(&env, &stats);
+
+        env.events()
+            .publish(("lumenflow", "merchant_self_deactivated"), merchant);
+        Ok(())
+    }
+
     /// Return the suspension history for a merchant (read-only).
     ///
     /// # Arguments
@@ -1988,6 +2049,16 @@ impl PaymentProcessingContract {
     /// `true` if a merchant profile exists for `merchant_address`, `false` otherwise.
     pub fn is_registered(env: Env, merchant_address: Address) -> bool {
         storage::get_merchant(&env, &merchant_address).is_some()
+    }
+
+    /// Internal helper: reject payment creation for inactive/deactivated merchants.
+    fn require_merchant_active(env: &Env, merchant: &Address) -> Result<(), PaymentError> {
+        let record =
+            storage::get_merchant(env, merchant).ok_or(PaymentError::MerchantNotFound)?;
+        if !record.active {
+            return Err(PaymentError::MerchantInactive);
+        }
+        Ok(())
     }
 
     // ── Payment processing ────────────────────────────────────────────────────
@@ -6002,6 +6073,7 @@ impl PaymentProcessingContract {
         payer.require_auth();
         require_positive(amount)?;
         require_valid_id(&escrow_id)?;
+        Self::require_merchant_active(&env, &merchant)?;
 
         // condition_hash must be exactly 32 bytes (SHA-256).
         if condition_hash.len() != 32 {
@@ -6195,6 +6267,15 @@ impl PaymentProcessingContract {
     /// * [`PaymentError::EscrowNotFound`] — no hold with `escrow_id`.
     pub fn get_escrow_hold(env: Env, escrow_id: String) -> Result<EscrowHold, PaymentError> {
         storage::get_escrow_hold(&env, &escrow_id).ok_or(PaymentError::EscrowNotFound)
+    }
+
+    /// Return whether a merchant account is currently active.
+    ///
+    /// Returns `false` for unknown merchants as well as deactivated ones.
+    pub fn is_merchant_active(env: Env, merchant: Address) -> bool {
+        storage::get_merchant(&env, &merchant)
+            .map(|m| m.active)
+            .unwrap_or(false)
     }
 
     // ── Emergency Escrow Withdrawal (Issue #1511) ─────────────────────────────

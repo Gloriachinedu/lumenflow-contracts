@@ -294,6 +294,8 @@ pub enum DataKey {
     ExternalIdIndex(Address, String),
     /// Last self-service merchant category change timestamp (issue #1663).
     MerchantCategoryUpdatedAt(Address),
+    /// Self-service merchant deactivation flag (issue #1676).
+    MerchantDeactivated(Address),
 }
 =======
 
@@ -614,6 +616,66 @@ pub fn extend_merchant_ttl(env: &Env, address: &Address) {
             .persistent()
             .extend_ttl(&key, MERCHANT_TTL_LEDGERS, MERCHANT_TTL_LEDGERS);
     }
+}
+
+/// Returns `true` if the merchant account has been deactivated via the
+/// self-service deactivation flow (issue #1676).
+///
+/// The flag is stored in instance storage alongside the other merchant
+/// configuration singletons so it is cheap to read on every payment path.
+pub fn is_merchant_deactivated(env: &Env, address: &Address) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::MerchantDeactivated(address.clone()))
+        .unwrap_or(false)
+}
+
+/// Persist the merchant deactivation flag.  Callers are responsible for
+/// authorization and for validating that no pending payments or locked
+/// escrows remain before setting this to `true`.
+pub fn set_merchant_deactivated(env: &Env, address: &Address, deactivated: bool) {
+    if deactivated {
+        env.storage()
+            .instance()
+            .set(&DataKey::MerchantDeactivated(address.clone()), &true);
+    } else {
+        env.storage()
+            .instance()
+            .remove(&DataKey::MerchantDeactivated(address.clone()));
+    }
+}
+
+/// Returns `true` if the merchant has any payment in `Pending` state.
+///
+/// Iterates the merchant's payment index (`MP(Address)`) and inspects each
+/// referenced payment record.  Missing records (e.g. archived) are skipped.
+pub fn merchant_has_pending_payments(env: &Env, merchant: &Address) -> bool {
+    let ids = get_merchant_payment_ids(env, merchant);
+    for id in ids.iter() {
+        if let Some(payment) = get_payment(env, &id) {
+            if payment.status == crate::types::PaymentStatus::Pending {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` if the merchant has any escrow in `Locked` state.
+///
+/// Iterates the merchant's payment index (`MP(Address)`) and looks up the
+/// escrow record (`Escrow(String)`) keyed by the same order id.  Missing
+/// escrow records are skipped.
+pub fn merchant_has_locked_escrows(env: &Env, merchant: &Address) -> bool {
+    let ids = get_merchant_payment_ids(env, merchant);
+    for id in ids.iter() {
+        if let Some(escrow) = get_escrow(env, &id) {
+            if escrow.status == crate::types::EscrowStatus::Locked {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn get_merchant_list(env: &Env) -> Vec<Address> {
