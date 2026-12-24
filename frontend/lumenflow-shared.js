@@ -193,6 +193,20 @@ export const STATUS_MAP = {
   Completed:         { label: '✔ Completed',          cls: 'status-completed'         },
   PartiallyRefunded: { label: '↩ Partially Refunded', cls: 'status-partiallyrefunded' },
   FullyRefunded:     { label: '↩ Fully Refunded',     cls: 'status-fullyrefunded'     },
+  Pending:           { label: '⏳ Pending',           cls: 'status-pending'           },
+  Released:          { label: '✔ Released',           cls: 'status-released'          },
+  Cancelled:         { label: '✖ Cancelled',          cls: 'status-cancelled'         },
+};
+
+/**
+ * Maps escrow lifecycle status values to UI labels and CSS class suffixes.
+ * Shared by index.html and receipt.js so E2E assertions see consistent labels.
+ */
+export const ESCROW_STATUS_MAP = {
+  Pending:   { label: '⏳ Pending',   cls: 'status-pending'   },
+  Released:  { label: '✔ Released',   cls: 'status-released'  },
+  Cancelled: { label: '✖ Cancelled',  cls: 'status-cancelled' },
+  Completed: { label: '✔ Completed',  cls: 'status-completed' },
 };
 
 /**
@@ -202,6 +216,16 @@ export const STATUS_MAP = {
  */
 export function statusBadgeHtml(status) {
   const entry = STATUS_MAP[status] || { label: status || 'Unknown', cls: 'status-unknown' };
+  return `<span class="status-badge ${escapeHtml(entry.cls)}">${escapeHtml(entry.label)}</span>`;
+}
+
+/**
+ * Returns an HTML string for an escrow status badge.
+ * @param {string} status - Escrow lifecycle status (Pending, Released, Cancelled, Completed).
+ * @returns {string}
+ */
+export function escrowStatusBadgeHtml(status) {
+  const entry = ESCROW_STATUS_MAP[status] || { label: status || 'Unknown', cls: 'status-unknown' };
   return `<span class="status-badge ${escapeHtml(entry.cls)}">${escapeHtml(entry.label)}</span>`;
 }
 

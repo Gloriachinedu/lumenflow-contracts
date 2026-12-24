@@ -67,6 +67,17 @@ export default defineConfig({
         baseURL: process.env.BASE_URL || "http://localhost:3000",
       },
     },
+    {
+      // Escrow lifecycle E2E (#1669): create → release and create → cancel
+      // flows run against the local node from docker-compose.test.yml.
+      name: "escrow",
+      testMatch: /escrow-lifecycle\.spec\.ts/,
+      use: {
+        ...devices["Desktop Chrome"],
+        viewport: { width: 1280, height: 720 },
+        baseURL: process.env.BASE_URL || "http://localhost:3000",
+      },
+    },
   ],
   webServer: {
     command: "npx serve ../frontend -p 3000 --no-clipboard",
@@ -77,6 +88,11 @@ export default defineConfig({
       // The onboarding E2E spec (#1560) talks to the local Stellar node
       // brought up by docker-compose.test.yml.
       API_URL: process.env.API_URL || "http://localhost:8080",
+      // Escrow E2E (#1669) targets the local Stellar node services.
+      STELLAR_RPC_URL:
+        process.env.STELLAR_RPC_URL || "http://localhost:8000",
+      STELLAR_HORIZON_URL:
+        process.env.STELLAR_HORIZON_URL || "http://localhost:8000",
       MOCK_WALLET: process.env.MOCK_WALLET || "1",
     },
   },

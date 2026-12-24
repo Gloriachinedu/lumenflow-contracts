@@ -1,66 +1,94 @@
-name: E2E Tests
+name: E2E Escrow Tests
 
 on:
   push:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-escrow-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  e2e-refund-lifecycle:
-    name: E2E – Refund Lifecycle
+  e2e-escrow:
+    name: Escrow E2E Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v7
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          node-version: "20"
-          cache: "npm"
-          cache-dependency-path: tests/package.json
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: tests/package-lock.json
 
       - name: Install test dependencies
-        run: npm install
-        working-directory: tests
+        run: npm --prefix tests ci
 
       - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
-        working-directory: tests
+        run: npm --prefix tests exec -- playwright install --with-deps chromium
 
-      - name: Start Docker Compose test environment
+      - name: Start test stack
         run: docker compose -f docker-compose.test.yml up -d --wait
-        timeout-minutes: 5
 
-      - name: Wait for services to be healthy
+      - name: Wait for stellar healthcheck (:8000/health)
         run: |
-          echo "Waiting for mock-contract API..."
-          for i in $(seq 1 30); do
-            if curl -sf http://localhost:8080/health; then
-              echo "mock-contract ready"
-              break
+          echo "Waiting for stellar at http://localhost:8000/health ..."
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8000/health > /dev/null; then
+              echo "stellar is healthy"
+              exit 0
             fi
             sleep 2
           done
-          echo "Waiting for frontend..."
-          for i in $(seq 1 30); do
-            if curl -sf http://localhost:3000; then
-              echo "frontend ready"
-              break
-            fi
-            sleep 2
-          done
+          echo "stellar failed to become healthy" >&2
+          docker compose -f docker-compose.test.yml logs stellar || true
+          exit 1
 
-      - name: Run E2E refund lifecycle tests
-        run: npx playwright test playwright/refund-lifecycle.spec.ts --reporter=list,html
-        working-directory: tests
+      - name: Wait for mock-contract healthcheck (:8080/health)
+        run: |
+          echo "Waiting for mock-contract at http://localhost:8080/health ..."
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8080/health > /dev/null; then
+              echo "mock-contract is healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "mock-contract failed to become healthy" >&2
+          docker compose -f docker-compose.test.yml logs mock-contract || true
+          exit 1
+
+      - name: Wait for frontend healthcheck (:3000)
+        run: |
+          echo "Waiting for frontend at http://localhost:3000 ..."
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:3000 > /dev/null; then
+              echo "frontend is healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "frontend failed to become healthy" >&2
+          docker compose -f docker-compose.test.yml logs frontend || true
+          exit 1
+
+      - name: Run escrow E2E tests
         env:
-          BASE_URL: http://localhost:3000
           API_URL: http://localhost:8080
-          MOCK_WALLET: "1"
-          CI: "true"
+          BASE_URL: http://localhost:3000
+          CI: 'true'
+        run: npm --prefix tests run test:e2e:escrow
 
       - name: Upload Playwright report
         if: always()
@@ -76,8 +104,17 @@ jobs:
         with:
           name: playwright-videos-e2e
           path: tests/test-results/
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-escrow-report
+          path: |
+            tests/playwright-report
+            tests/test-results
           retention-days: 7
 
-      - name: Tear down Docker Compose
+      - name: Tear down test stack
         if: always()
-        run: docker compose -f docker-compose.test.yml down
+        run: docker compose -f docker-compose.test.yml down -v --remove-orphans
+</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>
