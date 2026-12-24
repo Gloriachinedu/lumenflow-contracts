@@ -1,4 +1,18 @@
 import nacl from "tweetnacl";
+import {
+  LumenFlowError,
+  PaymentNotFoundError,
+  SignatureError,
+  NetworkError,
+  ValidationError,
+  InsufficientBalanceError,
+  TransactionError,
+  TimeoutError,
+  RateLimitError,
+  UnauthorizedError,
+  NotFoundError,
+  ErrorCode,
+} from './errors';
 
 /**
  * Validates a Stellar public key (G-address)
@@ -176,4 +190,85 @@ export class KeypairAdapter implements WalletAdapter {
       secretKey: keypair.secretKey,
     });
   }
+}
+
+/**
+ * Shape of a Stellar RPC error response.
+ */
+export interface RpcErrorResponse {
+  code?: number | string;
+  message?: string;
+  details?: unknown;
+}
+
+/**
+ * Default error code used when an RPC error response has no usable code.
+ */
+export const DEFAULT_RPC_ERROR_CODE = ErrorCode.UNKNOWN_ERROR;
+
+/**
+ * Mapping from Stellar RPC error codes to the LumenFlowError subclass
+ * that should be produced for that code.
+ */
+export const RPC_ERROR_MAP: Record<number, new (message?: string, details?: unknown) => LumenFlowError> = {
+  // Payment / resource errors
+  1: PaymentNotFoundError,
+  // Signature errors
+  2: SignatureError,
+  // Network errors
+  3: NetworkError,
+  4: NetworkError,
+  // Validation errors
+  5: ValidationError,
+  // Insufficient balance
+  6: InsufficientBalanceError,
+  // Transaction errors
+  7: TransactionError,
+  // Timeout errors
+  8: TimeoutError,
+  // Rate limiting
+  9: RateLimitError,
+  // Authorization errors
+  10: UnauthorizedError,
+  // Not found errors
+  11: NotFoundError,
+};
+
+/**
+ * Translate a Stellar RPC error response into the appropriate LumenFlowError subclass.
+ *
+ * - Known numeric codes are mapped to their corresponding LumenFlowError subclass.
+ * - Unknown numeric codes produce a LumenFlowError that preserves the original code.
+ * - Missing/undefined codes and non-error responses produce a LumenFlowError with a
+ *   sensible default code and the raw response in details.
+ *
+ * @param response - The RPC error response to translate
+ * @returns A LumenFlowError (or subclass) instance
+ */
+export function translateRpcError(response: RpcErrorResponse | null | undefined): LumenFlowError {
+  // Non-error responses (null/undefined or objects without a code)
+  if (!response || typeof response !== 'object' || response.code === undefined || response.code === null) {
+    return new LumenFlowError(
+      response && typeof response === 'object' && response.message
+        ? response.message
+        : 'Unknown RPC error',
+      DEFAULT_RPC_ERROR_CODE,
+      response ?? undefined
+    );
+  }
+
+  const rawCode = response.code;
+  const numericCode = typeof rawCode === 'number' ? rawCode : Number(rawCode);
+  const message = response.message ?? `RPC error ${String(rawCode)}`;
+
+  // Non-numeric or unknown codes: preserve the original code
+  if (!Number.isFinite(numericCode) || !(numericCode in RPC_ERROR_MAP)) {
+    return new LumenFlowError(message, numericCode, {
+      code: rawCode,
+      details: response.details,
+    });
+  }
+
+  const ErrorClass = RPC_ERROR_MAP[numericCode];
+  return new ErrorClass(message, response.details);
 }
