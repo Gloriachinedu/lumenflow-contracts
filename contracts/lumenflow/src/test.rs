@@ -12118,4 +12118,137 @@ fn test_refund_status_history_unknown_refund_returns_not_found() {
     let (_env, client) = setup();
     let result = client.try_get_refund_status_history(&str(&_env, "NO_SUCH_REFUND"));
     assert_eq!(result, Err(Ok(PaymentError::RefundNotFound)));
+// ── External ID lookup tests (issue #1694) ────────────────────────────────────
+
+/// A payment processed with an external_id can be retrieved by that external_id.
+#[test]
+fn test_process_payment_with_external_id_and_lookup() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+
+    client.process_payment(
+        &payer,
+        &str(&env, "EXT_ORDER_1"),
+        &merchant,
+        &token,
+        &500,
+        &str(&env, "with external id"),
+        &None,
+        &Some(str(&env, "SHOPIFY-1001")),
+    );
+
+    let payment = client.get_payment_by_external_id(&merchant, &str(&env, "SHOPIFY-1001"));
+    assert_eq!(payment.order_id, str(&env, "EXT_ORDER_1"));
+    assert_eq!(payment.amount, 500);
+    assert_eq!(payment.external_id, Some(str(&env, "SHOPIFY-1001")));
+}
+
+/// Looking up an unknown external_id returns PaymentNotFound.
+#[test]
+fn test_get_payment_by_external_id_unknown_returns_not_found() {
+    let (env, client, _admin, merchant, _payer, _token) = setup_payment_env();
+
+    let result = client.try_get_payment_by_external_id(&merchant, &str(&env, "UNKNOWN-EXT"));
+    assert_eq!(result, Err(Ok(PaymentError::PaymentNotFound)));
+}
+
+/// External ID lookups are scoped per merchant: another merchant cannot resolve
+/// the same external_id.
+#[test]
+fn test_get_payment_by_external_id_scoped_per_merchant() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+
+    let other_merchant = Address::generate(&env);
+    client.register_merchant(
+        &other_merchant,
+        &str(&env, "Other Shop"),
+        &str(&env, ""),
+        &str(&env, ""),
+        &MerchantCategory::Retail,
+        &None,
+    );
+    let _ = admin;
+
+    client.process_payment(
+        &payer,
+        &str(&env, "EXT_SCOPED_ORDER"),
+        &merchant,
+        &token,
+        &250,
+        &str(&env, ""),
+        &None,
+        &Some(str(&env, "SHARED-EXT-ID")),
+    );
+
+    // The owning merchant resolves it.
+    let found = client.get_payment_by_external_id(&merchant, &str(&env, "SHARED-EXT-ID"));
+    assert_eq!(found.order_id, str(&env, "EXT_SCOPED_ORDER"));
+
+    // A different merchant must not see it.
+    let result = client.try_get_payment_by_external_id(&other_merchant, &str(&env, "SHARED-EXT-ID"));
+    assert_eq!(result, Err(Ok(PaymentError::PaymentNotFound)));
+}
+
+// ── Payout address override tests (issue #1698) ───────────────────────────────
+
+/// When a payout address is set, payment token transfers go to the override.
+#[test]
+fn test_payout_address_override_receives_payment() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    let payout = Address::generate(&env);
+
+    client.set_payout_address(&merchant, &Some(payout.clone()));
+    let profile = client.get_merchant(&merchant);
+    assert_eq!(profile.payout_address, Some(payout.clone()));
+
+    client.process_payment(
+        &payer,
+        &str(&env, "PAYOUT_OVERRIDE"),
+        &merchant,
+        &token,
+        &1_000,
+        &str(&env, ""),
+        &None,
+        &None,
+    );
+
+    let token_client = TokenClient::new(&env, &token);
+    assert_eq!(token_client.balance(&payout), 1_000);
+    assert_eq!(token_client.balance(&merchant), 0);
+}
+
+/// When no payout address is set, payment transfers fall back to the merchant.
+#[test]
+fn test_payout_address_unset_falls_back_to_merchant() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+
+    let profile = client.get_merchant(&merchant);
+    assert_eq!(profile.payout_address, None);
+
+    client.process_payment(
+        &payer,
+        &str(&env, "PAYOUT_FALLBACK"),
+        &merchant,
+        &token,
+        &750,
+        &str(&env, ""),
+        &None,
+        &None,
+    );
+
+    let token_client = TokenClient::new(&env, &token);
+    assert_eq!(token_client.balance(&merchant), 750);
+}
+
+/// A non-merchant caller cannot set another merchant's payout address.
+#[test]
+fn test_set_payout_address_unauthorized() {
+    let (env, client, _admin, merchant, _payer, _token) = setup_payment_env();
+    let impostor = Address::generate(&env);
+    let payout = Address::generate(&env);
+
+    let result = client.try_set_payout_address(&impostor, &Some(payout));
+    assert_eq!(result, Err(Ok(PaymentError::Unauthorized)));
+
+    let profile = client.get_merchant(&merchant);
+    assert_eq!(profile.payout_address, None);
 }

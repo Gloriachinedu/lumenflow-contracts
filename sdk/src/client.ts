@@ -912,6 +912,41 @@ export class LumenFlowClient {
     return await this.call("is_registered", [new Address(merchantAddress)]);
   }
 
+  /**
+   * Sets or clears the merchant's dedicated payout (settlement) address.
+   *
+   * When a payout address is configured, all token transfers resulting from
+   * payments to this merchant are sent to the payout address instead of the
+   * merchant's registered wallet address. This allows larger merchants to
+   * route settlement funds to a separate cold-storage treasury account.
+   *
+   * Pass `null` to clear the override and resume settling to the merchant's
+   * registered wallet address.
+   *
+   * @param merchant - Stellar address of the merchant (must sign).
+   * @param payoutAddress - Stellar address that should receive settlements, or
+   *   `null` to remove the override.
+   * @returns A Promise that resolves when the payout address has been updated.
+   * @throws {@link LumenFlowError} with `PaymentErrorCode.MerchantNotFound` if the merchant is not registered.
+   * @throws {@link LumenFlowError} with `PaymentErrorCode.Unauthorized` if the caller is not the merchant.
+   *
+   * @example
+   * // Route settlements to a cold-storage treasury address
+   * await client.setPayoutAddress("GMERCHANT...", "GTREASURY...");
+   *
+   * // Revert to the merchant's registered wallet address
+   * await client.setPayoutAddress("GMERCHANT...", null);
+   */
+  async setPayoutAddress(
+    merchant: string,
+    payoutAddress: string | null
+  ): Promise<void> {
+    await this.invoke("set_payout_address", [
+      new Address(merchant),
+      payoutAddress === null ? null : new Address(payoutAddress),
+    ]);
+  }
+
   // ── Payment processing ────────────────────────────────────────────────────
 
   /**
@@ -1012,7 +1047,8 @@ export class LumenFlowClient {
     amount: bigint,
     memo: string,
     tags: string[] | null,
-    nonce: bigint
+    nonce: bigint,
+    externalId?: string | null
   ): Promise<void> {
     await this.invoke("process_payment_with_nonce", [
       new Address(payer),
@@ -1023,6 +1059,7 @@ export class LumenFlowClient {
       memo,
       tags,
       nonce,
+      externalId ?? null,
     ]);
   }
 
@@ -1044,6 +1081,11 @@ export class LumenFlowClient {
    * @param nonce           - Replay-prevention nonce (fetch current and increment by 1).
    * @param idempotencyKey  - Optional caller-supplied key.  Identical keys within
    *                          the 5-minute TTL return the cached result without a new call.
+   * @param externalId      - Optional merchant-side external order ID (e.g. a
+   *                          Shopify or SAP order number). When supplied, the
+   *                          contract indexes the payment under
+   *                          `(merchantAddress, externalId)` so it can later be
+   *                          looked up via {@link getPaymentByExternalId}.
    *
    * @example
    * ```typescript
@@ -1062,7 +1104,8 @@ export class LumenFlowClient {
     memo: string,
     tags: string[] | null,
     nonce: bigint,
-    idempotencyKey?: string
+    idempotencyKey?: string,
+    externalId?: string | null
   ): Promise<void> {
     return withIdempotency(idempotencyKey, () =>
       this.processPaymentWithNonce(
@@ -1073,7 +1116,8 @@ export class LumenFlowClient {
         amount,
         memo,
         tags,
-        nonce
+        nonce,
+        externalId
       )
     );
   }
@@ -1170,6 +1214,35 @@ export class LumenFlowClient {
     return await this.call("get_payment_by_id", [
       new Address(caller),
       orderId,
+    ]);
+  }
+
+  /**
+   * Retrieves a {@link PaymentOrder} using the merchant's own external order ID
+   * (e.g. a Shopify or SAP order number) rather than the LumenFlow order ID.
+   *
+   * The contract maintains a secondary index keyed by
+   * `(merchant, external_id)` → `order_id`, populated when a payment is
+   * processed with an `externalId`.
+   *
+   * @param merchant - Stellar address of the merchant that owns the payment.
+   * @param externalId - The merchant-side external order identifier supplied
+   *   when the payment was processed.
+   * @returns A Promise resolving to the full {@link PaymentOrder} record.
+   * @throws {@link LumenFlowError} with `PaymentErrorCode.PaymentNotFound` if no
+   *   payment is indexed under `(merchant, externalId)`.
+   *
+   * @example
+   * const order = await client.getPaymentByExternalId("GMERCHANT...", "SHOPIFY-1001");
+   * console.log(order.orderId, order.amount, order.status);
+   */
+  async getPaymentByExternalId(
+    merchant: string,
+    externalId: string
+  ): Promise<PaymentOrder> {
+    return await this.call("get_payment_by_external_id", [
+      new Address(merchant),
+      externalId,
     ]);
   }
 

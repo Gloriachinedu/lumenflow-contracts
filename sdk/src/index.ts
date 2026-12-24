@@ -91,3 +91,6 @@ export { splitPayment } from './client';
 
 // Merchant name secondary index lookup
 export { getMerchantByName } from './client';
+// External order ID lookup and merchant payout address overrides
+export type { PaymentOrder, MerchantProfile } from './types';
+export { getPaymentByExternalId } from './client';

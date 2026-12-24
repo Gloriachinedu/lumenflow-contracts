@@ -527,6 +527,50 @@
 
     /* Ensure the main landmark is a valid focus target for the skip link */
     #main-content:focus { outline: none; }
+    #history-main:focus { outline: none; }
+
+    /* ── Virtual scrolling ───────────────────────────────────────────────────── */
+    .virtual-scroll-container {
+      position: relative;
+      overflow-y: auto;
+      overflow-x: hidden;
+      max-height: 70vh;
+      -webkit-overflow-scrolling: touch;
+      will-change: scroll-position;
+    }
+
+    .virtual-scroll-spacer {
+      position: relative;
+      width: 100%;
+      pointer-events: none;
+    }
+
+    .virtual-scroll-viewport {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      will-change: transform;
+    }
+
+    .virtual-scroll-viewport table {
+      width: 100%;
+      table-layout: fixed;
+    }
+
+    .virtual-scroll-viewport tbody tr {
+      height: 56px;
+    }
+
+    .virtual-scroll-viewport tbody tr:focus-visible {
+      outline: 3px solid #6c47ff;
+      outline-offset: -3px;
+    }
+
+    @media (max-width: 767px) {
+      .virtual-scroll-container { max-height: 75vh; }
+      .virtual-scroll-viewport tbody tr { height: auto; }
+    }
   </style>
 </head>
 <body>
@@ -633,42 +677,48 @@
       </div>
     </div>
 
-    <table id="history-table" aria-label="Payment history">
-      <caption class="sr-only">Payment history, sortable by column</caption>
-      <thead>
-        <tr>
-          <th scope="col" aria-sort="descending">
-            <button type="button" class="sort-btn" data-sort-key="date" aria-label="Sort by date">
-              Date <span class="sort-indicator" aria-hidden="true">▼</span>
-            </button>
-          </th>
-          <th scope="col" aria-sort="none">
-            <button type="button" class="sort-btn" data-sort-key="orderId" aria-label="Sort by order ID">
-              Order ID <span class="sort-indicator" aria-hidden="true"></span>
-            </button>
-          </th>
-          <th scope="col" aria-sort="none">
-            <button type="button" class="sort-btn" data-sort-key="recipient" aria-label="Sort by recipient">
-              Recipient <span class="sort-indicator" aria-hidden="true"></span>
-            </button>
-          </th>
-          <th scope="col" aria-sort="none">
-            <button type="button" class="sort-btn" data-sort-key="amount" aria-label="Sort by amount">
-              Amount <span class="sort-indicator" aria-hidden="true"></span>
-            </button>
-          </th>
-          <th scope="col">Tags</th>
-          <th scope="col" aria-sort="none">
-            <button type="button" class="sort-btn" data-sort-key="status" aria-label="Sort by status">
-              Status <span class="sort-indicator" aria-hidden="true"></span>
-            </button>
-          </th>
-        </tr>
-      </thead>
-      <tbody id="history-body">
-        <!-- Rows will be rendered here -->
-      </tbody>
-    </table>
+    <div id="history-scroll-container" class="virtual-scroll-container" tabindex="0" role="region" aria-label="Payment history list, scrollable">
+      <div id="history-spacer" class="virtual-scroll-spacer">
+        <div id="history-viewport" class="virtual-scroll-viewport">
+          <table id="history-table" aria-label="Payment history">
+            <caption class="sr-only">Payment history, sortable by column</caption>
+            <thead>
+              <tr>
+                <th scope="col" aria-sort="descending">
+                  <button type="button" class="sort-btn" data-sort-key="date" aria-label="Sort by date">
+                    Date <span class="sort-indicator" aria-hidden="true">▼</span>
+                  </button>
+                </th>
+                <th scope="col" aria-sort="none">
+                  <button type="button" class="sort-btn" data-sort-key="orderId" aria-label="Sort by order ID">
+                    Order ID <span class="sort-indicator" aria-hidden="true"></span>
+                  </button>
+                </th>
+                <th scope="col" aria-sort="none">
+                  <button type="button" class="sort-btn" data-sort-key="recipient" aria-label="Sort by recipient">
+                    Recipient <span class="sort-indicator" aria-hidden="true"></span>
+                  </button>
+                </th>
+                <th scope="col" aria-sort="none">
+                  <button type="button" class="sort-btn" data-sort-key="amount" aria-label="Sort by amount">
+                    Amount <span class="sort-indicator" aria-hidden="true"></span>
+                  </button>
+                </th>
+                <th scope="col">Tags</th>
+                <th scope="col" aria-sort="none">
+                  <button type="button" class="sort-btn" data-sort-key="status" aria-label="Sort by status">
+                    Status <span class="sort-indicator" aria-hidden="true"></span>
+                  </button>
+                </th>
+              </tr>
+            </thead>
+            <tbody id="history-body">
+              <!-- Rows will be rendered here -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
     <div id="empty-state" class="empty-state" style="display:none" role="status" aria-label="No payments found matching your filters" aria-live="polite">
       <svg width="120" height="120" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
         <circle cx="60" cy="60" r="54" fill="#f0ecff"/>
@@ -687,6 +737,7 @@
 </div>
 
 <script type="module" src="history.js"></script>
+<script type="module" src="virtual-list.js"></script>
 <script type="module" src="filter-keyboard.js"></script>
 <script type="module">
   import { initWalletStatus } from './wallet-status.js';

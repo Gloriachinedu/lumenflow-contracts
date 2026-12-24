@@ -341,3 +341,136 @@ test("structural: empty-state and error-state elements are present", async ({
     ).toBe(true);
   }
 });
+
+// ── 11. Virtual scrolling with a large dataset (issue #1695) ─────────────────
+
+/**
+ * Build a deterministic dataset of `count` payment orders. Each order has a
+ * unique, predictable ID ("ORDER_00001" …) so tests can assert on exact rows.
+ */
+function buildLargeDataset(count: number) {
+  const orders = [];
+  for (let i = 1; i <= count; i++) {
+    const padded = String(i).padStart(5, "0");
+    orders.push({
+      id: `ORDER_${padded}`,
+      txHash: `tx_${padded}`,
+      amount: (i * 1.25).toFixed(2),
+      asset: "XLM",
+      status: i % 3 === 0 ? "failed" : "completed",
+      timestamp: 1736935200 - i * 60,
+      memo: `Payment #${i}`,
+    });
+  }
+  return orders;
+}
+
+/**
+ * Load the payment history page with a 10 000-item dataset injected before the
+ * page scripts run, so the virtual list is initialised against the large list.
+ */
+async function loadLargeDataset(page: Page, count = 10_000): Promise<void> {
+  const orders = buildLargeDataset(count);
+  await page.addInitScript((data) => {
+    (window as any).LUMENFLOW_MOCK_MODE = true;
+    (window as any).LUMENFLOW_CONTRACT_ID = "";
+    (window as any).__LUMENFLOW_MOCK_ORDERS__ = data;
+  }, orders);
+  await page.goto(PAGE_URL);
+  await page.waitForLoadState("domcontentloaded");
+  await page.waitForTimeout(400);
+}
+
+test("virtual list: DOM row count stays bounded for 10 000 items", async ({
+  page,
+}) => {
+  await loadLargeDataset(page, 10_000);
+
+  await page.waitForFunction(() => {
+    const tbody = document.querySelector("#table-body");
+    return !!tbody && tbody.querySelectorAll("tr").length > 0;
+  }, { timeout: 10_000 });
+
+  const renderedRows = await page.evaluate(() => {
+    const tbody = document.querySelector("#table-body");
+    return tbody ? tbody.querySelectorAll("tr").length : 0;
+  });
+
+  // Virtual scrolling must render only a small window of rows, not all 10 000.
+  expect(renderedRows).toBeGreaterThan(0);
+  expect(renderedRows).toBeLessThan(200);
+});
+
+test("virtual list: scrolling to record #500 renders the correct data", async ({
+  page,
+}) => {
+  await loadLargeDataset(page, 10_000);
+
+  await page.waitForFunction(() => {
+    const tbody = document.querySelector("#table-body");
+    return !!tbody && tbody.querySelectorAll("tr").length > 0;
+  }, { timeout: 10_000 });
+
+  // Scroll the virtual list container so that record #500 is in view.
+  await page.evaluate(() => {
+    const scroller =
+      document.querySelector<HTMLElement>("#table-scroll") ??
+      document.querySelector<HTMLElement>(".table-scroll") ??
+      document.querySelector<HTMLElement>("#table-body")?.parentElement ??
+      null;
+    const rowHeight = 48;
+    const targetIndex = 499; // 0-based index of record #500
+    if (scroller) {
+      scroller.scrollTop = targetIndex * rowHeight;
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    }
+  });
+
+  await page.waitForTimeout(200);
+
+  // The row for ORDER_00500 must now be present in the DOM with correct data.
+  const rowText = await page.evaluate(() => {
+    const rows = Array.from(
+      document.querySelectorAll<HTMLElement>("#table-body tr")
+    );
+    const match = rows.find((r) => r.textContent?.includes("ORDER_00500"));
+    return match ? match.textContent ?? "" : "";
+  });
+
+  expect(rowText).toContain("ORDER_00500");
+  expect(rowText).toContain("Payment #500");
+});
+
+test("virtual list: keyboard Up/Down navigation moves the active row", async ({
+  page,
+}) => {
+  await loadLargeDataset(page, 10_000);
+
+  await page.waitForFunction(() => {
+    const tbody = document.querySelector("#table-body");
+    return !!tbody && tbody.querySelectorAll("tr").length > 0;
+  }, { timeout: 10_000 });
+
+  // Focus the virtual list so keyboard events are handled.
+  await page.evaluate(() => {
+    const target =
+      document.querySelector<HTMLElement>("#table-body") ??
+      document.querySelector<HTMLElement>("#history-table");
+    target?.focus();
+  });
+
+  // Move down twice, then up once.
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowUp");
+
+  const activeRow = await page.evaluate(() => {
+    const active = document.querySelector<HTMLElement>(
+      "#table-body tr[aria-selected='true'], #table-body tr.active, #table-body tr[data-active='true']"
+    );
+    return active ? active.textContent ?? "" : "";
+  });
+
+  // After Down, Down, Up the second row should be active.
+  expect(activeRow).toContain("ORDER_00002");
+});
