@@ -5,6 +5,7 @@
     description: '',
     email: '',
     category: '',
+    referralCode: '',
     isDemo: false,
   };
 
@@ -199,12 +200,29 @@
     setWallet('GDEMO…LUMENFLOW1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'btn-freighter');
   }
 
+  // ── Referral code helpers ──────────────────────────────────────────────────
+  const REFERRAL_CODE_PATTERN = /^[A-Z0-9-]{4,32}$/;
+
+  function normalizeReferralCode(raw) {
+    return String(raw || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9-]/g, '');
+  }
+
+  function isValidReferralCode(code) {
+    return REFERRAL_CODE_PATTERN.test(code);
+  }
+
   // ── Form validation (step 3) ───────────────────────────────────────────────
   function validateAndNext() {
     const name     = document.getElementById('biz-name').value.trim();
     const desc     = document.getElementById('biz-desc').value.trim();
     const email    = document.getElementById('biz-email').value.trim();
     const category = document.getElementById('biz-category').value;
+    const referralEl = document.getElementById('biz-referral');
+    const referral = normalizeReferralCode(referralEl ? referralEl.value : '');
+    if (referralEl && referralEl.value !== referral) referralEl.value = referral;
 
     let valid = true;
 
@@ -220,13 +238,21 @@
     setError('err-biz-desc',     'biz-desc',      !desc);
     setError('err-biz-email',    'biz-email',     !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email));
     setError('err-biz-category', 'biz-category',  !category);
+    setError('err-biz-referral', 'biz-referral',  referral !== '' && !isValidReferralCode(referral));
 
     if (!valid) return;
 
-    form.name        = name;
-    form.description = desc;
-    form.email       = email;
-    form.category    = category;
+    form.name         = name;
+    form.description  = desc;
+    form.email        = email;
+    form.category     = category;
+    form.referralCode = referral;
+
+    if (form.referralCode) {
+      trackOnboardingEvent('referral_attribution', {
+        referral_code: form.referralCode,
+      });
+    }
 
     goToStep(4);
   }
@@ -239,6 +265,7 @@
       { label: 'Description',    value: form.description },
       { label: 'Contact Email',  value: form.email },
       { label: 'Category',       value: form.category },
+      { label: 'Referral Code',  value: form.referralCode || '(none)' },
     ];
     const summary = document.getElementById('review-summary');
     summary.textContent = '';
@@ -260,6 +287,15 @@
     });
   }
 
+  // ── Off-chain analytics ────────────────────────────────────────────────────
+  function trackOnboardingEvent(eventName, payload = {}) {
+    try {
+      if (window.lumenflowAnalytics && typeof window.lumenflowAnalytics.track === 'function') {
+        window.lumenflowAnalytics.track(eventName, payload);
+      }
+    } catch { /* analytics unavailable — ignore */ }
+  }
+
   // ── Register (step 4 → 5) ──────────────────────────────────────────────────
   async function registerMerchant() {
     const btn = document.getElementById('btn-register');
@@ -270,8 +306,31 @@
     status.className = 'tx-status pending';
     status.textContent = '⏳ Transaction pending — waiting for network confirmation…';
 
+    // Off-chain registration payload (referral tracking is never on-chain)
+    const payload = {
+      wallet_address: form.walletAddress,
+      name: form.name,
+      description: form.description,
+      email: form.email,
+      category: form.category,
+      referral_code: form.referralCode || null,
+      is_demo: form.isDemo,
+    };
+
+    trackOnboardingEvent('merchant_registration_submitted', {
+      category: form.category,
+      has_referral_code: Boolean(form.referralCode),
+      referral_code: form.referralCode || null,
+    });
+
     // Demo: simulate a 2-second network delay
     await new Promise(r => setTimeout(r, 2000));
+
+    trackOnboardingEvent('merchant_registration_confirmed', {
+      category: payload.category,
+      has_referral_code: Boolean(payload.referral_code),
+      referral_code: payload.referral_code,
+    });
 
     status.className = 'tx-status success';
     status.textContent = '✅ Registration confirmed! Your merchant profile is live.';

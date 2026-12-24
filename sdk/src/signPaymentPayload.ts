@@ -36,24 +36,49 @@ export function buildPaymentPayload(
   return Buffer.concat([networkId, contractIdXdr, orderIdXdr, amountBuf]);
 }
 
+function isBrowserWebCryptoAvailable(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.crypto !== "undefined" &&
+    typeof window.crypto.subtle !== "undefined"
+  );
+}
+
 /**
  * Signs the payment payload with the given ed25519 keypair.
+ *
+ * Uses the Web Crypto API (`window.crypto.subtle`) when running in a browser
+ * environment, and falls back to Node.js signing otherwise.
  *
  * @param networkPassphrase - The network passphrase
  * @param contractId   - The contract address (e.g. C...)
  * @param orderId      - The unique order identifier string
  * @param amount       - The payment amount as bigint
  * @param signerKeypair - nacl-compatible keypair ({ publicKey, secretKey })
- * @returns 64-byte ed25519 signature as Buffer
+ * @returns Promise resolving to the 64-byte ed25519 signature as Buffer
  */
-export function signPaymentPayload(
+export async function signPaymentPayload(
   networkPassphrase: string,
   contractId: string,
   orderId: string,
   amount: bigint,
   signerKeypair: Keypair
-): Buffer {
+): Promise<Buffer> {
   const payload = buildPaymentPayload(networkPassphrase, contractId, orderId, amount);
+
+  if (isBrowserWebCryptoAvailable()) {
+    const seed = signerKeypair.secretKey.slice(0, 32);
+    const key = await window.crypto.subtle.importKey(
+      "raw",
+      seed,
+      { name: "Ed25519" },
+      false,
+      ["sign"]
+    );
+    const signature = await window.crypto.subtle.sign("Ed25519", key, payload);
+    return Buffer.from(new Uint8Array(signature));
+  }
+
   const signature = nacl.sign.detached(payload, signerKeypair.secretKey);
   return Buffer.from(signature);
 }

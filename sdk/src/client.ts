@@ -120,6 +120,30 @@ export class Client {
         : '',
     };
   }
+
+  /**
+   * Cancel a pending payment as the payer.
+   *
+   * The payer must authorise the transaction; the contract enforces this with
+   * `require_auth` on the `payer` address. The payment must currently be in
+   * `Pending` status — if it has already been processed (or is otherwise not
+   * pending) the contract returns `PaymentError::AlreadyProcessed`.
+   *
+   * On success the contract emits a `PaymentCancelledByPayerEvent`.
+   *
+   * @param payer - Stellar address of the payer cancelling the payment (must sign).
+   * @param orderId - Unique order identifier of the pending payment to cancel.
+   * @returns A Promise that resolves when the cancellation is confirmed.
+   * @throws {LumenFlowError} with `PaymentErrorCode.AlreadyProcessed` if the
+   *   payment status is not `Pending`.
+   * @throws {LumenFlowError} with `PaymentErrorCode.PaymentNotFound` if the
+   *   order does not exist.
+   * @throws {LumenFlowError} with `PaymentErrorCode.Unauthorized` if `payer`
+   *   is not the payment's payer.
+   */
+  async cancelPendingPayment(payer: string, orderId: string): Promise<void> {
+    await this.invoke('cancel_pending_payment', [new Address(payer), orderId]);
+  }
 }
 
 import {
@@ -192,6 +216,7 @@ import {
 import { LumenFlowError, PaymentErrorCode } from "./errors";
 import { withIdempotency, IdempotentResult } from "./idempotency";
 import { withRetry, RetryConfig, DEFAULT_RETRY_CONFIG } from "./retry";
+import { validateClientConfig } from "./config";
 
 /**
  * A function that signs a Stellar transaction.
@@ -361,6 +386,14 @@ export interface ClientConfig {
    * bypass retry immediately.
    */
   retryConfig?: Partial<RetryConfig>;
+  /**
+   * Optional Stellar Turret endpoint URL used for off-chain pre-flight checks.
+   *
+   * When configured, {@link LumenFlowClient.validateBatchPayment} delegates
+   * batch payload validation to this Turret instead of performing the check
+   * on-chain.
+   */
+  turretEndpoint?: string;
 }
 
 /**
@@ -394,6 +427,9 @@ export class LumenFlowClient {
   private skipVersionCheck: boolean;
   private strictVersionCheck: boolean;
   private retryConfig: RetryConfig;
+  private destroyed = false;
+  private readonly subscriptionStops = new Set<() => void>();
+  private turretEndpoint?: string;
 
   /**
    * Creates a new {@link LumenFlowClient}.
@@ -408,6 +444,7 @@ export class LumenFlowClient {
    * });
    */
   constructor(config: ClientConfig) {
+    validateClientConfig(config);
     this.contract = new Contract(config.contractId);
     this.server = new rpc.Server(config.rpcUrl, {
       headers: { "X-SDK-Version": VERSION },
@@ -418,6 +455,7 @@ export class LumenFlowClient {
     this.skipVersionCheck = config.skipVersionCheck ?? false;
     this.strictVersionCheck = config.strictVersionCheck ?? false;
     this.retryConfig = { ...DEFAULT_RETRY_CONFIG, ...config.retryConfig };
+    this.turretEndpoint = config.turretEndpoint;
   }
 
   /**
@@ -425,6 +463,57 @@ export class LumenFlowClient {
    */
   getRetryConfig(): RetryConfig {
     return { ...this.retryConfig };
+  }
+
+  /** `true` once {@link destroy} has been called on this client. */
+  get isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
+  /**
+   * Releases everything this client holds open.
+   *
+   * Every {@link subscribe} poller is stopped and its interval cleared, so a
+   * client that is no longer needed stops talking to the RPC endpoint. Safe to
+   * call more than once. After this call the client is unusable and every
+   * method that talks to the contract throws a
+   * {@link LumenFlowError} with code `ClientDestroyed`.
+   */
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    for (const stop of this.subscriptionStops) {
+      stop();
+    }
+    this.subscriptionStops.clear();
+  }
+
+  /**
+   * Guards contract access after {@link destroy}.
+   *
+   * @throws {LumenFlowError} with code `ClientDestroyed`.
+   */
+  private assertNotDestroyed(): void {
+    if (this.destroyed) {
+      throw new LumenFlowError(PaymentErrorCode.ClientDestroyed);
+    }
+  }
+
+  /**
+   * Returns the configured Stellar Turret endpoint URL, if any.
+   */
+  getTurretEndpoint(): string | undefined {
+    return this.turretEndpoint;
+  }
+
+  /**
+   * Sets or clears the Stellar Turret endpoint used for off-chain pre-flight
+   * checks such as {@link validateBatchPayment}.
+   *
+   * @param endpoint - The Turret endpoint URL, or `undefined` to disable.
+   */
+  setTurretEndpoint(endpoint: string | undefined): void {
+    this.turretEndpoint = endpoint;
   }
 
   /**
@@ -955,6 +1044,61 @@ export class LumenFlowClient {
       merchant_public_key: p.merchantPublicKey,
     }));
     await this.invoke("batch_payment", [
+      new Address(payer),
+      paymentsSc,
+    ]);
+  }
+
+  /**
+   * Validates a batch payment payload before submission.
+   *
+   * When a Stellar Turret endpoint is configured on this client (via
+   * {@link ClientConfig.turretEndpoint} or {@link setTurretEndpoint}), the
+   * validation is delegated to the Turret's off-chain `validate_batch_payment`
+   * function. Otherwise, the check is performed on-chain via simulation.
+   *
+   * @param payer - Stellar address of the account funding the batch.
+   * @param payments - The batch payment items to validate.
+   * @returns A Promise resolving to the validation result.
+   */
+  async validateBatchPayment(
+    payer: string,
+    payments: BatchPaymentItem[]
+  ): Promise<any> {
+    if (this.turretEndpoint) {
+      const response = await fetch(this.turretEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          function: "validate_batch_payment",
+          payer,
+          payments: payments.map(p => ({
+            orderId: p.orderId,
+            merchantAddress: p.merchantAddress,
+            tokenAddress: p.tokenAddress,
+            amount: p.amount.toString(),
+            memo: p.memo,
+          })),
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(
+          `Turret validation failed with status ${response.status}`
+        );
+      }
+      return await response.json();
+    }
+
+    const paymentsSc = payments.map(p => ({
+      order_id: p.orderId,
+      merchant_address: new Address(p.merchantAddress),
+      token_address: new Address(p.tokenAddress),
+      amount: p.amount,
+      memo: p.memo,
+      signature: p.signature,
+      merchant_public_key: p.merchantPublicKey,
+    }));
+    return await this.call("validate_batch_payment", [
       new Address(payer),
       paymentsSc,
     ]);
@@ -1718,6 +1862,8 @@ export class LumenFlowClient {
   // ── Helpers ───────────────────────────────────────────────────────────────
 
   private async call(method: string, args: any[] = []): Promise<any> {
+    this.assertNotDestroyed();
+
     return withRetry(async () => {
       const tx = new TransactionBuilder(
         new SorobanRpc.Account("GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF", "0"),
@@ -1743,6 +1889,8 @@ export class LumenFlowClient {
   }
 
   private async invoke(method: string, args: any[] = []): Promise<any> {
+    this.assertNotDestroyed();
+
     return this.withLogging(`invoke:${method}`, () => this.executeInvoke(method, args));
   }
 
@@ -1855,6 +2003,8 @@ export class LumenFlowClient {
     handler: (payload: TypedEventPayload) => void,
     options: SubscribeOptions = {}
   ): Unsubscribe {
+    this.assertNotDestroyed();
+
     const intervalMs = options.intervalMs ?? 5000;
     let stopped = false;
     let inFlight = false;
@@ -1905,12 +2055,21 @@ export class LumenFlowClient {
       void tick();
     }, intervalMs);
 
-    return () => {
+    const stop = (): void => {
       if (stopped) {
         return;
       }
       stopped = true;
       clearInterval(intervalId);
+    };
+
+    // Track the poller so destroy() can stop it, and forget it once the
+    // caller unsubscribes on its own.
+    this.subscriptionStops.add(stop);
+
+    return () => {
+      this.subscriptionStops.delete(stop);
+      stop();
     };
   }
 }

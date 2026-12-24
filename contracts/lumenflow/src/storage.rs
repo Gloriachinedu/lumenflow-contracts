@@ -79,6 +79,15 @@ pub const COMMITMENT_TTL_LEDGERS: u32 = 100;
 pub const RATE_LIMIT_TTL_LEDGERS: u32 = 600;
 /// TTL for auth failure/lockout entries — kept for 2× the lockout duration.
 pub const AUTH_TTL_LEDGERS: u32 = 2_000;
+/// TTL for per-merchant limit-usage tracking entries (payment amount and
+/// rate-limit usage plus dedup flags) — 2 years, matching other merchant data.
+pub const MERCHANT_LIMIT_USAGE_TTL_LEDGERS: u32 = 12_614_400; // 2 years
+
+/// Warning threshold (80% of a configured limit) at which a
+/// `MerchantLimitApproachingEvent` is emitted so merchants can adjust their
+/// integration or request a limit increase before hitting the hard cap.
+pub const LIMIT_APPROACHING_THRESHOLD_BPS: u32 = 8_000; // 80 %
+=======
 
 // ── Compile-time TTL bound assertions ─────────────────────────────────────────
 // Soroban Mainnet maximum persistent entry TTL (3,110,400 ledgers ≈ 6 months).
@@ -253,7 +262,25 @@ pub enum DataKey {
     /// Approval set for a pending emergency withdrawal, keyed by escrow order_id.
     /// Stores the Vec<Address> of admins that have approved.
     EWA(String),
+    /// Per-merchant payment-amount usage for the current limit period
+    /// (issue #1649): merchant → amount used in the current period.
+    MLU(Address),
+    /// Per-merchant rate-limit usage for the current rate-limit window
+    /// (issue #1649): merchant → count used in the current window.
+    MLR(Address),
+    /// Dedup flag for the approaching-limit notification on the payment-amount
+    /// limit (issue #1649): merchant → period identifier for which the event
+    /// has already been emitted.
+    MLUD(Address),
+    /// Dedup flag for the approaching-limit notification on the rate limit
+    /// (issue #1649): merchant → window start ledger for which the event has
+    /// already been emitted.
+    MLRD(Address),
+    /// Secondary index mapping a normalized (lowercase, trimmed) merchant name
+    /// to the merchant's address (issue #1732).
+    MerchantNameIndex(String),
 }
+=======
 
 /// The schema version this binary was compiled against.
 /// Bump this constant whenever a `#[contracttype]` struct or enum is changed in
@@ -428,6 +455,9 @@ pub fn get_merchant_stats(env: &Env, merchant: &Address) -> MerchantStats {
             total_volume: 0,
             total_refunds: 0,
             total_refund_volume: 0,
+            total_refunded: 0,
+            refund_count: 0,
+            resolved_dispute_count: 0,
         })
 }
 
@@ -435,6 +465,23 @@ pub fn set_merchant_stats(env: &Env, merchant: &Address, stats: &MerchantStats) 
     env.storage()
         .instance()
         .set(&DataKey::MS(merchant.clone()), stats);
+}
+
+/// Record a refund against `merchant`'s stats: increments `total_refunded` by
+/// `amount` and `refund_count` by 1, then persists the updated stats.
+pub fn record_merchant_refund(env: &Env, merchant: &Address, amount: i128) {
+    let mut stats = get_merchant_stats(env, merchant);
+    stats.total_refunded = stats.total_refunded.saturating_add(amount);
+    stats.refund_count = stats.refund_count.saturating_add(1);
+    set_merchant_stats(env, merchant, &stats);
+}
+
+/// Record a resolved dispute against `merchant`'s stats: increments
+/// `resolved_dispute_count` by 1, then persists the updated stats.
+pub fn record_merchant_dispute_resolved(env: &Env, merchant: &Address) {
+    let mut stats = get_merchant_stats(env, merchant);
+    stats.resolved_dispute_count = stats.resolved_dispute_count.saturating_add(1);
+    set_merchant_stats(env, merchant, &stats);
 }
 
 // NOTE: `MS` (merchant stats) and `GlobalStats` live in *instance* storage, whose
@@ -519,6 +566,39 @@ pub fn add_to_merchant_list(env: &Env, address: &Address) {
     env.storage().instance().set(&DataKey::ML, &list);
 }
 
+// ── Merchant name secondary index (issue #1732) ───────────────────────────────
+
+/// Look up the merchant address indexed under `normalized_name`.
+///
+/// `normalized_name` must already be lowercase and trimmed (see
+/// [`crate::normalize_merchant_name`]).  Extends the entry TTL on a hit.
+pub fn get_merchant_by_name_index(env: &Env, normalized_name: &String) -> Option<Address> {
+    let key = DataKey::MerchantNameIndex(normalized_name.clone());
+    let value = env.storage().persistent().get(&key);
+    if value.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+    }
+    value
+}
+
+/// Persist the `normalized_name → merchant address` index entry.
+pub fn set_merchant_by_name_index(env: &Env, normalized_name: &String, address: &Address) {
+    let key = DataKey::MerchantNameIndex(normalized_name.clone());
+    env.storage().persistent().set(&key, address);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+}
+
+/// Remove the `normalized_name` index entry, if present.
+pub fn remove_merchant_by_name_index(env: &Env, normalized_name: &String) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::MerchantNameIndex(normalized_name.clone()));
+}
+
 // ── Instance TTL ──────────────────────────────────────────────────────────────
 //
 // All instance-storage keys (Admin, Paused, config singletons, GlobalStats,
@@ -564,6 +644,23 @@ pub fn set_payment(env: &Env, payment: &PaymentOrder) {
     env.storage()
         .persistent()
         .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+}
+
+/// Persist an updated payment status for `order_id` in a single atomic write
+/// and refresh the payment TTL.
+///
+/// Returns `PaymentError::PaymentNotFound` if no payment record exists for
+/// `order_id`.  Callers are responsible for authorization and for validating
+/// the status transition before invoking this helper.
+pub fn update_payment_status(
+    env: &Env,
+    order_id: &String,
+    status: crate::types::PaymentStatus,
+) -> Result<PaymentOrder, PaymentError> {
+    let mut payment = get_payment(env, order_id).ok_or(PaymentError::PaymentNotFound)?;
+    payment.status = status;
+    set_payment(env, &payment);
+    Ok(payment)
 }
 
 /// Extend the TTL of an existing payment record without rewriting it.
@@ -673,18 +770,34 @@ pub fn add_payer_payment_id(
 
 pub fn get_refund(env: &Env, refund_id: &String) -> Option<RefundRecord> {
     let key = DataKey::Refund(refund_id.clone());
-    let value = env.storage().persistent().get(&key);
+    let value: Option<RefundRecord> = env.storage().persistent().get(&key);
     if value.is_some() {
         env.storage()
             .persistent()
             .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
     }
-    value
+    // Legacy refund records written before issue #1640 do not carry
+    // `payment_created_at`.  Because the field is `Option<u64>`, Soroban's
+    // deserializer leaves it as `None` for such entries; normalize explicitly
+    // so readers always observe a well-formed record.
+    value.map(|mut record| {
+        if record.payment_created_at.is_none() {
+            record.payment_created_at = None;
+        }
+        record
+    })
 }
 
 pub fn set_refund(env: &Env, refund: &RefundRecord) {
     let key = DataKey::Refund(refund.refund_id.clone());
-    env.storage().persistent().set(&key, refund);
+    // Normalize the optional audit field before persisting so that records
+    // written by older callers (which may leave it unset) remain compatible
+    // with newer readers.
+    let mut normalized = refund.clone();
+    if normalized.payment_created_at.is_none() {
+        normalized.payment_created_at = None;
+    }
+    env.storage().persistent().set(&key, &normalized);
     // Extend TTL to 1 year; the full refund lifecycle (initiate → approve →
     // execute) completes well within this window.
     env.storage()
@@ -1190,13 +1303,18 @@ pub fn set_subscription_reserve(env: &Env, subscriber: &Address, token: &Address
 
 // ── Escrow ────────────────────────────────────────────────────────────────────
 
+/// Look up a time-locked escrow record by its `order_id` (escrow ID).
+///
+/// Reads from persistent storage and extends the entry's TTL on a successful
+/// read, mirroring [`get_escrow_hold`]. Returns `None` if no escrow exists for
+/// the given ID.
 pub fn get_escrow(env: &Env, order_id: &String) -> Option<EscrowRecord> {
     let key = DataKey::Escrow(order_id.clone());
     let value = env.storage().persistent().get(&key);
     if value.is_some() {
         env.storage()
             .persistent()
-            .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+            .extend_ttl(&key, ESCROW_TTL_LEDGERS, ESCROW_TTL_LEDGERS);
     }
     value
 }
@@ -1892,3 +2010,132 @@ pub fn clear_emergency_withdrawal_approvals(env: &Env, escrow_id: &String) {
         .instance()
         .remove(&DataKey::EWA(escrow_id.clone()));
 }
+
+// ── Merchant limit usage tracking (Issue #1649) ───────────────────────────────
+//
+// Tracks per-merchant usage against configured limits (`max_payment_amount`
+// and the rate-limit quota) so the contract can emit a
+// `MerchantLimitApproachingEvent` once usage reaches 80 % of a limit.  Dedup
+// flags ensure the event is emitted at most once per limit period.
+
+/// Return the payment amount used by `merchant` in the current limit period.
+pub fn get_merchant_payment_amount_usage(env: &Env, merchant: &Address) -> i128 {
+    let key = DataKey::MLU(merchant.clone());
+    let value = env.storage().persistent().get(&key);
+    if value.is_some() {
+        env.storage().persistent().extend_ttl(
+            &key,
+            MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+            MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+        );
+    }
+    value.unwrap_or(0i128)
+}
+
+/// Persist the payment amount used by `merchant` in the current limit period.
+pub fn set_merchant_payment_amount_usage(env: &Env, merchant: &Address, amount: i128) {
+    let key = DataKey::MLU(merchant.clone());
+    env.storage().persistent().set(&key, &amount);
+    env.storage().persistent().extend_ttl(
+        &key,
+        MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+        MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+    );
+}
+
+/// Return the rate-limit usage count for `merchant` in the current window.
+pub fn get_merchant_rate_limit_usage(env: &Env, merchant: &Address) -> u32 {
+    let key = DataKey::MLR(merchant.clone());
+    let value = env.storage().persistent().get(&key);
+    if value.is_some() {
+        env.storage().persistent().extend_ttl(
+            &key,
+            MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+            MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+        );
+    }
+    value.unwrap_or(0u32)
+}
+
+/// Persist the rate-limit usage count for `merchant` in the current window.
+pub fn set_merchant_rate_limit_usage(env: &Env, merchant: &Address, count: u32) {
+    let key = DataKey::MLR(merchant.clone());
+    env.storage().persistent().set(&key, &count);
+    env.storage().persistent().extend_ttl(
+        &key,
+        MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+        MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+    );
+}
+
+/// Return the period identifier for which the payment-amount approaching-limit
+/// notification has already been emitted for `merchant`, if any.
+pub fn get_merchant_amount_limit_notified_period(env: &Env, merchant: &Address) -> Option<u64> {
+    let key = DataKey::MLUD(merchant.clone());
+    let value = env.storage().persistent().get(&key);
+    if value.is_some() {
+        env.storage().persistent().extend_ttl(
+            &key,
+            MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+            MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+        );
+    }
+    value
+}
+
+/// Record that the payment-amount approaching-limit notification has been
+/// emitted for `merchant` in `period`.
+pub fn set_merchant_amount_limit_notified_period(env: &Env, merchant: &Address, period: u64) {
+    let key = DataKey::MLUD(merchant.clone());
+    env.storage().persistent().set(&key, &period);
+    env.storage().persistent().extend_ttl(
+        &key,
+        MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+        MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+    );
+}
+
+/// Return the rate-limit window start ledger for which the approaching-limit
+/// notification has already been emitted for `merchant`, if any.
+pub fn get_merchant_rate_limit_notified_window(env: &Env, merchant: &Address) -> Option<u32> {
+    let key = DataKey::MLRD(merchant.clone());
+    let value = env.storage().persistent().get(&key);
+    if value.is_some() {
+        env.storage().persistent().extend_ttl(
+            &key,
+            MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+            MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+        );
+    }
+    value
+}
+
+/// Record that the rate-limit approaching-limit notification has been emitted
+/// for `merchant` in the window starting at `window_start`.
+pub fn set_merchant_rate_limit_notified_window(env: &Env, merchant: &Address, window_start: u32) {
+    let key = DataKey::MLRD(merchant.clone());
+    env.storage().persistent().set(&key, &window_start);
+    env.storage().persistent().extend_ttl(
+        &key,
+        MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+        MERCHANT_LIMIT_USAGE_TTL_LEDGERS,
+    );
+}
+
+/// Clear all limit-usage tracking entries for `merchant` (e.g. when a limit
+/// period rolls over or the merchant's limits are reconfigured).
+pub fn clear_merchant_limit_usage(env: &Env, merchant: &Address) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::MLU(merchant.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::MLR(merchant.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::MLUD(merchant.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::MLRD(merchant.clone()));
+}
+=======

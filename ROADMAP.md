@@ -27,7 +27,7 @@ This document outlines planned features and milestones for LumenFlow. It is upda
 
 - [ ] **Decentralised dispute resolution** — on-chain arbitration for contested refunds
 - [ ] **DAO governance** — community voting on protocol parameters
-- [ ] **Layer-2 settlement** — off-chain payment channels with on-chain settlement
+- [ ] **Layer-2 settlement** — off-chain payment channels with on-chain settlement; see [docs/adr/ADR-010-layer-2-settlement-design.md](docs/adr/ADR-010-layer-2-settlement-design.md) for the design ADR ([#1752](https://github.com/Gloriachinedu/lumenflow-contracts/issues/1752))
 - [ ] **SDK & client libraries** — TypeScript and Python SDKs for easy integration
 
 ---
@@ -69,7 +69,7 @@ milestone, or a milestone that is not defined in the legend below.
 | Merchant payout & settlement reporting | maintainers | `v0.5` | [#371](https://github.com/Gloriachinedu/lumenflow-contracts/issues/371) | Not started |
 | Decentralised dispute resolution | maintainers | `Backlog` | — | Not started |
 | DAO governance | maintainers | `Backlog` | — | Not started |
-| Layer-2 settlement | maintainers | `Backlog` | — | Not started |
+| Layer-2 settlement | maintainers | `Backlog` | [#1752](https://github.com/Gloriachinedu/lumenflow-contracts/issues/1752) ([ADR-010](docs/adr/ADR-010-layer-2-settlement-design.md)) | Not started |
 | SDK & client libraries | maintainers | `v0.6` | — | In progress |
 
 > **Owner assignment:** `maintainers` is the default holding owner. When work on

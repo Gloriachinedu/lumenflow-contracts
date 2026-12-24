@@ -12,6 +12,8 @@
 
 import { LumenFlowClient, RpcFetch } from "../src/client";
 import { LumenFlowError, PaymentErrorCode } from "../src/errors";
+import { decryptForMerchant, encryptForMerchant, generateMerchantKeyPair } from "../src/security/dataEncryption";
+import { minimizeWebhookPayload } from "../src/security/fieldMinimization";
 
 const RPC_URL = process.env.SOROBAN_RPC_URL;
 const CONTRACT_ID = process.env.CONTRACT_ID;
@@ -129,5 +131,52 @@ describeIntegration("SDK integration — local Soroban node", () => {
       expect(err).toBeInstanceOf(LumenFlowError);
       expect((err as LumenFlowError).code).toBe(PaymentErrorCode.PaymentNotFound);
     }
+  });
+});
+
+// ─── Webhook PII encryption (issue #1659) ─────────────────────────────────────
+
+describe("Webhook payload PII encryption — encrypt → deliver → decrypt → verify", () => {
+  const PAYER_ADDRESS = "GPAYERADDRESS1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const MEMO = "Invoice #42 — confidential note";
+
+  it("encrypts PII, minimizes fields, delivers, and decrypts back to the originals", async () => {
+    const { publicKey, privateKey } = generateMerchantKeyPair();
+
+    const rawPayload = {
+      event_type: "payment.completed",
+      order_id: "ORDER-WEBHOOK-1",
+      merchant_address: "GMERCHANT1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+      payer_address: PAYER_ADDRESS,
+      memo: MEMO,
+      amount: 1000,
+      // Fields not relevant to a payment.completed event — should be stripped.
+      refund_reason: "not applicable",
+      dispute_evidence: "not applicable",
+    };
+
+    // 1. Minimize: drop fields irrelevant to the event type.
+    const minimized = minimizeWebhookPayload(rawPayload);
+    expect(minimized).not.toHaveProperty("refund_reason");
+    expect(minimized).not.toHaveProperty("dispute_evidence");
+
+    // 2. Encrypt PII fields with the merchant's public key.
+    const encrypted = encryptForMerchant(minimized, publicKey);
+    expect(encrypted.payer_address).not.toBe(PAYER_ADDRESS);
+    expect(encrypted.memo).not.toBe(MEMO);
+    expect(encrypted.order_id).toBe("ORDER-WEBHOOK-1");
+
+    // 3. Deliver: simulate the webhook transport (JSON round-trip).
+    const delivered = JSON.parse(JSON.stringify(encrypted));
+
+    // 4. Decrypt with the merchant's private key.
+    const decrypted = decryptForMerchant(delivered, privateKey);
+
+    // 5. Verify recovered PII matches the originals and minimized fields stay absent.
+    expect(decrypted.payer_address).toBe(PAYER_ADDRESS);
+    expect(decrypted.memo).toBe(MEMO);
+    expect(decrypted.order_id).toBe("ORDER-WEBHOOK-1");
+    expect(decrypted).not.toHaveProperty("refund_reason");
+    expect(decrypted).not.toHaveProperty("dispute_evidence");
   });
 });

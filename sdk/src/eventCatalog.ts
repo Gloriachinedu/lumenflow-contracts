@@ -97,6 +97,10 @@ export const EVENT_CATALOG: readonly CatalogEntry[] = [
     ['admin', 'address'],
   ]),
   entry('payment_archived', false, [['order_id', 'string']]),
+  entry('payment_cancelled_by_payer', true, [
+    ['order_id', 'string'],
+    ['payer', 'address'],
+  ]),
   entry('payment_request_paid', false, [['request_id', 'string']]),
   entry('subscription_created', false, [
     ['subscription_id', 'string'],
@@ -141,6 +145,14 @@ export const EVENT_CATALOG: readonly CatalogEntry[] = [
     ['merchant', 'address'],
     ['unlock_at', 'u64'],
     ['lead_time', 'u64'],
+  ]),
+  // ── Merchant Limit Approaching (Issue #1649) ──────────────────────────────
+  entry('merchant_limit_approaching', true, [
+    ['merchant', 'address'],
+    ['limit_kind', 'symbol'],
+    ['current_usage', 'i128'],
+    ['configured_limit', 'i128'],
+    ['threshold_percentage', 'u32'],
   ]),
 ] as const;
 

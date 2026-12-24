@@ -306,6 +306,239 @@ mod rate_limit_tests {
             Err(PaymentError::RateLimitExceeded)
         );
     }
+
+    /// Boundary invariant: exactly N payments succeed, the (N+1)-th is rejected.
+    #[test]
+    fn test_boundary_exact_n_succeeds_n_plus_one_fails() {
+        let (env, client, admin, merchant, payer, token) = full_setup();
+        const LIMIT: u32 = 4;
+        const WINDOW: u64 = 3600;
+        client.set_payment_rate_limit(&admin, &LIMIT);
+        client.set_payment_rate_window(&admin, &WINDOW);
+
+        for i in 0..LIMIT {
+            let order_id = alloc::format!("RL_BOUND_{i}");
+            assert!(
+                pay(&env, &client, &payer, &merchant, &token, &order_id).is_ok(),
+                "payment {i} of {LIMIT} must succeed"
+            );
+        }
+
+        assert_eq!(
+            pay(&env, &client, &payer, &merchant, &token, "RL_BOUND_OVER"),
+            Err(PaymentError::RateLimitExceeded),
+            "the (N+1)-th payment must return RateLimitExceeded"
+        );
+    }
+
+    /// Boundary invariant: advancing past the configured window resets the counter.
+    #[test]
+    fn test_boundary_window_reset_allows_new_payments() {
+        let (env, client, admin, merchant, payer, token) = full_setup();
+        const LIMIT: u32 = 2;
+        const WINDOW: u64 = 1800;
+        client.set_payment_rate_limit(&admin, &LIMIT);
+        client.set_payment_rate_window(&admin, &WINDOW);
+
+        for i in 0..LIMIT {
+            let order_id = alloc::format!("RL_RESET_{i}");
+            pay(&env, &client, &payer, &merchant, &token, &order_id).unwrap();
+        }
+        assert_eq!(
+            pay(&env, &client, &payer, &merchant, &token, "RL_RESET_OVER"),
+            Err(PaymentError::RateLimitExceeded)
+        );
+
+        // Advance exactly to the end of the configured window.
+        env.ledger().with_mut(|l| {
+            l.timestamp += WINDOW;
+        });
+
+        assert!(
+            pay(&env, &client, &payer, &merchant, &token, "RL_RESET_NEW").is_ok(),
+            "payment after the configured window must succeed"
+        );
+    }
+
+    /// Boundary invariant: admin can still process a payment for a rate-limited merchant.
+    #[test]
+    fn test_boundary_admin_bypasses_rate_limit() {
+        let (env, client, admin, merchant, payer, token) = full_setup();
+        const LIMIT: u32 = 1;
+        const WINDOW: u64 = 3600;
+        client.set_payment_rate_limit(&admin, &LIMIT);
+        client.set_payment_rate_window(&admin, &WINDOW);
+
+        // Fill the merchant's quota.
+        pay(&env, &client, &payer, &merchant, &token, "RL_ADMIN_0").unwrap();
+        assert_eq!(
+            pay(&env, &client, &payer, &merchant, &token, "RL_ADMIN_OVER"),
+            Err(PaymentError::RateLimitExceeded),
+            "merchant must be rate-limited before admin bypass check"
+        );
+
+        // Admin-initiated payment must still succeed despite the merchant limit.
+        let admin_result = client.try_process_payment_with_signature(
+            &admin,
+            &str(&env, "RL_ADMIN_BYPASS"),
+            &merchant,
+            &token,
+            &100,
+            &str(&env, ""),
+            &None,
+            &bytes64(&env),
+            &bytes32(&env),
+        );
+        assert!(
+            admin_result.is_ok(),
+            "admin payment must bypass the merchant rate limit"
+        );
+    }
+
+    // ── Approaching-limit notifications ───────────────────────────────────────
+
+    /// Count how many `MerchantLimitApproachingEvent` events were emitted.
+    fn approaching_event_count(env: &Env) -> usize {
+        env.events()
+            .all()
+            .iter()
+            .filter(|e| {
+                e.1.first().map(|v| v == &crate::events::MerchantLimitApproachingEvent::NAME).unwrap_or(false)
+            })
+            .count()
+    }
+
+    /// Usage crossing 80% of `max_payment_amount` emits the approaching event.
+    #[test]
+    fn test_approaching_event_on_max_payment_amount() {
+        let (env, client, admin, merchant, payer, token) = full_setup();
+        // Limit of 1000; each payment is 100 → 80% reached at the 8th payment.
+        client.set_max_payment_amount(&admin, &merchant, &1000);
+
+        for i in 0..7u32 {
+            let order_id = alloc::format!("APP_AMT_{i}");
+            pay(&env, &client, &payer, &merchant, &token, &order_id).unwrap();
+        }
+        assert_eq!(
+            approaching_event_count(&env),
+            0,
+            "no event before 80% of max_payment_amount is reached"
+        );
+
+        // 8th payment → 800 / 1000 = 80%.
+        pay(&env, &client, &payer, &merchant, &token, "APP_AMT_7").unwrap();
+        assert_eq!(
+            approaching_event_count(&env),
+            1,
+            "event must be emitted once 80% of max_payment_amount is reached"
+        );
+    }
+
+    /// Usage crossing 80% of the rate-limit quota emits the approaching event.
+    #[test]
+    fn test_approaching_event_on_rate_limit_quota() {
+        let (env, client, admin, merchant, payer, token) = full_setup();
+        // Quota of 5 → 80% reached at the 4th payment.
+        client.set_payment_rate_limit(&admin, &5);
+        client.set_payment_rate_window(&admin, &3600);
+
+        for i in 0..3u32 {
+            let order_id = alloc::format!("APP_RL_{i}");
+            pay(&env, &client, &payer, &merchant, &token, &order_id).unwrap();
+        }
+        assert_eq!(
+            approaching_event_count(&env),
+            0,
+            "no event before 80% of the rate-limit quota is reached"
+        );
+
+        // 4th payment → 4 / 5 = 80%.
+        pay(&env, &client, &payer, &merchant, &token, "APP_RL_3").unwrap();
+        assert_eq!(
+            approaching_event_count(&env),
+            1,
+            "event must be emitted once 80% of the rate-limit quota is reached"
+        );
+    }
+
+    /// The approaching event is deduplicated: emitted only once per period.
+    #[test]
+    fn test_approaching_event_deduplicated() {
+        let (env, client, admin, merchant, payer, token) = full_setup();
+        client.set_payment_rate_limit(&admin, &5);
+        client.set_payment_rate_window(&admin, &3600);
+
+        // Payments 4 and 5 both sit at or above 80% of the quota.
+        for i in 0..5u32 {
+            let order_id = alloc::format!("APP_DEDUP_{i}");
+            pay(&env, &client, &payer, &merchant, &token, &order_id).unwrap();
+        }
+
+        assert_eq!(
+            approaching_event_count(&env),
+            1,
+            "approaching event must be emitted only once per period"
+        );
+    }
+
+    /// After the rate-limit window expires the dedup state resets and the
+    /// event is emitted again in the new window.
+    #[test]
+    fn test_approaching_event_reemitted_after_window_reset() {
+        let (env, client, admin, merchant, payer, token) = full_setup();
+        client.set_payment_rate_limit(&admin, &5);
+        client.set_payment_rate_window(&admin, &3600);
+
+        for i in 0..4u32 {
+            let order_id = alloc::format!("APP_RESET_W0_{i}");
+            pay(&env, &client, &payer, &merchant, &token, &order_id).unwrap();
+        }
+        assert_eq!(approaching_event_count(&env), 1);
+
+        // Advance past the window so the counter resets.
+        env.ledger().with_mut(|l| {
+            l.timestamp += 3601;
+        });
+
+        for i in 0..4u32 {
+            let order_id = alloc::format!("APP_RESET_W1_{i}");
+            pay(&env, &client, &payer, &merchant, &token, &order_id).unwrap();
+        }
+        assert_eq!(
+            approaching_event_count(&env),
+            2,
+            "event must be re-emitted in the new window after reset"
+        );
+    }
+
+    /// Changing the configured limit resets the dedup state so the event can
+    /// fire again for the new threshold.
+    #[test]
+    fn test_approaching_event_reemitted_after_limit_change() {
+        let (env, client, admin, merchant, payer, token) = full_setup();
+        client.set_payment_rate_limit(&admin, &5);
+        client.set_payment_rate_window(&admin, &3600);
+
+        for i in 0..4u32 {
+            let order_id = alloc::format!("APP_CHG_W0_{i}");
+            pay(&env, &client, &payer, &merchant, &token, &order_id).unwrap();
+        }
+        assert_eq!(approaching_event_count(&env), 1);
+
+        // Raise the limit; the 80% threshold moves and dedup state is cleared.
+        client.set_payment_rate_limit(&admin, &10);
+
+        // 8 payments → 80% of the new quota of 10.
+        for i in 4..8u32 {
+            let order_id = alloc::format!("APP_CHG_W0_{i}");
+            pay(&env, &client, &payer, &merchant, &token, &order_id).unwrap();
+        }
+        assert_eq!(
+            approaching_event_count(&env),
+            2,
+            "event must be re-emitted after the limit is changed"
+        );
+    }
 }
 
 // Required for alloc::format! in #![no_std] test modules.
