@@ -1,7 +1,7 @@
 # Política de Privacidad — LumenFlow
 
 **Fecha de entrada en vigor:** 2026-07-25  
-**Última actualización:** 2026-07-25
+**Última actualización:** 2026-08-01
 
 LumenFlow es un protocolo de procesamiento de pagos descentralizado construido sobre el blockchain [Stellar Soroban](https://soroban.stellar.org). Esta Política de Privacidad explica qué datos personales se procesan a través de los contratos inteligentes de LumenFlow, cómo se gestionan y los derechos disponibles para los interesados bajo el Reglamento General de Protección de Datos (GDPR) y las leyes de privacidad equivalentes.
 
@@ -46,6 +46,20 @@ Los registros de pago también almacenan:
 
 > **Aviso de inmutabilidad del blockchain:** Los registros de pago se almacenan en el blockchain Stellar. Una vez confirmados, los datos de transacción (incluidos los registros de eventos en cadena) no pueden eliminarse. Sin embargo, los campos del perfil del comercio (`name`, `description`, `contact_info`) que pueden contener datos personales **sí pueden** anonimizarse mediante el procedimiento de eliminación de datos descrito en la Sección 5.
 
+### Datos de Referidos (Fuera de la Cadena)
+
+Durante el registro de un comercio, el operador de la plataforma puede solicitar de forma **opcional** un `referral_code` (código de referido) que identifique al comercio que recomendó el registro. Estos datos:
+
+| Campo | Descripción | Categoría |
+|-------|-------------|-----------|
+| `referral_code` | Código opcional del comercio referente | Identificador seudonimizado |
+| `referred_at` | Marca de tiempo del registro con referido | No personal |
+| `referral_status` | Estado del referido (p. ej. pendiente, atribuido) | No personal |
+
+**Importante:** los datos de referidos **no se almacenan en la cadena** ni se escriben en los contratos inteligentes de LumenFlow. Se recopilan y procesan exclusivamente en sistemas fuera de la cadena (analítica de incorporación de comercios) operados por el responsable del tratamiento. El contrato inteligente no contiene ningún campo de referido y no puede consultarse para obtener información de referidos.
+
+El `referral_code` es opcional: si no lo proporciona, su registro se procesará con normalidad y no se le atribuirá a ningún comercio referente.
+
 ---
 
 ## 3. Base Legal del Tratamiento
@@ -53,7 +67,7 @@ Los registros de pago también almacenan:
 LumenFlow trata los datos anteriores sobre las siguientes bases legales según el Artículo 6 del GDPR:
 
 - **Ejecución de contrato (Art. 6(1)(b)):** El tratamiento es necesario para registrar e identificar a los comercios y para ejecutar transacciones de pago.
-- **Intereses legítimos (Art. 6(1)(f)):** Mantenimiento del historial de pagos y estadísticas globales para la prevención del fraude, la resolución de disputas y la integridad del sistema.
+- **Intereses legítimos (Art. 6(1)(f)):** Mantenimiento del historial de pagos y estadísticas globales para la prevención del fraude, la resolución de disputas y la integridad del sistema. La atribución de referidos (fuera de la cadena) se basa en este interés legítimo, con el fin de medir los canales de adquisición de comercios y reconocer a los comercios referentes.
 - **Obligación legal (Art. 6(1)(c)):** Conservación de los registros de transacciones durante el período requerido por la normativa financiera aplicable.
 
 ---
@@ -66,6 +80,7 @@ LumenFlow trata los datos anteriores sobre las siguientes bases legales según e
 | Registros de pago (en cadena) | Indefinido (inmutabilidad del blockchain) | Intereses legítimos / obligación legal |
 | Registros de pago (almacenamiento del contrato) | Período de limpieza configurable (predeterminado: 90 días) | Discreción del administrador |
 | Registros de eventos (Horizon/archivo) | Sujeto a la política de archivo de la red Stellar | Stellar Foundation |
+| Datos de referidos (fuera de la cadena) | Hasta 24 meses desde el registro, o hasta que se solicite su supresión | Intereses legítimos |
 
 Los administradores pueden configurar un período de limpieza de pagos más corto mediante `set_payment_cleanup_period` y eliminar registros obsoletos con `cleanup_expired_payments`.
 
@@ -87,12 +102,17 @@ La clave pública Stellar del comercio (`address`) se conserva como referencia s
 
 Se emite un evento `lumenflow/merchant_data_deleted` en cadena cuando se completa la eliminación.
 
+### Datos de referidos
+
+Los datos de referidos se almacenan **únicamente fuera de la cadena**, por lo que pueden eliminarse o anonimizarse a petición. Al confirmarse una solicitud de eliminación, el `referral_code` asociado a su registro se elimina de los sistemas de analítica del operador (o se desvincula de su identidad) y el contador de referidos del comercio referente se actualiza en consecuencia. Tenga en cuenta que el comercio referente puede conservar un recuento agregado y no identificable de referidos.
+
 ### Limitaciones
 
 Debido a la naturaleza inmutable del blockchain Stellar:
 
 - Los **registros de eventos** en cadena y el **historial de transacciones** registrado por los nodos Stellar Horizon están fuera del control de LumenFlow y no pueden eliminarse.
 - Las **copias fuera de la cadena** de datos (copias de seguridad, sistemas de análisis, integraciones de terceros) deben ser gestionadas por separado por el operador de la plataforma.
+- Los datos de referidos, al no estar en la cadena, **sí pueden** eliminarse conforme a lo indicado anteriormente.
 
 ### Cómo solicitar la eliminación
 
@@ -111,9 +131,16 @@ En virtud del GDPR y las leyes equivalentes, usted tiene los siguientes derechos
 | **Supresión (Art. 17)** | Siga el [procedimiento de eliminación de datos](docs/merchant-onboarding.md#data-deletion). |
 | **Limitación (Art. 18)** | Contacte con privacy@lumenflow.example.com para tratar la limitación del tratamiento. |
 | **Portabilidad (Art. 20)** | Su perfil e historial de pagos son accesibles a través de las funciones de consulta pública del contrato. |
-| **Oposición (Art. 21)** | Contacte con privacy@lumenflow.example.com. Tenga en cuenta que determinados tratamientos son necesarios para la ejecución del contrato. |
+| **Oposición (Art. 21)** | Contacte con privacy@lumenflow.example.com. Tenga en cuenta que determinados tratamientos son necesarios para la ejecución del contrato. Puede oponerse al tratamiento de sus datos de referidos en cualquier momento (véase más abajo). |
 
 Para ejercer cualquiera de estos derechos, envíe un correo electrónico a **privacy@lumenflow.example.com** o abra una incidencia en GitHub con la etiqueta `privacy`.
+
+### Exclusión (opt-out) de los datos de referidos
+
+Puede excluirse del tratamiento de datos de referidos en cualquier momento:
+
+- **En el momento del registro:** deje el campo `referral_code` vacío.
+- **Después del registro:** envíe un correo electrónico a **privacy@lumenflow.example.com** indicando su dirección de comercio y solicitando la exclusión de los datos de referidos. Procesaremos la solicitud en un plazo de 30 días y eliminaremos el `referral_code` asociado a su registro.
 
 ---
 
@@ -144,7 +171,7 @@ Para la divulgación responsable de vulnerabilidades de seguridad, consulte [SEC
 
 ## 10. Cookies y Seguimiento
 
-El contrato inteligente de LumenFlow en sí mismo no utiliza cookies ni tecnologías de seguimiento. Las aplicaciones front-end construidas sobre LumenFlow pueden utilizar cookies o análisis; consulte las políticas de privacidad de esas aplicaciones para obtener más detalles.
+El contrato inteligente de LumenFlow en sí mismo no utiliza cookies ni tecnologías de seguimiento. Las aplicaciones front-end construidas sobre LumenFlow pueden utilizar cookies o análisis; consulte las políticas de privacidad de esas aplicaciones para obtener más detalles. La atribución de referidos se realiza fuera de la cadena mediante el `referral_code` que usted proporcione voluntariamente, no mediante cookies ni seguimiento entre sitios.
 
 ---
 
