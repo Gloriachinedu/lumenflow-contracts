@@ -40,6 +40,8 @@
   --color-badge-refunded-text:  #b45309;
   --color-badge-partial-bg:     #fff8e1;
   --color-badge-partial-text:   #92600a;
+  --color-badge-pending-bg:     #eff4ff;
+  --color-badge-pending-text:   #1e3fad;
   --color-badge-unknown-bg:     #f0f0f0;
   --color-badge-unknown-text:   #595959;
 
@@ -94,6 +96,8 @@
     --color-badge-refunded-text:  #f59e0b;
     --color-badge-partial-bg:     #2e2200;
     --color-badge-partial-text:   #d4a017;
+    --color-badge-pending-bg:     #0a1230;
+    --color-badge-pending-text:   #6b8fff;
     --color-badge-unknown-bg:     #2a2a40;
     --color-badge-unknown-text:   #a0a0b8;
 
@@ -145,6 +149,8 @@
   --color-badge-refunded-text:  #f59e0b;
   --color-badge-partial-bg:     #2e2200;
   --color-badge-partial-text:   #d4a017;
+  --color-badge-pending-bg:     #0a1230;
+  --color-badge-pending-text:   #6b8fff;
   --color-badge-unknown-bg:     #2a2a40;
   --color-badge-unknown-text:   #a0a0b8;
 
@@ -194,6 +200,8 @@
   --color-badge-refunded-text:  #b45309;
   --color-badge-partial-bg:     #fff8e1;
   --color-badge-partial-text:   #92600a;
+  --color-badge-pending-bg:     #eff4ff;
+  --color-badge-pending-text:   #1e3fad;
   --color-badge-unknown-bg:     #f0f0f0;
   --color-badge-unknown-text:   #595959;
 
@@ -212,6 +220,39 @@
 
 /* ── Reset ─────────────────────────────────────────────────────────────────── */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+/* ── Skip to main content link (WCAG 2.4.1) ─────────────────────────────────── */
+.skip-link {
+  position: absolute;
+  top: -100px;
+  left: 0;
+  z-index: 10000;
+  padding: 0.75rem 1.25rem;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  background: var(--color-primary);
+  color: var(--color-primary-text);
+  font-size: 1rem;
+  font-weight: 700;
+  text-decoration: none;
+  border-radius: 0 0 8px 0;
+  box-shadow: 0 2px 8px var(--color-shadow-strong);
+  transition: top 0.15s;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  top: 0;
+  left: 0;
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Suppress the focus outline on the main landmark when targeted by the skip link */
+#main-content:focus {
+  outline: none;
+}
 
 /* ── Base ───────────────────────────────────────────────────────────────────── */
 body {
@@ -422,11 +463,27 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   font-weight: 600;
   padding: 0.25rem 0.6rem;
   border-radius: 999px;
+  border: 1px solid transparent;
+  transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
 }
 .badge-completed { background: var(--color-badge-completed-bg); color: var(--color-badge-completed-text); }
 .badge-refunded  { background: var(--color-badge-refunded-bg);  color: var(--color-badge-refunded-text);  }
 .badge-partial   { background: var(--color-badge-partial-bg);   color: var(--color-badge-partial-text);   }
+.badge-pending   { background: var(--color-badge-pending-bg);   color: var(--color-badge-pending-text);   }
 .badge-unknown   { background: var(--color-badge-unknown-bg);   color: var(--color-badge-unknown-text);   }
+
+/* ── Screen-reader-only utility (for aria-live announcer regions) ───────────── */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 
 /* ── Alerts ─────────────────────────────────────────────────────────────────── */
 .alert {
@@ -623,6 +680,60 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline-offset: 2px;
 }
 
+/* ── Error Boundary Card ─────────────────────────────────────────────────────── */
+.error-boundary-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.75rem;
+  max-width: 480px;
+  width: 100%;
+  margin: 2rem auto;
+  padding: 2rem 1.5rem;
+  background: var(--color-surface);
+  border: 1.5px solid var(--color-border);
+  border-radius: 12px;
+  box-shadow: 0 2px 16px var(--color-shadow-strong);
+  color: var(--color-text);
+}
+
+.error-boundary-card .error-boundary-icon {
+  font-size: 2.5rem;
+  line-height: 1;
+}
+
+.error-boundary-card h2,
+.error-boundary-card .error-boundary-title {
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--color-text);
+  margin: 0;
+}
+
+.error-boundary-card p,
+.error-boundary-card .error-boundary-message {
+  font-size: 0.9rem;
+  color: var(--color-text-muted);
+  margin: 0;
+  max-width: 40ch;
+}
+
+.error-boundary-card .btn,
+.error-boundary-card .error-boundary-retry {
+  margin-top: 0.75rem;
+  background: var(--color-primary);
+  color: var(--color-primary-text);
+}
+
+.error-boundary-card .btn:focus-visible,
+.error-boundary-card .error-boundary-retry:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
 /* ── Dark Mode Toggle Button ─────────────────────────────────────────────────── */
 #lf-dark-toggle {
   position: fixed;
@@ -727,6 +838,14 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   .badge {
     animation: none !important;
   }
+
+  /* Error boundary card — always visible, no motion */
+  .error-boundary-card {
+    animation: none !important;
+    transition: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
 }
 
 /* ── Print ──────────────────────────────────────────────────────────────────── */
@@ -792,6 +911,15 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   .lf-tooltip,
   footer {
     display: none !important;
+  }
+
+  /* Error boundary card stays visible when printing */
+  .error-boundary-card {
+    display: flex !important;
+    box-shadow: none !important;
+    border: 1px solid #ccc !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
   }
 
   /* ── Page and layout ── */

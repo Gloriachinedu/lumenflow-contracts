@@ -1,5 +1,10 @@
 # cargo-audit configuration
 # See: https://github.com/rustsec/rustsec/tree/main/cargo-audit#configuration
+#
+# NOTE: CI enforcement of dependency advisories is performed by
+# `cargo deny check advisories` (configured via `deny.toml`), which acts as the
+# blocking gate on every PR. This file (`audit.toml`) is used by `cargo audit`
+# for severity-based reporting and local developer checks.
 
 [advisories]
 # Fail the build when advisories with these severity levels are found.
@@ -11,6 +16,13 @@ warn = ["medium"]
 
 # List advisory IDs to ignore. Only use this when a finding is a confirmed
 # false positive or has an accepted risk entry in the security runbook.
+#
+# IMPORTANT: This list MUST mirror any accepted-risk entries in `deny.toml`
+# (i.e. `[advisories].ignore`). For every advisory ID listed here, there must
+# be a corresponding entry in `deny.toml` with the same advisory ID, a
+# documented rationale, and an expiry date. Keep the two files in sync so that
+# `cargo audit` and `cargo deny check advisories` agree on accepted risks.
+#
 # Example:
 #   ignore = ["RUSTSEC-2020-0001"]
 ignore = []

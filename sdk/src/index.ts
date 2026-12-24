@@ -54,3 +54,7 @@ export type {
   NetTermEscrowStatus,
 } from './types';
 export { create_net_term_escrow } from './client';
+
+// Batch payment builder (fluent API)
+export { BatchPaymentBuilder, MAX_BATCH_SIZE } from './batchPaymentBuilder';
+export type { BatchPaymentItem, BatchPaymentBuilderOptions } from './types';

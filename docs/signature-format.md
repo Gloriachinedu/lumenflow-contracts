@@ -164,10 +164,72 @@ def build_signature_payload(network_passphrase: str, contract_address_xdr: bytes
     return network_id + contract_address_xdr + nonce_bytes + order_xdr + amount_bytes + timestamp_bytes
 ```
 
+## Example `MerchantCommitment` Payload (Multisig Flow)
+
+In the multisig payment flow, each co-signer signs a `MerchantCommitment` rather than the
+payment payload directly. The commitment binds a specific merchant, order, amount, nonce and
+expiry to the multisig proposal so that no co-signer can be tricked into approving a
+different payment. See the [Multisig Guide](./multisig-guide.md#merchantcommitment) for how
+the commitment is constructed, stored and verified on-chain.
+
+### Sample values
+
+| Field | Sample value | Encoding |
+|-------|--------------|----------|
+| `merchant` | `GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7` | XDR `ScAddress` (account address) |
+| `order_id` | `ORDER-2024-0001` | XDR `ScVal::String` (tag `0x0000000e`, length, UTF-8 bytes, 4-byte padding) |
+| `amount` | `10000000` (10.0000000 units) | `i128`, 16 bytes big-endian |
+| `nonce` | `7` | `u64`, 8 bytes big-endian |
+| `expiry` | `1735689600` (2025-01-01T00:00:00Z) | `u64`, 8 bytes big-endian |
+
+### Serialized commitment payload
+
+The commitment payload is the concatenation of the fields in the order above, with no
+separators or length prefixes beyond those already present in the XDR encodings:
+
+```
+ScAddress XDR(merchant)          ← variable length (account address)
+|| ScVal::String XDR(order_id)   ← variable length (tag + len + data + padding)
+|| amount as i128 big-endian     ← 16 bytes
+|| nonce as u64 big-endian       ← 8 bytes
+|| expiry as u64 big-endian      ← 8 bytes
+```
+
+For the sample values above, the `order_id` XDR encoding is:
+
+```
+0000000e                     ← ScVal tag SCV_STRING (14)
+0000000f                     ← length: 15 bytes ("ORDER-2024-0001")
+4f524445522d323032342d30303031  ← UTF-8 bytes
+00                           ← 1 byte padding to 4-byte boundary
+```
+
+The `amount`, `nonce` and `expiry` fields are fixed-width big-endian integers:
+
+```
+amount  = 00000000000000000000000000989680   (16 bytes)
+nonce   = 0000000000000007                   (8 bytes)
+expiry  = 0000000067753a80                   (8 bytes)
+```
+
+### Signing and verification in the multisig context
+
+1. **Signing.** Each co-signer builds the commitment payload exactly as shown above and signs
+   it with their Ed25519 private key, producing a 64-byte signature. The signature is
+   submitted alongside the co-signer's public key when the proposal is approved.
+2. **Storage.** The contract stores the commitment (or its hash) together with the proposal
+   and the collected signatures, so the approved terms cannot be altered after the fact.
+3. **Verification.** When the proposal is executed, the contract reconstructs the commitment
+   from the stored proposal fields, checks that the stored commitment matches, verifies each
+   Ed25519 signature against the reconstructed payload, and confirms the commitment has not
+   expired (`current_ledger_timestamp <= expiry`). Any mismatch or expired commitment is
+   rejected.
+
 ## Reference
 
 - [Stellar XDR Definitions](https://github.com/stellar/stellar-core/blob/master/src/xdr/Stellar-ledger-entries.x#L571)
 - [Soroban SDK String to_xdr](https://docs.rs/soroban-sdk/latest/soroban_sdk/struct.String.html#method.to_xdr)
+- [Multisig Guide — MerchantCommitment](./multisig-guide.md#merchantcommitment)
 
 ---
 
