@@ -78,9 +78,14 @@ cargo build --target wasm32-unknown-unknown --release --package lumenflow
 # Full lint + test + coverage pipeline
 ./scripts/test.sh
 
+# Run contract benchmarks
+cargo bench --manifest-path contracts/lumenflow/Cargo.toml
+
 # Start a local Stellar node and deploy
 SOURCE_ACCOUNT=<secret-key> ./scripts/local_up.sh
 ```
+
+> **Benchmarks:** See [docs/benchmarking.md](docs/benchmarking.md) for step-by-step instructions on running benchmarks locally, interpreting Soroban CPU-instruction and memory-byte budgets, reading and updating `contracts/lumenflow/benches/baseline.json`, and triggering the CI benchmark job manually.
 
 ---
 
@@ -135,6 +140,54 @@ We pin the Rust toolchain to a specific stable version in `rust-toolchain.toml` 
 1. Update `channel` in `rust-toolchain.toml`.
 2. Update the `toolchain` version and the `Verify toolchain version` step in `.github/workflows/ci.yml`.
 3. Update this document if the recommended setup changes.
+
+### Node.js Compatibility Matrix
+
+The SDK and repository scripts are tested against the active Node.js LTS releases. The
+currently supported versions are **Node.js 18, 20, and 22**, and CI runs both the SDK
+test suite and the script checks on every one of them:
+
+| Node.js LTS | SDK tests (`sdk/`) | Script checks (`check:i18n`, `check:roadmap`) |
+|-------------|--------------------|-----------------------------------------------|
+| 18          | ✅                 | ✅                                            |
+| 20          | ✅                 | ✅                                            |
+| 22          | ✅                 | ✅                                            |
+
+The matrix is defined in `.github/workflows/compat-matrix.yml`:
+
+- the `sdk-matrix` job runs `npm ci && npm run build && npm test` in `sdk/` for each
+  Node.js version in the matrix;
+- the script jobs run `npm ci && npm run check:i18n && npm run check:roadmap` at the
+  repository root for each Node.js version in the matrix.
+
+#### Updating the matrix for a new Node.js LTS
+
+When a new Node.js LTS release becomes active (and the oldest supported version reaches
+end-of-life), update the matrix in the same PR:
+
+1. Add the new LTS version to the `node-version` lists in `.github/workflows/compat-matrix.yml`
+   (both the `sdk-matrix` job and the script jobs).
+2. Drop the oldest EOL version from those lists.
+3. Update the version comments/notes in the workflow file and in the table above.
+4. Verify `sdk/package.json` (`engines` and `devDependencies`) is compatible with the new
+   version, and confirm the scripts in `scripts/` (`check-i18n-locales.mjs`,
+   `check-roadmap-tracking.mjs`) run cleanly on it.
+5. Open a `ci:` PR referencing the relevant issue (e.g. `ci: add Node.js 24 to compat matrix`).
+
+#### Running the checks locally
+
+Run the same checks CI runs, using the Node.js version you want to verify:
+
+```bash
+# Script checks (repository root)
+npm ci && npm run check:i18n && npm run check:roadmap
+
+# SDK tests
+cd sdk && npm ci && npm run build && npm test
+```
+
+Use a version manager such as `nvm` (`nvm use 18`, `nvm use 20`, `nvm use 22`) to repeat
+the checks across all supported LTS versions.
 
 ### GitHub Actions Pinning Policy
 
@@ -520,6 +573,12 @@ All commit messages **must** follow the [Conventional Commits](https://www.conve
 This is enforced by the `commit-msg` git hook installed via `scripts/install_hooks.sh`.
 The changelog is generated automatically from these messages on every release.
 
+**Pull request titles must also follow the same Conventional Commits format.** CI runs
+[commitlint](https://commitlint.js.org/) against every PR title, so a non-conforming title
+fails the `commitlint` check and blocks the merge. Because PRs are typically squash-merged,
+the PR title becomes the commit message on `main` — which is what feeds the automated
+`CHANGELOG.md` generation.
+
 #### Format
 
 ```
@@ -606,11 +665,37 @@ The `commit-msg` hook (installed by `scripts/install_hooks.sh`) rejects any comm
 header does not match the pattern above **before** the commit is recorded locally.
 CI also lints commit messages on every pull request so non-conforming commits cannot merge.
 
+In addition, the `commitlint` CI job validates **PR titles** against the same rules
+(configured in `commitlint.config.js`). A failing title check must be fixed by editing the
+PR title — amending commits will not clear it. You can run the same check locally with:
+
+```bash
+echo "feat(payments): add batch processing endpoint" | npx commitlint
+```
+
+#### How commit types map to `CHANGELOG.md`
+
+`CHANGELOG.md` is generated automatically by semantic-release on every release, using the
+categories in `changelog.config.js`. Only the following types appear in the changelog:
+
+| Commit type | Changelog section |
+|---|---|
+| `feat` | 🚀 Features |
+| `fix` | 🐛 Bug Fixes |
+| `perf` | ⚡ Performance |
+| `security` | 🔒 Security |
+
+Other valid types (`docs`, `style`, `refactor`, `test`, `ci`, `chore`, `revert`, `build`) are
+accepted by commitlint but are omitted from the changelog. Breaking changes (marked with `!`
+or a `BREAKING CHANGE:` footer) are always surfaced in a dedicated **⚠ BREAKING CHANGES**
+section regardless of type.
+
 ### Pull Requests
 
 - Keep PRs focused — one feature or fix per PR.
 - Fill out the PR template completely.
 - Link the related issue with `Closes #N`.
+- **PR titles must follow Conventional Commits** (e.g. `feat(payments): add batch processing endpoint`). The `commitlint` CI job enforces this — see [Commits](#commits) for the full type list and breaking-change syntax.
 - All CI checks must pass before merge.
 
 ### Architecture Decision Records (ADRs)
@@ -645,12 +730,11 @@ Use `scripts/release.sh <version>` to automate steps 1–4. Complete the remaini
 - [ ] Run `./scripts/release.sh <new-version>` — this will:
   - [ ] Bump `version` in `contracts/lumenflow/Cargo.toml`
   - [ ] Update `Cargo.lock`
-  - [ ] Prepend a new section to `CHANGELOG.md`
   - [ ] Commit the changes as `chore: release v<version>`
   - [ ] Create an annotated (or signed) git tag `v<version>`
-- [ ] Fill in the release notes in `CHANGELOG.md` and amend the commit if needed
 - [ ] Push branch and tag: `git push origin main && git push origin v<version>`
-- [ ] Verify the `release.yml` CI workflow completes and the GitHub Release is created
+- [ ] Verify the `release.yml` CI workflow completes: semantic-release generates `CHANGELOG.md` from the conventional commits since the last tag, and the GitHub Release is created
+- [ ] Review the generated `CHANGELOG.md` section and the GitHub Release notes for accuracy
 - [ ] Announce the release in Discord / GitHub Discussions
 
 ## Reporting Security Issues
@@ -660,26 +744,31 @@ Do **not** open a public issue for security vulnerabilities. See [SECURITY.md](S
 ## Stale Issue and PR Policy
 
 To keep the issue tracker clean and actionable, LumenFlow uses an automated stale bot
-(`.github/workflows/stale.yml`) that runs daily.
+(`.github/workflows/stale.yml`) that runs daily. The same thresholds apply to both
+issues and pull requests.
 
-### Issues
-
-| Threshold | Action |
-|-----------|--------|
-| 60 days with no activity | Labelled `stale` with a comment asking for an update |
-| 14 further days with no activity | Automatically closed with an explanatory comment |
-
-### Pull Requests
+### Thresholds
 
 | Threshold | Action |
 |-----------|--------|
-| 30 days with no activity | Labelled `stale` with a comment asking for an update |
-| 7 further days with no activity | Automatically closed with an explanatory comment |
+| 60 days with no activity | Labelled `stale` with a warning comment asking for an update |
+| 14 further days with no activity (74 days total) | Automatically closed with an explanatory comment |
 
 ### Exemptions
 
-Issues and PRs labelled **`pinned`** or **`security`** are never labelled stale or
-automatically closed.
+Issues and PRs labelled **`pinned`**, **`security`**, or **`roadmap`** are never
+labelled stale or automatically closed.
+
+### Keeping an item active
+
+Any of the following counts as activity and resets the stale timer:
+
+- Posting a comment on the issue or PR
+- Pushing a new commit to the PR branch
+- Removing the `stale` label
+
+The workflow is configured with `remove-stale-when-updated`, so the `stale` label is
+cleared automatically as soon as new activity is detected.
 
 If your issue or PR is closed by the stale bot, feel free to reopen it — there is no
 penalty for reopening work that is still relevant.

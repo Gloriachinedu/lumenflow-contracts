@@ -46,3 +46,7 @@ export type {
   PathPaymentPayload,
 } from './types';
 export { processPaymentCrossAsset, buildPathPaymentPayload } from './client';
+
+// Batch payment builder (fluent API)
+export { BatchPaymentBuilder, MAX_BATCH_SIZE } from './batchPaymentBuilder';
+export type { BatchPaymentItem, BatchPaymentBuilderOptions } from './types';

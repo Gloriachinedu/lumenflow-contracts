@@ -43,9 +43,10 @@ managed by the `backup-restore.yml` workflow.
 
 The LumenFlow CI pipeline uploads the compiled WASM binary as a GitHub Actions artifact after every successful build.
 
-| Artifact | Job | Retention |
-|---|---|---|
-| `lumenflow-wasm` (`lumenflow.wasm`) | `build` | **30 days** |
+| Artifact | Workflow | Job | Retention |
+|---|---|---|---|
+| `lumenflow-wasm` (`lumenflow.wasm`) | `.github/workflows/ci.yml` | `build` | **30 days** |
+| Release artifacts (WASM, CLI binaries, checksums, signatures) | `.github/workflows/release.yml` | release jobs | **30 days** as Actions artifacts; **indefinite** via GitHub Releases |
 
 This is configured in `.github/workflows/ci.yml`:
 
@@ -58,6 +59,12 @@ This is configured in `.github/workflows/ci.yml`:
     retention-days: 30
 ```
 
+Every `upload-artifact` step in `.github/workflows/release.yml` also sets
+`retention-days: 30`, so intermediate build artifacts are pruned automatically.
+Release artifacts — the WASM binary, CLI binaries, checksums, and signatures —
+are published as assets on GitHub Releases, where they are retained
+indefinitely and are not subject to the 30-day Actions artifact expiry.
+
 After 30 days, GitHub automatically deletes the artifact. You can also delete artifacts manually from the **Actions → workflow run → Artifacts** section in the GitHub UI, or via the GitHub CLI:
 
 ```bash
@@ -67,6 +74,45 @@ gh api repos/Gloriachinedu/lumenflow-contracts/actions/artifacts
 # Delete a specific artifact by ID
 gh api --method DELETE repos/Gloriachinedu/lumenflow-contracts/actions/artifacts/<artifact-id>
 ```
+
+## Cost Impact
+
+GitHub Actions artifact storage is billed per GB-month, and artifacts that are
+never pruned accumulate indefinitely — every CI run adds another copy of the
+build output. Setting `retention-days: 30` on all `upload-artifact` steps caps
+this accumulation: only the last 30 days of build artifacts are stored at any
+time, which keeps storage costs bounded and predictable regardless of how many
+commits are pushed.
+
+Release assets (WASM, CLI binaries, checksums, signatures) are intentionally
+permanent. They are small, published only on tagged releases, and are required
+for users to verify and consume released versions, so their storage cost is
+negligible and expected.
+
+## Quarterly Storage Audit
+
+Repository storage is audited **quarterly** to confirm the retention policy is
+being enforced and to catch unexpected growth. The audit is tracked as a
+recurring issue (or a scheduled workflow) so it is not forgotten.
+
+Checklist for each audit:
+
+1. List all artifacts in the repository:
+
+   ```bash
+   gh api repos/Gloriachinedu/lumenflow-contracts/actions/artifacts
+   ```
+
+2. Identify any artifacts older than 30 days or unexpectedly large.
+3. Verify that release assets (WASM, CLI binaries, checksums, signatures) are
+   attached to their GitHub Releases.
+4. Delete stale artifacts that were not pruned automatically:
+
+   ```bash
+   gh api --method DELETE repos/Gloriachinedu/lumenflow-contracts/actions/artifacts/<artifact-id>
+   ```
+
+5. Record the audit date and findings in the tracking issue.
 
 ## Local Build Artifact Cleanup
 
