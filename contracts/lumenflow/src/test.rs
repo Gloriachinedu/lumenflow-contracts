@@ -11717,3 +11717,122 @@ fn test_list_disputes_invalid_pagination_params() {
     let zero_page = client.try_list_disputes(&admin, &None, &0, &10);
     assert_eq!(zero_page, Err(Ok(PaymentError::InvalidInput)));
 }
+// ── Global suspension tests (issue #1674) ─────────────────────────────────────
+
+/// The global suspension flag defaults to false on a fresh contract.
+#[test]
+fn test_global_suspension_defaults_to_false() {
+    let (env, client, _admin, _merchant, _payer, _token) = setup_payment_env();
+    let suspended = env.as_contract(&client.address, || storage::is_all_merchants_suspended(&env));
+    assert!(!suspended);
+}
+
+/// `suspend_all_merchants` sets the flag and `lift_global_suspension` clears it.
+#[test]
+fn test_global_suspension_flag_lifecycle() {
+    let (env, client, admin, _merchant, _payer, _token) = setup_payment_env();
+
+    client.suspend_all_merchants(&admin);
+    let suspended = env.as_contract(&client.address, || storage::is_all_merchants_suspended(&env));
+    assert!(suspended);
+
+    client.lift_global_suspension(&admin);
+    let suspended = env.as_contract(&client.address, || storage::is_all_merchants_suspended(&env));
+    assert!(!suspended);
+}
+
+/// While globally suspended, `process_payment` returns GlobalSuspension and
+/// succeeds again once the suspension is lifted.
+#[test]
+fn test_global_suspension_blocks_process_payment_and_recovers() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+
+    client.suspend_all_merchants(&admin);
+
+    let blocked = client.try_process_payment(
+        &payer,
+        &str(&env, "GS_PROC_1"),
+        &merchant,
+        &token,
+        &100,
+        &str(&env, ""),
+        &None,
+    );
+    assert_eq!(blocked, Err(Ok(PaymentError::GlobalSuspension)));
+
+    client.lift_global_suspension(&admin);
+
+    let ok = client.try_process_payment(
+        &payer,
+        &str(&env, "GS_PROC_1"),
+        &merchant,
+        &token,
+        &100,
+        &str(&env, ""),
+        &None,
+    );
+    assert_eq!(ok, Ok(Ok(())));
+}
+
+/// While globally suspended, `batch_payment` returns GlobalSuspension and
+/// succeeds again once the suspension is lifted.
+#[test]
+fn test_global_suspension_blocks_batch_payment_and_recovers() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+
+    let mut items: Vec<BatchPaymentItem> = Vec::new(&env);
+    items.push_back(BatchPaymentItem {
+        order_id: str(&env, "GS_BATCH_1"),
+        merchant: merchant.clone(),
+        token: token.clone(),
+        amount: 100,
+        memo: str(&env, ""),
+        metadata: None,
+    });
+
+    client.suspend_all_merchants(&admin);
+
+    let blocked = client.try_batch_payment(&payer, &items);
+    assert_eq!(blocked, Err(Ok(PaymentError::GlobalSuspension)));
+
+    client.lift_global_suspension(&admin);
+
+    let ok = client.try_batch_payment(&payer, &items);
+    assert_eq!(ok, Ok(Ok(())));
+}
+
+/// Non-admin callers cannot suspend or lift global suspension.
+#[test]
+fn test_global_suspension_requires_admin() {
+    let (env, client, _admin, _merchant, _payer, _token) = setup_payment_env();
+    let non_admin = Address::generate(&env);
+
+    let suspend_result = client.try_suspend_all_merchants(&non_admin);
+    assert_eq!(suspend_result, Err(Ok(PaymentError::Unauthorized)));
+
+    let lift_result = client.try_lift_global_suspension(&non_admin);
+    assert_eq!(lift_result, Err(Ok(PaymentError::Unauthorized)));
+}
+
+/// Both entrypoints emit a `global_suspension` event carrying the admin
+/// address and the ledger timestamp.
+#[test]
+fn test_global_suspension_emits_event() {
+    let (env, client, admin, _merchant, _payer, _token) = setup_payment_env();
+
+    env.ledger().with_mut(|l| l.timestamp = 1_234);
+    client.suspend_all_merchants(&admin);
+    let events = env.events().all();
+    assert!(
+        find_event(&env, &events, "global_suspension"),
+        "global_suspension event must be emitted on suspend"
+    );
+
+    env.ledger().with_mut(|l| l.timestamp = 5_678);
+    client.lift_global_suspension(&admin);
+    let events = env.events().all();
+    assert!(
+        find_event(&env, &events, "global_suspension"),
+        "global_suspension event must be emitted on lift"
+    );
+}
