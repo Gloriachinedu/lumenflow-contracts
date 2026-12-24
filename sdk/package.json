@@ -30,6 +30,8 @@
     "smoke:esm": "node scripts/smoke-test-esm.mjs",
     "smoke:cjs": "node scripts/smoke-test-cjs.cjs",
     "verify:exports": "node scripts/verify-exports-map.mjs",
+    "verify:pack": "npm pack --dry-run",
+    "release:dry-run": "npm run build && npm run verify:exports && npm run smoke:esm && npm run smoke:cjs && npm run verify:pack",
     "prepublishOnly": "npm run build"
   },
   "keywords": ["stellar", "soroban", "lumenflow", "payments", "sdk"],
@@ -41,7 +43,8 @@
     "directory": "sdk"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   },
   "engines": {
     "node": ">=18"

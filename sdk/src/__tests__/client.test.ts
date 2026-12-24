@@ -122,6 +122,31 @@ describe("LumenFlowClient — read-only queries", () => {
     const client = makeClient();
     await expect(client.isRegistered(TEST_MERCHANT)).rejects.toBeInstanceOf(Error);
   });
+
+  test("getAllowedTokens decodes and returns paginated token addresses", async () => {
+    const tokens = [
+      "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+      "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFCT4",
+    ];
+    mockSimulateTransaction.mockResolvedValue(
+      makeSuccessSimulation(nativeToScVal(tokens))
+    );
+
+    const client = makeClient();
+    const result = await client.getAllowedTokens(0, 10);
+    expect(result).toEqual(tokens);
+    expect(mockSimulateTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  test("getAllowedTokens returns an empty list when no tokens are allowed", async () => {
+    mockSimulateTransaction.mockResolvedValue(
+      makeSuccessSimulation(nativeToScVal([]))
+    );
+
+    const client = makeClient();
+    const result = await client.getAllowedTokens(0, 10);
+    expect(result).toEqual([]);
+  });
 });
 
 describe("LumenFlowClient — invoke calls", () => {

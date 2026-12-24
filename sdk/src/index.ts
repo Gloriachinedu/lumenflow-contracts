@@ -23,6 +23,8 @@ export { connectFreighter, connectAlbedo, disconnectWallet, saveWallet, loadWall
 // Pagination helpers
 export { paginatePayments } from './payments';
 export { paginateMerchants } from './merchants';
+export { getAllowedTokens } from './tokens';
+export type { AllowedTokensPage, GetAllowedTokensParams } from './tokens';
 
 export * from "./client";
 export * from "./types";

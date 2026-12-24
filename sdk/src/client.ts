@@ -699,6 +699,27 @@ export class LumenFlowClient {
     return await this.call("get_contract_version", []);
   }
 
+  /**
+   * Returns a paginated list of token addresses currently on the allowlist.
+   *
+   * This is a read-only entrypoint: no signer or authentication is required.
+   *
+   * @param page - Zero-based page index (the first page is `0`).
+   * @param limit - Maximum number of token addresses to return per page.
+   *   Values are clamped to a sane range before being sent to the contract.
+   * @returns A Promise resolving to the decoded list of allowed token addresses.
+   *
+   * @example
+   * const tokens = await client.getAllowedTokens(0, 20);
+   * console.log(tokens);
+   */
+  async getAllowedTokens(page: number, limit: number): Promise<string[]> {
+    const safePage = Math.max(0, Math.floor(page));
+    const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
+    const result = await this.call("get_allowed_tokens", [safePage, safeLimit]);
+    return Array.isArray(result) ? result : [];
+  }
+
   async setAdmin(admin: string): Promise<void> {
     await this.invoke("set_admin", [new Address(admin)]);
   }
