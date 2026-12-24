@@ -790,6 +790,37 @@ function sleep(ms) {
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
 
 /**
+ * Default cap for an inbound request body, in bytes (64 KB).
+ *
+ * The relay accepts arbitrary payloads from the network, so reading a body
+ * without a limit lets a buggy or hostile sender exhaust the process memory.
+ */
+const DEFAULT_MAX_REQUEST_BODY_BYTES = 64 * 1024;
+
+/**
+ * Effective body cap: `MAX_REQUEST_BODY_BYTES` when it is a positive integer,
+ * otherwise {@link DEFAULT_MAX_REQUEST_BODY_BYTES}.
+ */
+const MAX_REQUEST_BODY_BYTES = (() => {
+  const raw = Number.parseInt(process.env.MAX_REQUEST_BODY_BYTES ?? '', 10);
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_REQUEST_BODY_BYTES;
+})();
+
+/**
+ * Builds the RFC 7807 problem document sent with a 413 response.
+ *
+ * @returns {object}
+ */
+function requestBodyTooLargeProblem() {
+  return {
+    type: 'https://lumenflow.dev/errors/request-body-too-large',
+    title: 'Payload Too Large',
+    status: 413,
+    detail: `Request body exceeds the ${MAX_REQUEST_BODY_BYTES} byte limit.`,
+  };
+}
+
+/**
  * Parses the `Cookie` header into a plain object.
  *
  * @param {string|undefined} header
@@ -843,22 +874,54 @@ function sendJson(res, status, body) {
 /**
  * Reads and JSON-parses the request body (best effort).
  *
+ * The body is capped at {@link MAX_REQUEST_BODY_BYTES}. A declared
+ * `Content-Length` over the cap is rejected before any read, and a stream that
+ * grows past the cap stops being buffered, so memory use stays bounded no
+ * matter how large the payload is.
+ *
  * @param {http.IncomingMessage} req
- * @returns {Promise<object>}
+ * @returns {Promise<{ ok: true, body: object } | { ok: false, status: number }>}
  */
 function readJsonBody(req) {
   return new Promise((resolve) => {
+    const declared = Number.parseInt(req.headers['content-length'] ?? '', 10);
+    if (Number.isFinite(declared) && declared > MAX_REQUEST_BODY_BYTES) {
+      resolve({ ok: false, status: 413 });
+      return;
+    }
+
     const chunks = [];
-    req.on('data', (chunk) => chunks.push(chunk));
+    let received = 0;
+    let settled = false;
+
+    const settle = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    req.on('data', (chunk) => {
+      if (settled) return;
+      received += chunk.length;
+      if (received > MAX_REQUEST_BODY_BYTES) {
+        settle({ ok: false, status: 413 });
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on('end', () => {
-      if (chunks.length === 0) return resolve({});
+      if (settled) return;
+      if (chunks.length === 0) return settle({ ok: true, body: {} });
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        settle({
+          ok: true,
+          body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+        });
       } catch {
-        resolve({});
+        settle({ ok: true, body: {} });
       }
     });
-    req.on('error', () => resolve({}));
+    req.on('error', () => settle({ ok: true, body: {} }));
   });
 }
 
@@ -893,7 +956,16 @@ function createServer() {
 
     // ── CSRF guard for all state-changing routes ───────────────────────────
     if (STATE_CHANGING_METHODS.has(method)) {
-      const body = await readJsonBody(req);
+      const parsed = await readJsonBody(req);
+      if (!parsed.ok) {
+        sendJson(res, 413, requestBodyTooLargeProblem());
+        // The rest of the oversized body is never buffered, so close the
+        // connection once the response has been flushed.
+        res.on('finish', () => req.destroy());
+        return;
+      }
+
+      const body = parsed.body;
       const guardedReq = Object.assign(req, { body });
       let rejected = false;
       const guardedRes = {
