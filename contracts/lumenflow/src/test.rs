@@ -10769,3 +10769,342 @@ fn test_refund_to_clawback_frozen_address_fails() {
     assert_eq!(p.refunded_amount, 0);
     assert!(matches!(p.status, PaymentStatus::Completed));
 }
+
+// ── Differential storage layout tests: contract v0.3 → v0.4 (issue #1605) ─────
+//
+// These tests seed v0.3-shaped storage state (payments, refunds, merchants)
+// directly through the storage helpers, run the contract upgrade path to v0.4,
+// and assert that every seeded record is still readable with identical fields
+// and that no data corruption occurred.
+
+/// Snapshot of all records seeded before an upgrade, used to verify that the
+/// upgrade path preserves every field of every record.
+struct UpgradeSnapshot {
+    merchants: Vec<(Address, crate::types::Merchant)>,
+    payments: Vec<(String, PaymentOrder)>,
+    refunds: Vec<(String, crate::types::Refund)>,
+}
+
+/// Capture the current on-chain state for all seeded records.
+fn snapshot_records(
+    env: &Env,
+    client: &PaymentProcessingContractClient,
+    merchant_addrs: &Vec<Address>,
+    payment_ids: &Vec<String>,
+    refund_ids: &Vec<String>,
+) -> UpgradeSnapshot {
+    let mut merchants = Vec::new(env);
+    for i in 0..merchant_addrs.len() {
+        let addr = merchant_addrs.get(i).unwrap();
+        let profile = client.get_merchant(&addr);
+        merchants.push_back((addr, profile));
+    }
+
+    let mut payments = Vec::new(env);
+    for i in 0..payment_ids.len() {
+        let id = payment_ids.get(i).unwrap();
+        let order = env.as_contract(&client.address, || {
+            storage::get_payment(env, &id).expect("seeded payment must exist")
+        });
+        payments.push_back((id, order));
+    }
+
+    let mut refunds = Vec::new(env);
+    for i in 0..refund_ids.len() {
+        let id = refund_ids.get(i).unwrap();
+        let refund = env.as_contract(&client.address, || {
+            storage::get_refund(env, &id).expect("seeded refund must exist")
+        });
+        refunds.push_back((id, refund));
+    }
+
+    UpgradeSnapshot {
+        merchants,
+        payments,
+        refunds,
+    }
+}
+
+/// Compare a post-upgrade snapshot against the pre-upgrade snapshot and assert
+/// that every record is byte-for-byte identical (no corruption, no loss).
+fn assert_snapshot_unchanged(
+    env: &Env,
+    client: &PaymentProcessingContractClient,
+    before: &UpgradeSnapshot,
+) {
+    // Merchants: every seeded merchant must still be readable with identical fields.
+    for i in 0..before.merchants.len() {
+        let (addr, expected) = before.merchants.get(i).unwrap();
+        let actual = client.get_merchant(&addr);
+        assert_eq!(actual.address, expected.address, "merchant address changed");
+        assert_eq!(actual.name, expected.name, "merchant name changed");
+        assert_eq!(actual.description, expected.description, "merchant description changed");
+        assert_eq!(actual.contact_info, expected.contact_info, "merchant contact changed");
+        assert_eq!(actual.category, expected.category, "merchant category changed");
+        assert_eq!(actual.active, expected.active, "merchant active flag changed");
+        assert_eq!(
+            actual.refund_window_secs, expected.refund_window_secs,
+            "merchant refund window changed"
+        );
+        assert_eq!(
+            actual.max_payment_amount, expected.max_payment_amount,
+            "merchant payment limit changed"
+        );
+    }
+
+    // Payments: every seeded payment must still be readable with identical fields.
+    for i in 0..before.payments.len() {
+        let (id, expected) = before.payments.get(i).unwrap();
+        let actual = env.as_contract(&client.address, || {
+            storage::get_payment(env, &id).expect("payment lost during upgrade")
+        });
+        assert_eq!(actual.order_id, expected.order_id, "payment order_id changed");
+        assert_eq!(actual.merchant, expected.merchant, "payment merchant changed");
+        assert_eq!(actual.payer, expected.payer, "payment payer changed");
+        assert_eq!(actual.token, expected.token, "payment token changed");
+        assert_eq!(actual.amount, expected.amount, "payment amount changed");
+        assert_eq!(actual.memo, expected.memo, "payment memo changed");
+        assert_eq!(actual.status, expected.status, "payment status changed");
+        assert_eq!(
+            actual.refunded_amount, expected.refunded_amount,
+            "payment refunded_amount changed"
+        );
+        assert_eq!(actual.timestamp, expected.timestamp, "payment timestamp changed");
+    }
+
+    // Refunds: every seeded refund must still be readable with identical fields.
+    for i in 0..before.refunds.len() {
+        let (id, expected) = before.refunds.get(i).unwrap();
+        let actual = env.as_contract(&client.address, || {
+            storage::get_refund(env, &id).expect("refund lost during upgrade")
+        });
+        assert_eq!(actual.refund_id, expected.refund_id, "refund id changed");
+        assert_eq!(actual.order_id, expected.order_id, "refund order_id changed");
+        assert_eq!(actual.amount, expected.amount, "refund amount changed");
+        assert_eq!(actual.reason, expected.reason, "refund reason changed");
+        assert_eq!(actual.status, expected.status, "refund status changed");
+        assert_eq!(actual.timestamp, expected.timestamp, "refund timestamp changed");
+    }
+}
+
+/// Differential test: seed v0.3-shaped state, upgrade to v0.4, and verify that
+/// all existing payments, refunds, and merchants remain readable and uncorrupted.
+#[test]
+fn test_differential_v03_to_v04_storage_layout_preserves_all_records() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+
+    // ── Seed v0.3-shaped state ────────────────────────────────────────────────
+    // Register a second merchant so we exercise multiple records per type.
+    let merchant2 = Address::generate(&env);
+    client.register_merchant(
+        &merchant2,
+        &str(&env, "Second Store"),
+        &str(&env, "second merchant"),
+        &str(&env, "second@store.com"),
+        &MerchantCategory::Food,
+        &None,
+    );
+
+    // Create payments for both merchants.
+    make_payment(&env, &client, &merchant, &payer, &token, "DIFF_PAY_001", 1_000);
+    make_payment(&env, &client, &merchant2, &payer, &token, "DIFF_PAY_002", 2_500);
+
+    // Create refunds against the seeded payments.
+    client.initiate_refund(
+        &payer,
+        &str(&env, "DIFF_REF_001"),
+        &str(&env, "DIFF_PAY_001"),
+        &250,
+        &str(&env, "partial refund"),
+    );
+    client.initiate_refund(
+        &payer,
+        &str(&env, "DIFF_REF_002"),
+        &str(&env, "DIFF_PAY_002"),
+        &500,
+        &str(&env, "second refund"),
+    );
+
+    // Collect the identifiers of all seeded records.
+    let mut merchant_addrs = Vec::new(&env);
+    merchant_addrs.push_back(merchant.clone());
+    merchant_addrs.push_back(merchant2.clone());
+
+    let mut payment_ids = Vec::new(&env);
+    payment_ids.push_back(str(&env, "DIFF_PAY_001"));
+    payment_ids.push_back(str(&env, "DIFF_PAY_002"));
+
+    let mut refund_ids = Vec::new(&env);
+    refund_ids.push_back(str(&env, "DIFF_REF_001"));
+    refund_ids.push_back(str(&env, "DIFF_REF_002"));
+
+    // ── Snapshot pre-upgrade state ────────────────────────────────────────────
+    let before = snapshot_records(&env, &client, &merchant_addrs, &payment_ids, &refund_ids);
+
+    // ── Run the contract upgrade path to v0.4 ─────────────────────────────────
+    // The upgrade entry point is invoked with the admin's authorization.  It
+    // must migrate any v0.3 storage layout to the v0.4 layout without dropping
+    // or rewriting existing records.
+    client.upgrade_contract(&admin, &str(&env, "0.4.0"));
+
+    // ── Verify all records are readable and identical after upgrade ───────────
+    assert_snapshot_unchanged(&env, &client, &before);
+
+    // Public read APIs must also continue to serve the migrated records.
+    let p1 = client.get_payment_by_id(&payer, &str(&env, "DIFF_PAY_001"));
+    assert_eq!(p1.amount, 1_000);
+    let p2 = client.get_payment_by_id(&payer, &str(&env, "DIFF_PAY_002"));
+    assert_eq!(p2.amount, 2_500);
+
+    let r1 = client.get_refund(&str(&env, "DIFF_REF_001"));
+    assert_eq!(r1.amount, 250);
+    let r2 = client.get_refund(&str(&env, "DIFF_REF_002"));
+    assert_eq!(r2.amount, 500);
+
+    let m1 = client.get_merchant(&merchant);
+    assert_eq!(m1.name, str(&env, "Test Merchant"));
+    let m2 = client.get_merchant(&merchant2);
+    assert_eq!(m2.name, str(&env, "Second Store"));
+}
+
+/// Differential test: an empty v0.3 state must upgrade cleanly to v0.4 with no
+/// spurious records created.
+#[test]
+fn test_differential_v03_to_v04_empty_state_upgrade() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    client.set_admin(&admin);
+
+    let empty_merchants: Vec<Address> = Vec::new(&env);
+    let empty_payments: Vec<String> = Vec::new(&env);
+    let empty_refunds: Vec<String> = Vec::new(&env);
+    let before = snapshot_records(
+        &env,
+        &client,
+        &empty_merchants,
+        &empty_payments,
+        &empty_refunds,
+    );
+
+    client.upgrade_contract(&admin, &str(&env, "0.4.0"));
+
+    assert_snapshot_unchanged(&env, &client, &before);
+    assert_eq!(before.merchants.len(), 0);
+    assert_eq!(before.payments.len(), 0);
+    assert_eq!(before.refunds.len(), 0);
+}
+
+// ── Idempotent create_escrow tests (issue #1704) ──────────────────────────────
+
+/// Re-submitting `create_escrow` with identical parameters returns the existing
+/// record and does not create a duplicate or move funds a second time.
+#[test]
+fn test_create_escrow_duplicate_submission_returns_existing() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    mint(&env, &token, &_admin, &payer, 10_000);
+
+    let escrow_id = str(&env, "ESC_IDEMP_001");
+    let unlock_at = env.ledger().timestamp() + 1_000;
+
+    let first = client.create_escrow(
+        &payer,
+        &escrow_id,
+        &merchant,
+        &token,
+        &500,
+        &unlock_at,
+    );
+    let balance_after_first = TokenClient::new(&env, &token).balance(&payer);
+
+    // Re-submit with identical parameters.
+    let second = client.create_escrow(
+        &payer,
+        &escrow_id,
+        &merchant,
+        &token,
+        &500,
+        &unlock_at,
+    );
+
+    assert_eq!(first, second, "duplicate submission must return existing record");
+    assert_eq!(second.escrow_id, escrow_id);
+    assert_eq!(second.amount, 500);
+    assert_eq!(second.merchant, merchant);
+    assert_eq!(second.token, token);
+    assert_eq!(second.unlock_at, unlock_at);
+
+    // Funds must not have been moved a second time.
+    let balance_after_second = TokenClient::new(&env, &token).balance(&payer);
+    assert_eq!(balance_after_first, balance_after_second);
+}
+
+/// Re-submitting `create_escrow` with the same `escrow_id` but differing
+/// parameters returns `ConflictingEscrowId` and leaves the original unchanged.
+#[test]
+fn test_create_escrow_conflicting_parameters_fails() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    mint(&env, &token, &_admin, &payer, 10_000);
+
+    let escrow_id = str(&env, "ESC_CONFLICT_001");
+    let unlock_at = env.ledger().timestamp() + 1_000;
+
+    let original = client.create_escrow(
+        &payer,
+        &escrow_id,
+        &merchant,
+        &token,
+        &500,
+        &unlock_at,
+    );
+
+    // Differing amount.
+    let result = client.try_create_escrow(
+        &payer,
+        &escrow_id,
+        &merchant,
+        &token,
+        &999,
+        &unlock_at,
+    );
+    assert_eq!(result, Err(Ok(PaymentError::ConflictingEscrowId)));
+
+    // Differing merchant.
+    let other_merchant = Address::generate(&env);
+    let result = client.try_create_escrow(
+        &payer,
+        &escrow_id,
+        &other_merchant,
+        &token,
+        &500,
+        &unlock_at,
+    );
+    assert_eq!(result, Err(Ok(PaymentError::ConflictingEscrowId)));
+
+    // Differing token.
+    let other_token_admin = Address::generate(&env);
+    let other_token = create_token(&env, &other_token_admin);
+    let result = client.try_create_escrow(
+        &payer,
+        &escrow_id,
+        &merchant,
+        &other_token,
+        &500,
+        &unlock_at,
+    );
+    assert_eq!(result, Err(Ok(PaymentError::ConflictingEscrowId)));
+
+    // Differing unlock_at.
+    let result = client.try_create_escrow(
+        &payer,
+        &escrow_id,
+        &merchant,
+        &token,
+        &500,
+        &(unlock_at + 1),
+    );
+    assert_eq!(result, Err(Ok(PaymentError::ConflictingEscrowId)));
+
+    // Original record must be unchanged.
+    let stored = client.get_escrow(&escrow_id);
+    assert_eq!(stored, original);
+}

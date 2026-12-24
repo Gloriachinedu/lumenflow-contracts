@@ -40,6 +40,7 @@ export enum PaymentErrorCode {
   RpcUnavailable = 71,
   EventPollerFailure = 72,
   DuplicateSubmission = 73,
+  ClientDestroyed = 74,
   SubscriptionPlanAlreadyExists = 60,
   SubscriptionAlreadyExists = 61,
   SubscriptionPlanNotFound = 62,
@@ -92,6 +93,7 @@ export const ERROR_MESSAGES: Record<PaymentErrorCode, string> = {
   [PaymentErrorCode.RpcUnavailable]: "The RPC node is currently unavailable.",
   [PaymentErrorCode.EventPollerFailure]: "The event poller failed to fetch events from the RPC node.",
   [PaymentErrorCode.DuplicateSubmission]: "A duplicate submission was detected and ignored.",
+  [PaymentErrorCode.ClientDestroyed]: "This LumenFlowClient has been destroyed and can no longer be used.",
   [PaymentErrorCode.SubscriptionPlanAlreadyExists]: "A subscription plan with this ID already exists.",
   [PaymentErrorCode.SubscriptionAlreadyExists]: "A subscription with this ID already exists.",
   [PaymentErrorCode.SubscriptionPlanNotFound]: "The specified subscription plan could not be found.",
@@ -343,6 +345,26 @@ export class DuplicateSubmissionError extends ContractError { constructor(detail
  * Not tied to a contract error code, so it extends {@link LumenFlowError}
  * directly and carries the compared versions in `details`.
  */
+/**
+ * Thrown when the client is initialized with an invalid configuration
+ * (e.g. a malformed RPC URL, an invalid contract ID, or an empty network
+ * passphrase). Carries the name of the offending config field in `field`.
+ */
+export class LumenFlowConfigError extends LumenFlowError {
+  public readonly field: string;
+
+  constructor(field: string, message?: string, details?: unknown) {
+    const baseMessage = message ?? ERROR_MESSAGES[PaymentErrorCode.InvalidInput];
+    super(PaymentErrorCode.InvalidInput, {
+      field,
+      ...(details === undefined ? {} : { details }),
+    });
+    this.name = "LumenFlowConfigError";
+    this.field = field;
+    this.message = `Invalid configuration for "${field}": ${baseMessage}`;
+  }
+}
+
 export class VersionMismatchError extends LumenFlowError {
   public readonly sdkVersion: string;
   public readonly contractVersion: string;

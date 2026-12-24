@@ -56,6 +56,9 @@
     // dashboard can bucket events without re-deriving wizard position.
     merchant_registered:           { props: ['stage', 'is_demo', 'duration_ms'] },
     first_payment_completed:       { props: ['stage', 'amount_bucket', 'asset'] },
+    // Referral attribution (issue #1668). Off-chain only: the referral code is
+    // a merchant-issued handle, not PII, and is never written on-chain.
+    referral_code_applied:         { props: ['referral_code', 'stage'] },
   };
 
   // Coarse, non-identifying amount buckets for `first_payment_completed`.
@@ -68,6 +71,12 @@
   var PROVIDERS = ['freighter', 'albedo', 'demo'];
   var VALIDATION_FIELDS = ['name', 'description', 'email', 'category'];
   var MAX_REASON_LEN = 64;
+
+  // Referral codes are short, uppercase alphanumeric handles (optionally
+  // separated by dashes). They are treated as non-PII but still strictly
+  // validated so free text can never leak through this field.
+  var REFERRAL_CODE_RE = /^[A-Z0-9][A-Z0-9-]{2,31}$/;
+  var MAX_REFERRAL_CODE_LEN = 32;
 
   // Keys that must never appear in a payload, regardless of event.
   var PII_DENYLIST = [
@@ -121,6 +130,26 @@
   function validStep(value) {
     var n = parseInt(value, 10);
     return (n >= 1 && n <= 5) ? n : null;
+  }
+
+  /**
+   * Normalise a user-entered referral code: trim, uppercase and strip
+   * whitespace. Returns '' for empty input. Does not validate.
+   */
+  function normalizeReferralCode(value) {
+    if (value == null) return '';
+    return String(value).replace(/\s+/g, '').toUpperCase();
+  }
+
+  /**
+   * Validate a referral code. Returns the normalised code when it matches the
+   * canonical format, otherwise `null`. Empty input is not an error at the
+   * call site (the field is optional) but yields `null` here.
+   */
+  function validateReferralCode(value) {
+    var code = normalizeReferralCode(value);
+    if (!code || code.length > MAX_REFERRAL_CODE_LEN) return null;
+    return REFERRAL_CODE_RE.test(code) ? code : null;
   }
 
   /**
@@ -178,6 +207,10 @@
         return AMOUNT_BUCKETS.indexOf(value) !== -1 ? value : undefined;
       case 'asset':
         return ASSETS.indexOf(value) !== -1 ? value : undefined;
+      case 'referral_code': {
+        var code = validateReferralCode(value);
+        return code === null ? undefined : code;
+      }
       case 'fields': {
         if (!Array.isArray(value)) return undefined;
         var out = value.filter(function (f) {
@@ -342,6 +375,26 @@
         asset: asset,
       });
     },
+
+    /**
+     * Emit `referral_code_applied` when a merchant enters a referral code
+     * during registration. The code is normalised and validated; an invalid
+     * code is dropped (and counted) rather than emitted. Returns `false` when
+     * no valid code was supplied so callers can treat the field as optional.
+     */
+    referralCodeApplied: function (code, stage) {
+      var clean = validateReferralCode(code);
+      if (clean === null) return false;
+      var st = FUNNEL_STAGES.indexOf(stage) > 0 ? stage : 'business_details';
+      return this.track('referral_code_applied', {
+        referral_code: clean,
+        stage: st,
+      });
+    },
+
+    /** Exposed for callers that need to pre-validate a referral code. */
+    normalizeReferralCode: normalizeReferralCode,
+    validateReferralCode: validateReferralCode,
 
     /** Elapsed ms since `start()` — used for duration props. */
     elapsedMs: function () {

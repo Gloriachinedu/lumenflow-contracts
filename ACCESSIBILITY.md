@@ -158,6 +158,22 @@ LumenFlow frontend pages are tested to work with the following assistive technol
 | Keyboard-only navigation | Chrome, Firefox, Edge | Windows / macOS |
 | axe-core (automated) | Chrome, Firefox | Windows / macOS / CI |
 
+### Automated browser matrix
+
+The Playwright suite in `playwright.config.js` runs every focus-management and
+keyboard-navigation spec on three engines:
+
+| Playwright project | Engine | Why it runs |
+|---|---|---|
+| `chromium` | Chromium (Chrome, Edge) | Baseline engine for the majority of desktop users |
+| `firefox` | Gecko (Firefox) | `:focus-visible` gained full support later here; the polyfill is exercised |
+| `webkit` | WebKit (Safari) | Safari ships its own `:focus-visible` behaviour, and iOS users land here |
+| `a11y` | Chromium, 1280×800 | axe-core scans run once, on a stable desktop viewport |
+
+`frontend/focus-visible-polyfill.test.js` therefore runs against all three
+engines on every pull request, not just Chromium, so a change that only works
+with native `:focus-visible` fails before merge.
+
 ---
 
 ## Feedback and contact
