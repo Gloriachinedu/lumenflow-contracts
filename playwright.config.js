@@ -22,7 +22,11 @@ module.exports = defineConfig({
   // Include both the top-level tests directory and the Playwright-specific
   // specs (including the axe-core accessibility suite) under tests/playwright.
   testDir: './tests',
-  testMatch: ['**/*.spec.js', '**/playwright/**/*.spec.js'],
+  testMatch: [
+    '**/*.spec.js',
+    '**/playwright/**/*.spec.js',
+    '**/playwright/**/*.spec.ts',
+  ],
   timeout: 30_000,
   retries: process.env.CI ? 1 : 0,
   // Fail CI if a test is accidentally left as test.only().
@@ -90,6 +94,17 @@ module.exports = defineConfig({
         browserName: 'chromium',
         headless: true,
         viewport: { width: 1280, height: 800 },
+      },
+    },
+    {
+      // End-to-end escrow lifecycle flows (create/release/cancel) exercised
+      // through the browser UI against the local test node.
+      name: 'escrow',
+      testMatch: ['**/playwright/escrow-lifecycle.spec.ts'],
+      use: {
+        browserName: 'chromium',
+        headless: true,
+        baseURL: BASE_URL,
       },
     },
   ],
