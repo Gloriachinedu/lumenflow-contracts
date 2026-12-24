@@ -184,3 +184,113 @@ describe('paginateMerchants', () => {
     expect(fetchPage).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('stableSnapshot cursor stability', () => {
+  it('returns all records across multiple pages with a stable cursor', async () => {
+    const fetchPage = jest
+      .fn()
+      .mockResolvedValueOnce({ items: ['p1', 'p2'], nextCursor: 'cursor-1' })
+      .mockResolvedValueOnce({ items: ['p3'], nextCursor: 'cursor-2' })
+      .mockResolvedValueOnce({ items: ['p4'], nextCursor: null });
+
+    const results = await fetchAllPages({
+      fetchPage,
+      stableSnapshot: true,
+      getLedgerSequence: () => 100,
+    });
+
+    expect(results).toEqual(['p1', 'p2', 'p3', 'p4']);
+    expect(fetchPage).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not duplicate records when a concurrent write occurs between page fetches', async () => {
+    // Simulate a ledger where a new payment is written between page fetches.
+    // Without a snapshot anchor, the new record shifts the cursor window and
+    // causes a duplicate; with stableSnapshot the anchor pins the view.
+    const ledger: Array<{ id: string; seq: number }> = [
+      { id: 'p1', seq: 1 },
+      { id: 'p2', seq: 2 },
+      { id: 'p3', seq: 3 },
+    ];
+    let anchor: number | null = null;
+
+    const fetchPage = jest.fn(async (cursor: string | null) => {
+      const view = anchor === null ? ledger : ledger.filter((r) => r.seq <= anchor);
+      const start = cursor === null ? 0 : Number(cursor.replace('cursor-', ''));
+      const page = view.slice(start, start + 2);
+      const nextIndex = start + page.length;
+      return {
+        items: page.map((r) => r.id),
+        nextCursor: nextIndex < view.length ? `cursor-${nextIndex}` : null,
+      };
+    });
+
+    const results: string[] = [];
+    for await (const record of paginatePayments({
+      fetchPage,
+      stableSnapshot: true,
+      getLedgerSequence: () => {
+        if (anchor === null) {
+          anchor = ledger[ledger.length - 1].seq;
+        }
+        return anchor;
+      },
+    })) {
+      results.push(record);
+      if (results.length === 2) {
+        // Concurrent write between page fetches.
+        ledger.push({ id: 'p4', seq: 4 });
+      }
+    }
+
+    expect(results).toEqual(['p1', 'p2', 'p3']);
+    expect(new Set(results).size).toBe(results.length);
+  });
+
+  it('captures the ledger sequence anchor once and applies it consistently', async () => {
+    const getLedgerSequence = jest.fn().mockReturnValue(42);
+    const fetchPage = jest
+      .fn()
+      .mockResolvedValueOnce({ items: ['a'], nextCursor: 'cursor-1' })
+      .mockResolvedValueOnce({ items: ['b'], nextCursor: null });
+
+    const results = await fetchAllPages({
+      fetchPage,
+      stableSnapshot: true,
+      getLedgerSequence,
+    });
+
+    expect(results).toEqual(['a', 'b']);
+    expect(getLedgerSequence).toHaveBeenCalledTimes(1);
+  });
+
+  it('documents default behaviour: concurrent writes may duplicate without stableSnapshot', async () => {
+    const ledger: Array<{ id: string; seq: number }> = [
+      { id: 'p1', seq: 1 },
+      { id: 'p2', seq: 2 },
+      { id: 'p3', seq: 3 },
+    ];
+
+    const fetchPage = jest.fn(async (cursor: string | null) => {
+      const start = cursor === null ? 0 : Number(cursor.replace('cursor-', ''));
+      const page = ledger.slice(start, start + 2);
+      const nextIndex = start + page.length;
+      return {
+        items: page.map((r) => r.id),
+        nextCursor: nextIndex < ledger.length ? `cursor-${nextIndex}` : null,
+      };
+    });
+
+    const results: string[] = [];
+    for await (const record of paginatePayments({ fetchPage })) {
+      results.push(record);
+      if (results.length === 2) {
+        // Concurrent write shifts the window, causing a duplicate.
+        ledger.unshift({ id: 'p0', seq: 0 });
+      }
+    }
+
+    expect(results).toContain('p2');
+    expect(results.length).toBeGreaterThan(new Set(results).size);
+  });
+});

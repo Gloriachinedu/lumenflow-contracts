@@ -16,8 +16,8 @@
   --color-accent:         #0b5cd6;
   --color-accent-hover:   #0047a8;
   --color-accent-text:    #ffffff;
-  --color-danger:         #c0392b;
-  --color-danger-hover:   #962d22;
+  --color-danger:         #b02a1e;
+  --color-danger-hover:   #8f2118;
   --color-success:        #0a7d5a;
   --color-warning:        #fdcb6e;
   --color-warning-text:   #6b4700;
@@ -44,12 +44,12 @@
   --color-surface-alt:    #1c2330;
   --color-border:         #30363d;
   --color-text:           #e6edf3;
-  --color-text-muted:     #8b949e;
+  --color-text-muted:     #9aa5b1;
   --color-accent:         #58a6ff;
   --color-accent-hover:   #79b8ff;
   --color-accent-text:    #0d1117;
-  --color-danger:         #f85149;
-  --color-danger-hover:   #da3633;
+  --color-danger:         #ff7b72;
+  --color-danger-hover:   #ffa198;
   --color-success:        #3fb950;
   --color-warning:        #d29922;
   --color-warning-text:   #f0e68c;
@@ -70,12 +70,12 @@
     --color-surface-alt:    #1c2330;
     --color-border:         #30363d;
     --color-text:           #e6edf3;
-    --color-text-muted:     #8b949e;
+    --color-text-muted:     #9aa5b1;
     --color-accent:         #58a6ff;
     --color-accent-hover:   #79b8ff;
     --color-accent-text:    #0d1117;
-    --color-danger:         #f85149;
-    --color-danger-hover:   #da3633;
+    --color-danger:         #ff7b72;
+    --color-danger-hover:   #ffa198;
     --color-success:        #3fb950;
     --color-warning:        #d29922;
     --color-warning-text:   #f0e68c;
@@ -92,6 +92,49 @@
 /* ── Base resets (shared across dashboards) ───────────────────────────────── */
 *, *::before, *::after {
   box-sizing: border-box;
+}
+
+/* ── Skip-to-main-content link (WCAG 2.4.1) ───────────────────────────────── */
+.skip-link {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1000;
+  padding: 10px 16px;
+  background: var(--color-accent);
+  color: var(--color-accent-text);
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-decoration: none;
+  border-radius: 0 0 var(--radius) 0;
+  box-shadow: var(--shadow-card);
+  /* Visually hidden until focused */
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.skip-link:hover {
+  background: var(--color-accent-hover);
+}
+
+/* Suppress the focus outline on the programmatic focus target */
+#main-content:focus {
+  outline: none;
 }
 
 /* ── Theme toggle utility ─────────────────────────────────────────────────── */

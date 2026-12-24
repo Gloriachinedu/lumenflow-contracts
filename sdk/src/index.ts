@@ -47,6 +47,10 @@ export type {
 } from './types';
 export { processPaymentCrossAsset, buildPathPaymentPayload } from './client';
 
+// Batch payment builder (fluent API)
+export { BatchPaymentBuilder, MAX_BATCH_SIZE } from './batchPaymentBuilder';
+export type { BatchPaymentItem, BatchPaymentBuilderOptions } from './types';
+
 // Split payment (marketplace merchant-to-merchant forwarding)
 export type { SplitRecipient, SplitPaymentParams } from './types';
 export { splitPayment } from './client';

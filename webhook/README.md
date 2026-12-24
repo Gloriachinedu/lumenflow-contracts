@@ -77,6 +77,60 @@ Each webhook POST includes:
 | `X-LumenFlow-Paging-Token`   | Unique event identifier              |
 | `X-LumenFlow-Attempt`        | Delivery attempt number (1-based)    |
 
+## Event replay API
+
+If your backend was unavailable and missed webhook deliveries, you can trigger an
+idempotent replay of past events instead of running `scripts/replay-events.sh`
+manually. This endpoint replaces that manual workflow.
+
+### `POST /webhooks/replay`
+
+Replays events from the Horizon stream between two timestamps, in chronological
+order.
+
+**Authentication**
+
+Requires a merchant API key, sent as a bearer token:
+
+```
+Authorization: Bearer <MERCHANT_API_KEY>
+```
+
+Requests without a valid merchant API key are rejected with `401 Unauthorized`.
+
+**Query parameters**
+
+| Parameter | Required | Description                                              |
+|-----------|----------|----------------------------------------------------------|
+| `from`    | ✅       | Start of the replay window (ISO-8601 or Unix timestamp)  |
+| `to`      | ✅       | End of the replay window (ISO-8601 or Unix timestamp)    |
+
+**Behaviour**
+
+- **Maximum window: 72 hours.** Windows longer than 72 hours are rejected with `400 Bad Request`.
+- **Chronological replay** — events are delivered in the order they occurred.
+- **Deduplication** — events whose IDs have already been delivered (as tracked by the
+  configured idempotency store) are skipped, so replaying is safe to retry.
+- **Rate limit** — one replay request per merchant per 10 minutes. Exceeding the limit
+  returns `429 Too Many Requests` with a `Retry-After` header.
+
+**Example**
+
+```bash
+curl -X POST \
+  "https://your-webhook-host/webhooks/replay?from=2024-01-01T00:00:00Z&to=2024-01-02T00:00:00Z" \
+  -H "Authorization: Bearer $MERCHANT_API_KEY"
+```
+
+**Responses**
+
+| Status | Meaning                                                              |
+|--------|----------------------------------------------------------------------|
+| `202`  | Replay accepted; events are being re-delivered in the background     |
+| `400`  | Missing/invalid `from` or `to`, or window exceeds 72 hours           |
+| `401`  | Missing or invalid merchant API key                                  |
+| `429`  | Rate limit exceeded (1 replay per merchant per 10 minutes)           |
+
 ## See also
 
 - [Webhook Integration Guide](../docs/webhook-integration.md)

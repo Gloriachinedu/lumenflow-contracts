@@ -1,7 +1,7 @@
 import { LumenFlowError, NetworkError, PaymentErrorCode, RateLimitError } from './errors';
 import { EventCompatError, parseLumenFlowEvent } from './eventCatalog';
 import { LogLevel, StructuredLogger, resolveCorrelationId } from './logging';
-import { redactSensitive } from './logRedaction';
+import { sanitizeLogEntry } from './security/logRedaction';
 
 export interface ContractEvent {
   id: string;
@@ -50,6 +50,7 @@ export const DEFAULT_EVENT_TYPES: string[] = [
   'escrow_released',
   'escrow_cancelled',
   'escrow_expiry_warning',
+  'merchant_limit_approaching',
 ];
 
 /** Maps a contract event topic to the webhook event type delivered off-chain. */
@@ -64,6 +65,32 @@ export function toWebhookEventType(event: ContractEvent): string {
 /** Returns true when the event is an escrow expiry warning. */
 export function isEscrowExpiryWarning(event: ContractEvent): boolean {
   return toWebhookEventType(event) === 'escrow_expiry_warning';
+}
+
+/** Returns true when the event signals a merchant limit is approaching. */
+export function isMerchantLimitApproaching(event: ContractEvent): boolean {
+  return toWebhookEventType(event) === 'merchant_limit_approaching';
+}
+
+export interface MerchantLimitApproachingPayload {
+  merchantId?: string;
+  limitType?: string;
+  currentUsage?: string | number;
+  limit?: string | number;
+  thresholdPercent?: number;
+  [key: string]: unknown;
+}
+
+/**
+ * Extracts the merchant limit approaching payload, preserving all fields
+ * emitted by the contract so webhook consumers receive the full context.
+ */
+export function getMerchantLimitApproachingPayload(
+  event: ContractEvent,
+): MerchantLimitApproachingPayload | undefined {
+  if (!isMerchantLimitApproaching(event)) return undefined;
+  if (!event.value || typeof event.value !== 'object') return undefined;
+  return event.value as MerchantLimitApproachingPayload;
 }
 
 function validateEvent(event: unknown): ContractEvent {
@@ -198,27 +225,28 @@ export async function fetchContractEvents(options: EventPollerOptions): Promise<
         validEvents.push(validateEvent(event));
       } catch (error) {
         if (options.strict) throw error;
-        logger.warn('Discarding invalid contract event', {
+        logger.warn('Discarding invalid contract event', sanitizeLogEntry({
           operation,
-          error: redactSensitive(error),
-        });
+          error,
+        }));
       }
     }
 
-    logger.info('Fetched contract events', {
+    logger.info('Fetched contract events', sanitizeLogEntry({
       operation,
       duration_ms: Date.now() - startedAt,
       contractId: options.contractId,
       eventCount: validEvents.length,
-    });
+      events: validEvents,
+    }));
     return validEvents;
   } catch (error) {
-    logger.error('Failed to fetch contract events', {
+    logger.error('Failed to fetch contract events', sanitizeLogEntry({
       operation,
       duration_ms: Date.now() - startedAt,
       contractId: options.contractId,
-      error: redactSensitive(error),
-    });
+      error,
+    }));
     throw error;
   }
 }
@@ -231,25 +259,28 @@ export function pollContractEvents(
   const logger = createLogger(options);
   const operation = 'pollContractEvents';
 
-  const timer = setInterval(() => {
+  let stopped = false;
+
+  const tick = () => {
+    if (stopped) return;
     const startedAt = Date.now();
     fetchContractEvents(options)
       .then((events) => {
         callback(events);
-        logger.debug('Poll cycle completed', {
+        logger.debug('Poll cycle completed', sanitizeLogEntry({
           operation,
           duration_ms: Date.now() - startedAt,
           eventCount: events.length,
-        });
+        }));
       })
       .catch((error) => {
-        logger.error('Poll cycle failed', {
+        logger.error('Poll cycle failed', sanitizeLogEntry({
           operation,
           duration_ms: Date.now() - startedAt,
-          error: redactSensitive(error),
-        });
+          error,
+        }));
       });
-  }, intervalMs);
+  };
 
   const timer = setInterval(tick, intervalMs);
 
@@ -269,8 +300,18 @@ export interface WebhookEvent {
 
 /** Converts a contract event into the webhook event shape delivered off-chain. */
 export function toWebhookEvent(event: ContractEvent): WebhookEvent {
+  const type = toWebhookEventType(event);
+  if (type === 'merchant_limit_approaching') {
+    return {
+      type,
+      eventId: event.id,
+      contractId: event.contractId,
+      ledger: event.ledger,
+      payload: getMerchantLimitApproachingPayload(event) ?? event.value,
+    };
+  }
   return {
-    type: toWebhookEventType(event),
+    type,
     eventId: event.id,
     contractId: event.contractId,
     ledger: event.ledger,
