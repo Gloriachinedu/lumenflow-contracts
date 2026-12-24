@@ -27,6 +27,10 @@ pub enum PaymentError {
     MerchantInactive = 12,
     /// The maximum number of registered merchants has been reached. Remediation: An admin can raise the cap via `set_merchant_cap`.
     MerchantLimitExceeded = 13,
+    /// The merchant cannot be deactivated because pending payments or locked escrows still exist.
+    /// Remediation: Settle or complete all `Pending` payments and release or cancel all `Locked`
+    /// escrows before calling `deactivate_merchant` again.
+    MerchantDeactivationBlocked = 14,
 
     // Payment
     /// The specified payment was not found. Remediation: Verify the payment ID or order ID.

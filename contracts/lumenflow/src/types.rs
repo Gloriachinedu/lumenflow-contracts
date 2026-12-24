@@ -15,6 +15,19 @@ pub enum MerchantCategory {
     Custom(String),
 }
 
+/// Lifecycle status of a merchant account.
+///
+/// `Deactivated` is set when a merchant self-deactivates via
+/// `deactivate_merchant` (issue #1676). It is distinct from the `active`
+/// flag: a deactivated merchant cannot accept new payments and must be
+/// explicitly reactivated by an admin.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MerchantStatus {
+    Active,
+    Deactivated,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Merchant {
@@ -36,6 +49,9 @@ pub struct Merchant {
     /// transfers on payment go to this address instead of `address`
     /// (issue #1698).
     pub payout_address: Option<Address>,
+    /// Account lifecycle status. `Deactivated` blocks new payments and is set
+    /// by merchant self-service deactivation (issue #1676).
+    pub status: MerchantStatus,
 }
 
 /// Per-merchant profile settings that can be configured by the merchant.

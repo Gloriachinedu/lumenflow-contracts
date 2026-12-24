@@ -1,5 +1,22 @@
 #!/usr/bin/env bash
 # scripts/deploy.sh — Build and deploy the LumenFlow contract.
+#
+# =============================================================================
+# BREAK-GLASS / MANUAL OVERRIDE ONLY
+# =============================================================================
+# Normal deployments are GitOps-driven: ArgoCD watches `infra/k8s/` on `main`
+# and syncs the production cluster automatically on merge. Do NOT run this
+# script for routine releases — commit the manifest change instead so the
+# deployment is recorded in ArgoCD's history and can be rolled back.
+#
+# Use this script only for emergency overrides (e.g. ArgoCD is unavailable or
+# a hotfix must bypass the pipeline). Every manual run creates drift that
+# ArgoCD will detect and reconcile; record the override in the runbook.
+#
+# Runbook: docs/runbooks/gitops-argocd.md
+#   (manual override, rollback, and drift remediation procedures)
+# =============================================================================
+#
 # Usage:
 #   NETWORK=<local|testnet|mainnet> SOURCE_ACCOUNT=<secret-key> ./scripts/deploy.sh
 #   ./scripts/deploy.sh --network testnet   (SOURCE_ACCOUNT must be set in env or .env file)

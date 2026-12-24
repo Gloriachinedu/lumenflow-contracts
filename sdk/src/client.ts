@@ -266,6 +266,12 @@ import { LumenFlowError, PaymentErrorCode } from "./errors";
 import { withIdempotency, IdempotentResult } from "./idempotency";
 import { withRetry, RetryConfig, DEFAULT_RETRY_CONFIG } from "./retry";
 import { validateClientConfig } from "./config";
+import {
+  OffChainPayerStore,
+  ErasureRequest,
+  requestErasure,
+  executeErasure,
+} from "./security/dataDeletion";
 
 /**
  * A function that signs a Stellar transaction.
@@ -449,6 +455,14 @@ export interface ClientConfig {
    * Defaults to `true`; pass `false` to disable the cache.
    */
   cacheEnabled?: boolean;
+   * Optional off-chain payer data store used by
+   * {@link LumenFlowClient.deactivateMerchantSelf} to trigger the GDPR
+   * erasure workflow after a merchant successfully deactivates their account.
+   *
+   * When omitted, self-service deactivation still settles on-chain but no
+   * off-chain data deletion is performed.
+   */
+  offChainPayerStore?: OffChainPayerStore;
 }
 
 /**
@@ -486,6 +500,7 @@ export class LumenFlowClient {
   private readonly subscriptionStops = new Set<() => void>();
   private turretEndpoint?: string;
   private paymentSummaryCache?: PaymentSummaryCache;
+  private offChainPayerStore?: OffChainPayerStore;
 
   /**
    * Creates a new {@link LumenFlowClient}.
@@ -514,6 +529,7 @@ export class LumenFlowClient {
     this.turretEndpoint = config.turretEndpoint;
     this.paymentSummaryCache =
       config.cacheEnabled === false ? undefined : new PaymentSummaryCache();
+    this.offChainPayerStore = config.offChainPayerStore;
   }
 
   /**
@@ -869,6 +885,10 @@ export class LumenFlowClient {
    * Deactivates a merchant, preventing them from receiving payments.
    * Only an admin can deactivate a merchant.
    *
+   * This is the **admin-initiated** path. For merchant self-service
+   * deactivation (which also triggers off-chain data deletion), use
+   * {@link deactivateMerchantSelf} instead.
+   *
    * @param admin - Stellar address of the administrator (must sign).
    * @param merchantAddress - Stellar address of the merchant to deactivate.
    * @returns A Promise that resolves when the merchant is deactivated.
@@ -880,6 +900,53 @@ export class LumenFlowClient {
       new Address(admin),
       new Address(merchantAddress),
     ]);
+  }
+
+  /**
+   * Deactivates the calling merchant's own account (self-service).
+   *
+   * Unlike the admin-initiated {@link deactivateMerchant}, this helper invokes
+   * the `deactivate_merchant` contract entrypoint with **only** the merchant
+   * address; the contract authenticates the merchant and rejects the call if
+   * any payments are still `Pending` or any escrows are still `Locked`.
+   *
+   * On success the merchant's status becomes `Deactivated`, which prevents new
+   * payments from being processed. The SDK then triggers the off-chain GDPR
+   * erasure workflow (see `security/dataDeletion.ts`) against the configured
+   * {@link ClientConfig.offChainPayerStore}, if one was supplied:
+   *
+   * 1. `requestErasure` records the erasure request for the merchant.
+   * 2. `executeErasure` performs the actual deletion of off-chain payer data.
+   *
+   * If no `offChainPayerStore` is configured, the on-chain deactivation still
+   * completes and the returned {@link ErasureRequest} is `null`.
+   *
+   * @param merchantAddress - Stellar address of the merchant deactivating
+   *   their own account (must sign).
+   * @returns A Promise resolving to the {@link ErasureRequest} created for the
+   *   off-chain deletion, or `null` when no off-chain store is configured.
+   * @throws {@link LumenFlowError} if the merchant is not found, is not
+   *   authorised, or still has pending payments / locked escrows.
+   *
+   * @example
+   * const erasure = await client.deactivateMerchantSelf("GMERCHANT...");
+   * console.log("Off-chain erasure request:", erasure?.id);
+   */
+  async deactivateMerchantSelf(
+    merchantAddress: string
+  ): Promise<ErasureRequest | null> {
+    await this.invoke("deactivate_merchant", [new Address(merchantAddress)]);
+
+    if (!this.offChainPayerStore) {
+      return null;
+    }
+
+    const request = await requestErasure(
+      this.offChainPayerStore,
+      merchantAddress
+    );
+    await executeErasure(this.offChainPayerStore, request);
+    return request;
   }
 
   /**
