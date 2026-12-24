@@ -1433,6 +1433,44 @@ export class LumenFlowClient {
   }
 
   /**
+   * Fetches the status of a specific dispute by its ID.
+   *
+   * Calls the read-only `get_dispute` contract entrypoint. No signer is
+   * required. When `caller` is supplied, the contract verifies that the
+   * caller is the payer of the underlying payment, the merchant, or the
+   * contract admin, and returns the full {@link DisputeRecord}. When
+   * `caller` is omitted, only the public-safe dispute status (outcome) is
+   * returned, with sensitive fields gated.
+   *
+   * @param disputeId - Unique identifier of the dispute to query.
+   * @param caller - Optional Stellar address of the requesting party (payer,
+   *   merchant, or admin). Omit to retrieve the public-safe status projection.
+   * @returns A Promise resolving to the {@link DisputeRecord} (or public-safe
+   *   status projection when `caller` is omitted).
+   * @throws {@link LumenFlowError} with `PaymentErrorCode.DisputeNotFound` if
+   *   no dispute exists for `disputeId`.
+   * @throws {@link LumenFlowError} with `PaymentErrorCode.Unauthorized` if
+   *   `caller` is not the payer, merchant, or admin.
+   *
+   * @example
+   * // Full record for an involved party
+   * const dispute = await client.getDispute("refund-001", "GPAYER...");
+   *
+   * // Public-safe status only (no caller)
+   * const status = await client.getDispute("refund-001");
+   */
+  async getDispute(
+    disputeId: string,
+    caller?: string
+  ): Promise<DisputeRecord> {
+    const args: any[] = [disputeId];
+    if (caller !== undefined) {
+      args.push(new Address(caller));
+    }
+    return await this.call("get_dispute", args);
+  }
+
+  /**
    * List all refunds for a given order.
    * Caller must be the payer, merchant, or admin.
    */

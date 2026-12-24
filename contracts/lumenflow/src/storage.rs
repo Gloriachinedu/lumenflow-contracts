@@ -852,9 +852,25 @@ pub fn get_dispute(env: &Env, dispute_id: &String) -> Option<DisputeRecord> {
     if value.is_some() {
         env.storage()
             .persistent()
-            .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+            .extend_ttl(&key, DISPUTE_TTL_LEDGERS, DISPUTE_TTL_LEDGERS);
     }
     value
+}
+
+/// Look up a dispute by ID, returning `PaymentError::DisputeNotFound` when the
+/// record does not exist.  TTL extension matches [`get_dispute`].
+pub fn get_dispute_or_err(env: &Env, dispute_id: &String) -> Result<DisputeRecord, PaymentError> {
+    get_dispute(env, dispute_id).ok_or(PaymentError::DisputeNotFound)
+}
+
+/// Resolve the payment associated with a dispute's `order_id`, returning
+/// `PaymentError::PaymentNotFound` when the payment record is missing.
+/// TTL extension matches [`get_payment`].
+pub fn get_dispute_payment(
+    env: &Env,
+    dispute: &DisputeRecord,
+) -> Result<PaymentOrder, PaymentError> {
+    get_payment(env, &dispute.order_id).ok_or(PaymentError::PaymentNotFound)
 }
 
 pub fn set_dispute(env: &Env, dispute: &DisputeRecord) {

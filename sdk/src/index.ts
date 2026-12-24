@@ -66,6 +66,9 @@ export {
   validateBatchPaymentWithTurret,
   validateBatchPayment,
 } from './turret';
+// Dispute status query (public-safe dispute record)
+export type { DisputeRecord, PublicDisputeStatus } from './types';
+export { getDispute, toPublicDisputeStatus } from './client';
 
 // Batch payment builder (fluent API)
 export { BatchPaymentBuilder, MAX_BATCH_SIZE } from './batchPaymentBuilder';

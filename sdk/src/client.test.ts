@@ -217,6 +217,83 @@ describe('Client', () => {
     });
   });
 
+  describe('getDispute', () => {
+    const baseConfig: ClientConfig = {
+      rpcUrl: 'https://soroban-testnet.stellar.org',
+      contractId: 'test-contract-id',
+    };
+
+    afterEach(() => {
+      jest.clearAllMocks();
+    });
+
+    it('should return the full dispute record for an authorized party', async () => {
+      const client = new Client(baseConfig);
+      const disputeRecord = {
+        dispute_id: 'd-1',
+        payment_id: 'p-1',
+        status: 'Open',
+        reason: 'Service not rendered',
+        evidence: ['evidence-hash-1'],
+        outcome: null,
+        created_at: 1700000000,
+      };
+
+      const invokeSpy = jest
+        .spyOn(client as any, 'executeInvoke')
+        .mockResolvedValue(disputeRecord);
+
+      const result = await client.getDispute('d-1');
+
+      expect(result).toEqual(disputeRecord);
+      expect(invokeSpy).toHaveBeenCalledWith(
+        'get_dispute',
+        expect.arrayContaining(['d-1']),
+        expect.anything()
+      );
+    });
+
+    it('should propagate DisputeNotFound errors', async () => {
+      const client = new Client(baseConfig);
+
+      jest
+        .spyOn(client as any, 'executeInvoke')
+        .mockRejectedValue(new LumenFlowError(60)); // DisputeNotFound
+
+      await expect(client.getDispute('missing-id')).rejects.toThrow(LumenFlowError);
+    });
+
+    it('should handle public outcome-only responses without sensitive fields', async () => {
+      const client = new Client(baseConfig);
+      const publicOutcome = {
+        dispute_id: 'd-2',
+        payment_id: 'p-2',
+        status: 'Resolved',
+        outcome: 'Refunded',
+      };
+
+      jest
+        .spyOn(client as any, 'executeInvoke')
+        .mockResolvedValue(publicOutcome);
+
+      const result = await client.getDispute('d-2');
+
+      expect(result).toEqual(publicOutcome);
+      expect(result).not.toHaveProperty('evidence');
+      expect(result).not.toHaveProperty('reason');
+    });
+
+    it('should propagate unauthorized access errors', async () => {
+      const client = new Client(baseConfig);
+
+      jest
+        .spyOn(client as any, 'executeInvoke')
+        .mockRejectedValue(new LumenFlowError(3)); // Unauthorized
+
+      await expect(client.getDispute('d-3')).rejects.toThrow(LumenFlowError);
+    });
+  });
+
   describe('configuration', () => {
     it('should use default retry config when not provided', () => {
       const config: ClientConfig = {

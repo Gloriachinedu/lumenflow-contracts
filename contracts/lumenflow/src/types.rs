@@ -652,6 +652,25 @@ pub struct DisputeRecord {
     pub created_at: u64,
 }
 
+/// Public, unauthenticated read-only projection of a dispute's status.
+///
+/// Returned by `get_dispute` when the caller is not an authorized party
+/// (payer, merchant, or admin). Deliberately omits sensitive fields such as
+/// `reason`, `resolution`, `initiator`, and `refund_id`; authorized callers
+/// receive the full `DisputeRecord` instead.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DisputeStatusView {
+    /// Unique identifier for this dispute.
+    pub dispute_id: String,
+    /// The order being disputed.
+    pub order_id: String,
+    pub status: DisputeStatus,
+    /// Set when the dispute is resolved.
+    pub outcome: Option<DisputeOutcome>,
+    pub created_at: u64,
+}
+
 // ── Fee module ────────────────────────────────────────────────────────────────
 
 /// Protocol fee configuration.

@@ -11,6 +11,30 @@ export interface ContractCallOptions {
   params: Record<string, unknown>;
 }
 
+export interface DisputeRecord {
+  dispute_id: number | string;
+  payment_id: number | string;
+  status: string;
+  outcome?: string | null;
+  [key: string]: unknown;
+}
+
+export interface GetDisputeParams {
+  dispute_id: number | string;
+}
+
+const DISPUTE_NOT_FOUND_CODES = new Set<number | string>([
+  PaymentErrorCode.DisputeNotFound,
+  'DisputeNotFound',
+  'dispute_not_found',
+]);
+
+function isDisputeNotFoundError(err: { code?: number | string; message?: string }): boolean {
+  if (err.code !== undefined && DISPUTE_NOT_FOUND_CODES.has(err.code)) return true;
+  if (typeof err.message === 'string' && /dispute\s*not\s*found/i.test(err.message)) return true;
+  return false;
+}
+
 export interface ContractCallResponse<T = unknown> {
   result: T;
   error?: any;
@@ -20,7 +44,10 @@ export function normalizeContractError(error: unknown): LumenFlowError {
   if (error instanceof LumenFlowError) return error;
 
   if (typeof error === 'object' && error !== null) {
-    const err = error as { code?: number; message?: string };
+    const err = error as { code?: number | string; message?: string };
+    if (isDisputeNotFoundError(err)) {
+      return new LumenFlowError(PaymentErrorCode.DisputeNotFound, err.message || undefined);
+    }
     if (typeof err.code === 'number' && err.code in PaymentErrorCode) {
       return new LumenFlowError(err.code as PaymentErrorCode, err.message || undefined);
     }
@@ -102,4 +129,30 @@ export async function callContract<T = unknown>(options: ContractCallOptions): P
   }
 
   return { result: parsed.result };
+}
+
+/**
+ * Read-only helper that queries the status of a specific dispute.
+ *
+ * Invokes the contract's `get_dispute` entrypoint and normalizes
+ * `DisputeNotFound` errors into a `LumenFlowError` with
+ * `PaymentErrorCode.DisputeNotFound`.
+ */
+export async function getDispute(
+  rpcUrl: string,
+  disputeId: number | string,
+  network?: string,
+): Promise<DisputeRecord> {
+  if (disputeId === undefined || disputeId === null || disputeId === '') {
+    throw new LumenFlowError(PaymentErrorCode.InvalidInput, 'dispute_id is required');
+  }
+
+  const response = await callContract<DisputeRecord>({
+    rpcUrl,
+    network,
+    method: 'get_dispute',
+    params: { dispute_id: disputeId },
+  });
+
+  return response.result;
 }

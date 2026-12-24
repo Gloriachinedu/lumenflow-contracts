@@ -184,17 +184,43 @@ export interface RefundRecord {
   paymentCreatedAt?: bigint | null;
 }
 
+export enum DisputeStatus {
+  Open = "Open",
+  UnderReview = "UnderReview",
+  Resolved = "Resolved",
+  Cancelled = "Cancelled",
+}
+
 export enum DisputeOutcome {
   FavorPayer = "FavorPayer",
   FavorMerchant = "FavorMerchant",
 }
 
 export interface DisputeRecord {
+  disputeId: string;
   refundId: string;
   payer: string;
+  merchant: string;
   evidence: string;
+  status: DisputeStatus;
   outcome?: DisputeOutcome;
   createdAt: bigint;
+  resolvedAt?: bigint;
+}
+
+/**
+ * Public-safe dispute status returned by `get_dispute`.
+ *
+ * Contains only the outcome/status fields that are safe to expose without
+ * authentication; sensitive fields such as `evidence` are omitted.
+ */
+export interface DisputeStatusView {
+  disputeId: string;
+  refundId: string;
+  status: DisputeStatus;
+  outcome?: DisputeOutcome;
+  createdAt: bigint;
+  resolvedAt?: bigint;
 }
 
 export interface MultisigPayment {
