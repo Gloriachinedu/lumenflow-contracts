@@ -27,11 +27,11 @@ use helper::{
 };
 use types::{
     BatchPaymentItem, DisputeOutcome, DisputeStatus, EscrowRecord, EscrowStatus, GlobalStats,
-    Merchant, MerchantCategory, MerchantCommitment, MerchantPage, MerchantStats,
-    MultisigExecutedEvent, MultisigInitiatedEvent, MultisigPayment, PaymentFilter, PaymentOrder,
-    PaymentPage, PaymentRequest, PaymentStatus, PaymentStatusUpdatedEvent, PaymentSummary,
-    RefundRecord, RefundStatus, SignatureEntry, SortField, SortOrder, StatusFilter, Subscription,
-    SubscriptionPlan, SubscriptionStatus, SuspiciousActivityReason,
+    GlobalSuspensionEvent, Merchant, MerchantCategory, MerchantCommitment, MerchantPage,
+    MerchantStats, MultisigExecutedEvent, MultisigInitiatedEvent, MultisigPayment, PaymentFilter,
+    PaymentOrder, PaymentPage, PaymentRequest, PaymentStatus, PaymentStatusUpdatedEvent,
+    PaymentSummary, RefundRecord, RefundStatus, SignatureEntry, SortField, SortOrder, StatusFilter,
+    Subscription, SubscriptionPlan, SubscriptionStatus, SuspiciousActivityReason,
     AdminActionType, AdminAuditEntry, EscrowHold, EscrowHoldStatus,
     PaymentProcessedDiagnostic, RefundIssuedDiagnostic, BatchPaymentCompletedDiagnostic,
     PaymentCancelledByPayerEvent,
@@ -875,8 +875,73 @@ impl PaymentProcessingContract {
         env.events().publish(
             ("lumenflow", "merchant_max_payment_amount_set"),
             (merchant, max_amount),
+    /// Emergency admin entrypoint: suspend all merchant activity globally (issue #1674).
+    ///
+    /// Sets the global `AllMerchantsSuspended` flag so that `process_payment` and
+    /// `batch_payment` reject all payments with [`PaymentError::GlobalSuspension`]
+    /// until the flag is cleared via [`lift_global_suspension`].
+    ///
+    /// # Arguments
+    /// * `admin` - Must be the configured administrator. Must sign the call.
+    ///
+    /// # Returns
+    /// `Ok(())` on success.
+    ///
+    /// # Errors
+    /// * [`PaymentError::Unauthorized`] — `admin` is not the configured administrator.
+    pub fn suspend_all_merchants(env: Env, admin: Address) -> Result<(), PaymentError> {
+        require_admin(&env, &admin)?;
+        storage::set_all_merchants_suspended(&env, true);
+        Self::append_audit(
+            &env,
+            AdminActionType::SuspendAllMerchants,
+            &admin,
+            String::from_str(&env, "suspend_all_merchants"),
+        );
+        env.events().publish(
+            ("lumenflow", "global_suspension"),
+            GlobalSuspensionEvent {
+                timestamp: env.ledger().timestamp(),
+                admin,
+            },
         );
         Ok(())
+    }
+
+    /// Emergency admin entrypoint: lift the global merchant suspension (issue #1674).
+    ///
+    /// Clears the `AllMerchantsSuspended` flag so payments may resume.
+    ///
+    /// # Arguments
+    /// * `admin` - Must be the configured administrator. Must sign the call.
+    ///
+    /// # Returns
+    /// `Ok(())` on success.
+    ///
+    /// # Errors
+    /// * [`PaymentError::Unauthorized`] — `admin` is not the configured administrator.
+    pub fn lift_global_suspension(env: Env, admin: Address) -> Result<(), PaymentError> {
+        require_admin(&env, &admin)?;
+        storage::set_all_merchants_suspended(&env, false);
+        Self::append_audit(
+            &env,
+            AdminActionType::LiftGlobalSuspension,
+            &admin,
+            String::from_str(&env, "lift_global_suspension"),
+        );
+        env.events().publish(
+            ("lumenflow", "global_suspension"),
+            GlobalSuspensionEvent {
+                timestamp: env.ledger().timestamp(),
+                admin,
+            },
+        );
+        Ok(())
+    }
+
+    /// Read-only getter for the global merchant suspension flag (issue #1674).
+    pub fn get_all_merchants_suspended(env: Env) -> bool {
+        storage::get_all_merchants_suspended(&env)
     }
 
     // ── Token and issuer allowlist management ─────────────────────────────────
@@ -5491,6 +5556,9 @@ impl PaymentProcessingContract {
         timeout_at: u64,
     ) -> Result<EscrowHold, PaymentError> {
         require_not_paused(&env)?;
+        if storage::get_all_merchants_suspended(&env) {
+            return Err(PaymentError::GlobalSuspension);
+        }
         payer.require_auth();
         require_positive(amount)?;
         require_valid_id(&escrow_id)?;

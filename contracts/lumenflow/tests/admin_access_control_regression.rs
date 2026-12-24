@@ -449,6 +449,75 @@ fn test_non_admin_sensitive_ops_do_not_append_audit_entries() {
     );
 }
 
+// ── Global merchant suspension ────────────────────────────────────────────────
+
+/// suspend_all_merchants must reject a non-admin caller without auditing.
+#[test]
+fn test_non_admin_cannot_call_suspend_all_merchants() {
+    let (env, client, _admin) = setup_with_admin();
+    let non_admin = Address::generate(&env);
+
+    let before = audit_log_len(&client);
+    let result = client.try_suspend_all_merchants(&non_admin);
+    assert_eq!(
+        result,
+        Err(Ok(PaymentError::Unauthorized)),
+        "suspend_all_merchants must return Unauthorized for non-admin caller"
+    );
+    assert_eq!(
+        audit_log_len(&client),
+        before,
+        "rejected suspend_all_merchants must not append an audit entry"
+    );
+}
+
+/// suspend_all_merchants by the admin must append an audit entry.
+#[test]
+fn test_suspend_all_merchants_appends_audit_entry() {
+    let (env, client, admin) = setup_with_admin();
+
+    let before = audit_log_len(&client);
+    client.suspend_all_merchants(&admin);
+    let entry = assert_one_new_entry(&client, before);
+    assert_eq!(entry.actor, admin);
+}
+
+/// lift_global_suspension must reject a non-admin caller without auditing.
+#[test]
+fn test_non_admin_cannot_call_lift_global_suspension() {
+    let (env, client, admin) = setup_with_admin();
+    let non_admin = Address::generate(&env);
+
+    // First engage the global suspension so we can attempt to lift it.
+    client.suspend_all_merchants(&admin);
+
+    let before = audit_log_len(&client);
+    let result = client.try_lift_global_suspension(&non_admin);
+    assert_eq!(
+        result,
+        Err(Ok(PaymentError::Unauthorized)),
+        "lift_global_suspension must return Unauthorized for non-admin caller"
+    );
+    assert_eq!(
+        audit_log_len(&client),
+        before,
+        "rejected lift_global_suspension must not append an audit entry"
+    );
+}
+
+/// lift_global_suspension by the admin must append an audit entry.
+#[test]
+fn test_lift_global_suspension_appends_audit_entry() {
+    let (env, client, admin) = setup_with_admin();
+
+    client.suspend_all_merchants(&admin);
+
+    let before = audit_log_len(&client);
+    client.lift_global_suspension(&admin);
+    let entry = assert_one_new_entry(&client, before);
+    assert_eq!(entry.actor, admin);
+}
+
 // ── Audit log: append-only and pagination guarantees ──────────────────────────
 
 /// The audit log is append-only: earlier entries are never overwritten and
