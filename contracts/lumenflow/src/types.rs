@@ -354,6 +354,15 @@ pub struct PaymentPage {
     pub total_matching: u32,
 }
 
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MultisigPaymentPage {
+    pub payments: Vec<MultisigPayment>,
+    pub next_cursor: Option<String>,
+    /// Total number of records matching the query before page limit is applied.
+    pub total_matching: u32,
+}
+
 // ── Merchant registration commitment (commit-reveal, issue #614) ─────────────
 
 /// A pending commitment created by `commit_merchant_registration`.

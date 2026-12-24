@@ -283,6 +283,8 @@ pub enum DataKey {
     DisputeIds,
     /// Global emergency flag suspending all merchant activity (issue #1674).
     AllMerchantsSuspended,
+    /// Global index of all multisig payment IDs, used for pending-signature queries.
+    MultisigIndex,
 }
 =======
 
@@ -1026,6 +1028,7 @@ pub fn set_multisig(env: &Env, ms: &MultisigPayment) {
     env.storage()
         .persistent()
         .extend_ttl(&key, MULTISIG_TTL_LEDGERS, MULTISIG_TTL_LEDGERS);
+    add_multisig_id(env, &ms.payment_id);
 }
 
 /// Extend the TTL of an existing multisig payment without rewriting it.
@@ -1044,6 +1047,132 @@ pub fn remove_multisig(env: &Env, payment_id: &String) {
     env.storage()
         .persistent()
         .remove(&DataKey::Multisig(payment_id.clone()));
+    remove_multisig_id(env, payment_id);
+}
+
+/// Return the IDs of all multisig payments currently tracked in the index.
+pub fn get_all_multisig_ids(env: &Env) -> Vec<String> {
+    let key = DataKey::MultisigIndex;
+    let value = env.storage().persistent().get(&key);
+    if value.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+    }
+    value.unwrap_or(Vec::new(env))
+}
+
+/// Record a multisig payment ID in the global multisig index (idempotent).
+pub fn add_multisig_id(env: &Env, payment_id: &String) {
+    let mut ids = get_all_multisig_ids(env);
+    if !ids.contains(payment_id) {
+        ids.push_back(payment_id.clone());
+        let key = DataKey::MultisigIndex;
+        env.storage().persistent().set(&key, &ids);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, MULTISIG_TTL_LEDGERS, MULTISIG_TTL_LEDGERS);
+    }
+}
+
+/// Remove a multisig payment ID from the global multisig index.
+pub fn remove_multisig_id(env: &Env, payment_id: &String) {
+    let ids = get_all_multisig_ids(env);
+    if ids.contains(payment_id) {
+        let mut kept = Vec::new(env);
+        for id in ids.iter() {
+            if &id != payment_id {
+                kept.push_back(id);
+            }
+        }
+        let key = DataKey::MultisigIndex;
+        env.storage().persistent().set(&key, &kept);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, MULTISIG_TTL_LEDGERS, MULTISIG_TTL_LEDGERS);
+    }
+}
+
+/// Iterate over all stored multisig payments, invoking `f` for each record
+/// that still exists in storage.  Stops early if `f` returns `false`.
+pub fn iter_multisig_payments<F>(env: &Env, mut f: F)
+where
+    F: FnMut(&String, &MultisigPayment) -> bool,
+{
+    let ids = get_all_multisig_ids(env);
+    for id in ids.iter() {
+        if let Some(ms) = get_multisig(env, &id) {
+            if !f(&id, &ms) {
+                break;
+            }
+        }
+    }
+}
+
+/// Result of a cursor-based pending-multisig query.
+pub struct PendingMultisigPage {
+    /// Matching payments for this page (up to `limit`).
+    pub items: Vec<MultisigPayment>,
+    /// Cursor to pass to the next call, or `None` when no more pages remain.
+    pub next_cursor: Option<u32>,
+    /// Total number of payments matching the filter across all pages.
+    pub total_matching: u32,
+}
+
+/// Return a page of multisig payments awaiting `signer`'s approval.
+///
+/// A payment matches when `signer` is in its `signers` list and is not yet in
+/// its `collected` list.  Payments that are executed, cancelled, or expired
+/// (per `get_multisig_expiry_duration`) are skipped.
+///
+/// `cursor` is the index into the multisig ID index at which to resume;
+/// `limit` caps the number of returned items (0 is treated as 1).
+pub fn get_pending_multisig_payments_page(
+    env: &Env,
+    signer: &Address,
+    cursor: u32,
+    limit: u32,
+) -> PendingMultisigPage {
+    let limit = if limit == 0 { 1 } else { limit };
+    let ids = get_all_multisig_ids(env);
+    let expiry_duration = get_multisig_expiry_duration(env);
+    let now = env.ledger().timestamp();
+
+    let mut items = Vec::new(env);
+    let mut total_matching: u32 = 0;
+    let mut next_cursor: Option<u32> = None;
+
+    let len = ids.len();
+    let mut i = cursor;
+    while i < len {
+        let id = ids.get(i).unwrap();
+        i += 1;
+
+        if let Some(ms) = get_multisig(env, &id) {
+            let is_terminal = ms.executed || ms.cancelled;
+            let is_expired = expiry_duration > 0
+                && ms.created_at > 0
+                && now > ms.created_at.saturating_add(expiry_duration);
+            if is_terminal || is_expired {
+                continue;
+            }
+            if !ms.signers.contains(signer) || ms.collected.contains(signer) {
+                continue;
+            }
+            total_matching = total_matching.saturating_add(1);
+            if items.len() < limit {
+                items.push_back(ms);
+            } else if next_cursor.is_none() {
+                next_cursor = Some(i);
+            }
+        }
+    }
+
+    PendingMultisigPage {
+        items,
+        next_cursor,
+        total_matching,
+    }
 }
 
 // ── Payment Request ───────────────────────────────────────────────────────────

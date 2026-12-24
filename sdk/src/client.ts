@@ -248,6 +248,7 @@ import {
   DisputeOutcome,
   DisputeRecord,
   MultisigPayment,
+  MultisigPaymentPage,
   SortField,
   SortOrder,
   StatusFilter,
@@ -1724,6 +1725,39 @@ export class LumenFlowClient {
     await this.invoke("execute_multisig_payment", [
       new Address(payer),
       paymentId,
+    ]);
+  }
+
+  /**
+   * Returns a paginated list of multisig payments that are still awaiting the
+   * given signer's approval.
+   *
+   * Only payments where `signer` appears in the required signers list **and**
+   * has not yet signed are included. The contract enforces `require_auth` on
+   * `signer`, so the signer's authorisation is required.
+   *
+   * @param signer - Stellar address of the signer whose pending payments to list.
+   * @param cursor - Opaque pagination cursor from a previous response, or `null` to start from the beginning.
+   * @param limit - Maximum number of records per page (1–100). Defaults to `20`.
+   * @returns A Promise resolving to a {@link MultisigPaymentPage} containing the
+   *   pending {@link MultisigPayment} records and the next cursor.
+   * @throws {@link LumenFlowError} if the caller is not authorised.
+   *
+   * @example
+   * const page = await client.getPendingMultisigPayments("GSIGNER...", null, 20);
+   * for (const payment of page.records) {
+   *   console.log(payment.paymentId, payment.amount);
+   * }
+   */
+  async getPendingMultisigPayments(
+    signer: string,
+    cursor: string | null = null,
+    limit: number = 20
+  ): Promise<MultisigPaymentPage> {
+    return await this.call("get_pending_multisig_payments", [
+      new Address(signer),
+      cursor,
+      limit,
     ]);
   }
 

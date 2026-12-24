@@ -249,6 +249,7 @@ export interface DisputePage {
 export interface MultisigPayment {
   paymentId: string;
   merchantAddress: string;
+  initiator: string;
   token: string;
   amount: bigint;
   requiredSignatures: number;
@@ -256,7 +257,33 @@ export interface MultisigPayment {
   signatures: Buffer[];
   signedBy: string[];
   executed: boolean;
+  cancelled: boolean;
   createdAt: bigint;
+  expiresAt?: bigint | null;
+}
+
+/**
+ * Arguments for the `get_pending_multisig_payments` contract entrypoint.
+ *
+ * `signer` is the address whose pending (awaiting-signature) payments are
+ * requested.  The signer's auth is required by the contract.
+ */
+export interface GetPendingMultisigPaymentsArgs {
+  signer: string;
+  cursor?: string | null;
+  limit?: number;
+}
+
+/**
+ * Paginated result of `get_pending_multisig_payments`.
+ *
+ * `totalMatching` is the total number of payments matching the query across
+ * all pages; `nextCursor` is `null` when there are no further pages.
+ */
+export interface MultisigPaymentPage {
+  payments: MultisigPayment[];
+  nextCursor?: string | null;
+  totalMatching: number;
 }
 
 /**
