@@ -114,7 +114,7 @@ jobs:
 
       - name: Configure AWS credentials with OIDC
         if: vars.AWS_ROLE_ARN != ''
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v5
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: us-east-1
@@ -241,7 +241,7 @@ jobs:
     if: failure()
     steps:
       - name: Post to #ci-alerts Slack channel
-        uses: slackapi/slack-github-action@v1.26.0
+        uses: slackapi/slack-github-action@v4.1.0
         with:
           payload: |
             {

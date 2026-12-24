@@ -1,13 +1,25 @@
+# Dependabot configuration
+#
+# Dependency update policy (see README "Dependency Updates"):
+#   - cargo:          monthly version updates
+#   - npm:            weekly version updates
+#   - github-actions: weekly version updates
+#   - Security updates (Dependabot alerts) are created immediately and are
+#     not subject to the schedules below.
+#
+# All PRs target `main` and are auto-labelled `dependencies`.
 version: 2
 updates:
-  # ── Rust / Cargo ─────────────────────────────────────────────────────────
+  # ── Rust / Cargo (monthly) ───────────────────────────────────────────────
 
   # Cargo — workspace root (Cargo.toml + Cargo.lock)
   - package-ecosystem: "cargo"
     directory: "/"
+    target-branch: "main"
     schedule:
-      interval: "weekly"
-      day: "monday"
+      interval: "monthly"
+    labels:
+      - "dependencies"
     reviewers:
       - "maintainer-team"
     open-pull-requests-limit: 10
@@ -15,32 +27,51 @@ updates:
   # Cargo — main lumenflow contract
   - package-ecosystem: "cargo"
     directory: "/contracts/lumenflow"
+    target-branch: "main"
     schedule:
-      interval: "weekly"
-      day: "monday"
+      interval: "monthly"
+    labels:
+      - "dependencies"
     reviewers:
       - "maintainer-team"
     open-pull-requests-limit: 10
 
-  # ── GitHub Actions ────────────────────────────────────────────────────────
+  # ── GitHub Actions (weekly) ──────────────────────────────────────────────
+  #
+  # Kept weekly so pinned action SHAs (required by the OpenSSF Scorecard
+  # "Pinned-Dependencies" check) are refreshed promptly. Grouping keeps the
+  # PR volume low while still surfacing every action bump.
 
   - package-ecosystem: "github-actions"
     directory: "/"
+    target-branch: "main"
     schedule:
       interval: "weekly"
       day: "monday"
+    labels:
+      - "dependencies"
     reviewers:
       - "maintainer-team"
     open-pull-requests-limit: 10
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
 
-  # ── npm ───────────────────────────────────────────────────────────────────
+  # ── npm (weekly) ─────────────────────────────────────────────────────────
 
   # npm — workspace root (Playwright e2e tests, tooling)
   - package-ecosystem: "npm"
     directory: "/"
+    target-branch: "main"
     schedule:
       interval: "weekly"
       day: "monday"
+    labels:
+      - "dependencies"
     reviewers:
       - "maintainer-team"
     open-pull-requests-limit: 10
@@ -48,9 +79,12 @@ updates:
   # npm — TypeScript SDK
   - package-ecosystem: "npm"
     directory: "/sdk"
+    target-branch: "main"
     schedule:
       interval: "weekly"
       day: "monday"
+    labels:
+      - "dependencies"
     reviewers:
       - "maintainer-team"
     open-pull-requests-limit: 10
@@ -58,9 +92,12 @@ updates:
   # npm — Frontend static pages
   - package-ecosystem: "npm"
     directory: "/frontend"
+    target-branch: "main"
     schedule:
       interval: "weekly"
       day: "monday"
+    labels:
+      - "dependencies"
     reviewers:
       - "maintainer-team"
     open-pull-requests-limit: 10
@@ -68,9 +105,12 @@ updates:
   # npm — Webhook server (webhook/package.json)
   - package-ecosystem: "npm"
     directory: "/webhook"
+    target-branch: "main"
     schedule:
       interval: "weekly"
       day: "monday"
+    labels:
+      - "dependencies"
     reviewers:
       - "maintainer-team"
     open-pull-requests-limit: 10
@@ -78,9 +118,30 @@ updates:
   # npm — Integration / contract tests (tests/package.json)
   - package-ecosystem: "npm"
     directory: "/tests"
+    target-branch: "main"
     schedule:
       interval: "weekly"
       day: "monday"
+    labels:
+      - "dependencies"
+    reviewers:
+      - "maintainer-team"
+    open-pull-requests-limit: 10
+
+  # ── Docker (weekly) ──────────────────────────────────────────────────────
+  #
+  # Base images are pinned by digest; weekly updates keep them current for
+  # the OpenSSF Scorecard "Pinned-Dependencies" and "Dependency-Update-Tool"
+  # checks.
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "dependencies"
     reviewers:
       - "maintainer-team"
     open-pull-requests-limit: 10

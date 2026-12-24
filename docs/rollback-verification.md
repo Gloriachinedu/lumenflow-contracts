@@ -18,6 +18,19 @@ safe when **four conditions are verified**:
 These checks are performed by `scripts/verify-rollback.sh` and can be run
 automatically via `.github/workflows/rollback-verification.yml`.
 
+### Automatic post-rollback smoke gate
+
+Both `scripts/rollback.sh` and `scripts/rollback-canary.sh` now run
+`scripts/smoke_test.sh` automatically after the rollback completes. The smoke
+test result determines whether the rollback is considered successful:
+
+- **Smoke test passes** — the rollback is confirmed successful.
+- **Smoke test does not pass within 5 minutes** — the rollback is considered
+  **failed**, and the on-call team is paged immediately.
+
+The 5-minute timeout is enforced by the rollback scripts; a timeout or any
+non-zero exit from `smoke_test.sh` is treated as a rollback failure.
+
 ---
 
 ## Components
@@ -81,6 +94,13 @@ deploy-canary.sh
     ▼         ▼
 rollback-canary.sh
     │
+    ├──► smoke_test.sh (automatic, 5-minute timeout)
+    │         │
+    │    [smoke test fails / times out]
+    │         │
+    │         ▼
+    │    Rollback FAILED → page on-call team immediately
+    │
     ▼
 verify-rollback.sh (or rollback-verification.yml)
     │
@@ -94,6 +114,11 @@ verify-rollback.sh (or rollback-verification.yml)
               ▼
          Rollback confirmed ✅
 ```
+
+The same automatic smoke gate applies to `scripts/rollback.sh`: after the
+rollback completes, `smoke_test.sh` is run and must pass within 5 minutes for
+the rollback to be considered successful. On failure or timeout, the on-call
+team is paged immediately.
 
 ---
 
@@ -184,7 +209,9 @@ Example (adding to an existing workflow):
 
 ## References
 
-- `scripts/rollback-canary.sh` — Rollback implementation
+- `scripts/rollback.sh` — Rollback implementation (runs automatic smoke gate)
+- `scripts/rollback-canary.sh` — Canary rollback implementation (runs automatic smoke gate)
+- `scripts/smoke_test.sh` — Smoke test run automatically after rollback
 - `scripts/verify-rollback.sh` — Verification script
 - `.github/workflows/rollback-verification.yml` — CI verification workflow
 - `.github/workflows/deploy-testnet.yml` — Testnet deploy (auto-rollback on failure)

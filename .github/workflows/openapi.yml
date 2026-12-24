@@ -3,15 +3,134 @@ name: OpenAPI Validation
 on:
   pull_request:
     branches: [main, develop]
+    paths:
+      - 'docs/openapi.yaml'
+      - '.github/workflows/openapi.yml'
   push:
     branches: [main, develop]
+    paths:
+      - 'docs/openapi.yaml'
+      - '.github/workflows/openapi.yml'
 
 jobs:
   validate-openapi:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
       - name: Install swagger-cli
         run: npm install -g swagger-cli
       - name: Validate OpenAPI spec
         run: swagger-cli validate docs/openapi.yaml
+
+  contract-tests:
+    runs-on: ubuntu-latest
+    needs: validate-openapi
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install mock server dependencies
+        working-directory: tests/mock-server
+        run: npm install
+      - name: Install contract test dependencies
+        run: npm install -g dredd
+      - name: Start mock server
+        working-directory: tests/mock-server
+        run: |
+          npm start &
+          echo $! > /tmp/mock-server.pid
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3000/health > /dev/null 2>&1 || curl -sf http://localhost:3000/ > /dev/null 2>&1; then
+              echo "Mock server is up"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Mock server failed to start"
+          exit 1
+      - name: Run Dredd contract tests
+        run: |
+          dredd docs/openapi.yaml http://localhost:3000 \
+            --hookfiles=tests/mock-server/dredd-hooks.js \
+            --reporter=dot \
+            --level=error
+      - name: Check for unimplemented spec endpoints
+        run: |
+          node tests/mock-server/check-endpoints.js --spec docs/openapi.yaml --base-url http://localhost:3000 --fail-on-missing-implementation
+      - name: Warn on implemented endpoints missing from spec
+        if: always()
+        run: |
+          node tests/mock-server/check-endpoints.js --spec docs/openapi.yaml --base-url http://localhost:3000 --warn-on-missing-spec || true
+      - name: Stop mock server
+        if: always()
+        run: |
+          if [ -f /tmp/mock-server.pid ]; then
+            kill "$(cat /tmp/mock-server.pid)" || true
+          fi
+
+  postman-sync:
+    runs-on: ubuntu-latest
+    needs: validate-openapi
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sync Postman collection with OpenAPI spec
+        id: sync
+        env:
+          POSTMAN_API_KEY: ${{ secrets.POSTMAN_API_KEY }}
+          POSTMAN_COLLECTION_UID: ${{ vars.POSTMAN_COLLECTION_UID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${POSTMAN_API_KEY:-}" ]; then
+            echo "POSTMAN_API_KEY secret is not configured" >&2
+            echo "status=failure" >> "$GITHUB_OUTPUT"
+            echo "message=POSTMAN_API_KEY secret is not configured" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          if [ -z "${POSTMAN_COLLECTION_UID:-}" ]; then
+            echo "POSTMAN_COLLECTION_UID repository variable is not configured" >&2
+            echo "status=failure" >> "$GITHUB_OUTPUT"
+            echo "message=POSTMAN_COLLECTION_UID repository variable is not configured" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          response_file=$(mktemp)
+          http_code=$(curl -sS -o "$response_file" -w '%{http_code}' \
+            -X PUT "https://api.getpostman.com/collections/${POSTMAN_COLLECTION_UID}" \
+            -H "X-Api-Key: ${POSTMAN_API_KEY}" \
+            -H "Content-Type: application/json" \
+            --data-binary @docs/openapi.yaml)
+          if [ "$http_code" -ge 200 ] && [ "$http_code" -lt 300 ]; then
+            echo "status=success" >> "$GITHUB_OUTPUT"
+            echo "message=Postman collection synced (HTTP ${http_code})" >> "$GITHUB_OUTPUT"
+          else
+            echo "Postman API returned HTTP ${http_code}" >&2
+            head -c 500 "$response_file" >&2 || true
+            echo "status=failure" >> "$GITHUB_OUTPUT"
+            echo "message=Postman API returned HTTP ${http_code}" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+      - name: Comment sync result on PR
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        env:
+          SYNC_STATUS: ${{ steps.sync.outputs.status }}
+          SYNC_MESSAGE: ${{ steps.sync.outputs.message }}
+        with:
+          script: |
+            const status = process.env.SYNC_STATUS || 'failure';
+            const message = process.env.SYNC_MESSAGE || 'Postman sync did not run';
+            const icon = status === 'success' ? '✅' : '❌';
+            const body = `${icon} **Postman collection sync: ${status}**\n\n${message}`;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });

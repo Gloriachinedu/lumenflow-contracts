@@ -3,12 +3,14 @@
 **Scalable, secure, and decentralized smart contracts for Soroban on Stellar.**
 
 [![CI](https://github.com/Gloriachinedu/lumenflow-contracts/actions/workflows/ci.yml/badge.svg)](https://github.com/Gloriachinedu/lumenflow-contracts/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Gloriachinedu/lumenflow-contracts/badge)](https://securityscorecards.dev/viewer/?uri=github.com/Gloriachinedu/lumenflow-contracts)
 [![Coverage](https://codecov.io/gh/Gloriachinedu/lumenflow-contracts/branch/main/graph/badge.svg)](https://codecov.io/gh/Gloriachinedu/lumenflow-contracts)
 [![WASM Size](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FGloriachinedu%2Flumenflow-contracts%2Fmain%2Fwasm-size-history.json&query=%24.entries%5B-1%3A%5D%5B0%5D.size_kb&suffix=%20KB&label=WASM%20size&color=blue)](wasm-size-history.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Stellar](https://img.shields.io/badge/Stellar-Soroban-blueviolet)](https://soroban.stellar.org)
 [![Audited by](https://img.shields.io/badge/Audited%20By-TBD-lightgrey)](docs/audit/audit-report.md)
 [![Discord](https://img.shields.io/discord/123456789012345678?color=7289da&label=Discord&logo=discord&logoColor=ffffff)](https://discord.gg/lumenflow)
+[![Run in Postman](https://run.pstmn.io/button.svg)](https://www.postman.com/lumenflow/workspace/lumenflow-public/collection/lumenflow-api)
 
 [English](README.md) | [Español](README.es.md) | [Português](README.pt.md)
 
@@ -70,6 +72,19 @@ import { LumenFlowClient } from '@lumenflow/sdk';
 
 See the [SDK quickstart guide](sdk/README.md#quick-start) for full usage.
 
+### Upcoming: Python SDK
+
+A Python SDK is on the roadmap. The proposed API surface is:
+
+- `LumenFlowClient` — client entry point (network, contract ID, signer configuration)
+- `process_payment` — submit a signed payment
+- `get_payment` — fetch a single payment by order ID
+- `list_payments` — paginated payment history queries
+
+The API shape is still open for discussion — see the stub reference at
+[`docs/api-reference/python-sdk.md`](docs/api-reference/python-sdk.md) and share
+feedback in the [Python SDK GitHub Discussion](https://github.com/Gloriachinedu/lumenflow-contracts/discussions).
+
 ### CLI (Rust / crates.io)
 
 ```bash
@@ -116,7 +131,23 @@ Invoke-WebRequest -Uri "https://github.com/Gloriachinedu/lumenflow-contracts/rel
 Expand-Archive lumenflow-cli.zip -DestinationPath $env:USERPROFILE\bin
 ```
 
-Replace `<VERSION>` with the desired release tag (e.g. `1.0.0`). Checksums for each archive are published as `.sha256` files alongside the binaries on the release page.
+> **No linker toolchain required.** The Windows archive ships a pre-built
+> `lumenflow-cli.exe` compiled for the `x86_64-pc-windows-msvc` target, so you
+> no longer need Visual Studio Build Tools, the MSVC linker, or a full Rust
+> toolchain to install the CLI on Windows. Just download, extract, and run.
+
+**Verify the Windows download (PowerShell)**
+```powershell
+# Download the published checksum alongside the archive
+Invoke-WebRequest -Uri "https://github.com/Gloriachinedu/lumenflow-contracts/releases/latest/download/lumenflow-cli-v<VERSION>-x86_64-pc-windows-msvc.zip.sha256" -OutFile lumenflow-cli.zip.sha256
+
+# Compare the archive hash against the published value
+$expected = (Get-Content lumenflow-cli.zip.sha256 -Raw).Split()[0].ToLower()
+$actual   = (Get-FileHash lumenflow-cli.zip -Algorithm SHA256).Hash.ToLower()
+if ($actual -eq $expected) { "✅ Checksum OK" } else { throw "❌ Checksum mismatch" }
+```
+
+Replace `<VERSION>` with the desired release tag (e.g. `1.0.0`). Checksums for each archive are published as `.sha256` files alongside the binaries on the release page and are also listed in [`docs/release-hashes.md`](docs/release-hashes.md).
 
 **Install from source**
 ```bash
@@ -146,6 +177,8 @@ LumenFlow is a production-grade payment processing smart contract for the [Stell
 - Testing guidance available in `docs/testing-guide.md`
 - Multisig payment flow guide available in `docs/multisig-guide.md`
 - Contributor onboarding video script available in [docs/onboarding-video-script.md](docs/onboarding-video-script.md)
+- **SDK integration walkthrough video** (Node.js): [watch on YouTube](https://www.youtube.com/watch?v=lumenflow-sdk-integration) · [read the transcript](docs/sdk-integration-transcript.md)
+- **Postman collection** for the public API: [Run in Postman](https://www.postman.com/lumenflow/workspace/lumenflow-public/collection/lumenflow-api) · source file [`docs/lumenflow.postman_collection.json`](docs/lumenflow.postman_collection.json)
 - Secrets and secure local environment setup in [`docs/secrets-and-local-env.md`](docs/secrets-and-local-env.md)
 - Payment link generator guide in [`docs/payment-link-guide.md`](docs/payment-link-guide.md)
 - **SDK quickstart guide** (install → init → register merchant → submit payment → check history): [`sdk/README.md#quick-start`](sdk/README.md#quick-start)
@@ -178,9 +211,15 @@ For interactive contract testing, load the OpenAPI file in Swagger UI or any com
 | Docker Desktop (local network) | https://www.docker.com/products/docker-desktop |
 
 **Minimum Supported Rust Version (MSRV): 1.81.0.**
-The workspace declares `rust-version = "1.81.0"` in `Cargo.toml`. CI enforces
-this via a dedicated MSRV job in `.github/workflows/toolchain-matrix.yml`.
-Any Rust stable release ≥ 1.81.0 will work; earlier versions are not supported.
+The workspace declares `rust-version = "1.81.0"` in `Cargo.toml`, which is the
+single source of truth for the MSRV. CI enforces it via the nightly
+`toolchain-matrix.yml` workflow (`.github/workflows/toolchain-matrix.yml`),
+which builds and tests the workspace against three toolchain legs — **stable**,
+**beta**, and **MSRV** (the `rust-version` value read from `Cargo.toml`, currently
+1.81.0). The MSRV leg fails the build if any workspace member requires a newer
+compiler, preventing accidental adoption of newer language features.
+
+Any Rust stable release ≥ 1.81.0 is supported; earlier versions are not.
 
 Verify:
 
@@ -334,7 +373,7 @@ COVERAGE=1 ./scripts/test.sh
 # → writes lcov.info to the workspace root
 ```
 
-Coverage threshold: **80% line coverage** is enforced in CI. Install `cargo-llvm-cov` once with:
+Coverage thresholds are enforced in CI via Codecov: **80% minimum line coverage for contract code** and **85% minimum line coverage for SDK code**. PRs that drop coverage below these thresholds fail the coverage check. Install `cargo-llvm-cov` once with:
 
 ```bash
 cargo install cargo-llvm-cov --locked
@@ -373,7 +412,7 @@ COVERAGE=1 ./scripts/test.sh
 # lcov data: lcov.info
 ```
 
-CI enforces a minimum **80% line coverage** threshold and uploads both the HTML report and `lcov.info` as build artifacts.
+CI enforces minimum line coverage thresholds through Codecov — **80% for contract code** and **85% for SDK code** — and uploads both the HTML report and `lcov.info` as build artifacts. The Codecov status checks (`patch` and `project`) fail any PR that falls below these thresholds, and uncovered lines are annotated directly in the PR diff view.
 
 Test coverage includes:
 
@@ -1123,6 +1162,27 @@ Merchants can receive real-time payment event notifications in their backend sys
 
 ---
 
+## Dependency Updates
+
+Dependencies are kept current automatically via [Dependabot](https://docs.github.com/en/code-security/dependabot), configured in [`.github/dependabot.yml`](.github/dependabot.yml).
+
+### Covered ecosystems
+
+| Ecosystem | Directory | Schedule |
+|-----------|-----------|----------|
+| `cargo` (Rust workspace, contracts, CLI) | `/` | Monthly |
+| `npm` (SDK) | `/sdk` | Weekly |
+| `npm` (frontend) | `/frontend` | Weekly |
+| `github-actions` (workflows) | `/` | Weekly |
+
+### Policy
+
+- **Schedule:** `npm` and `github-actions` dependencies are checked **weekly**; `cargo` dependencies are checked **monthly** to limit churn in the contract workspace.
+- **Target branch:** every Dependabot PR targets `main`.
+- **Labels:** all Dependabot PRs are automatically labelled `dependencies` so they can be filtered and triaged easily.
+- **Security updates:** Dependabot alerts for vulnerable dependencies create pull requests **immediately**, independent of the regular schedule. These should be reviewed and merged with priority.
+- **Review:** routine version bumps are merged once CI passes; major version bumps and security fixes require maintainer review.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). All contributions are welcome — bug fixes, features, documentation, and tests.
@@ -1159,6 +1219,8 @@ We maintain localized versions of the README to support Spanish and Portuguese r
 
 See [SECURITY.md](SECURITY.md) for responsible disclosure instructions.
 
+Supply-chain security is continuously assessed with the [OpenSSF Scorecard](https://securityscorecards.dev/viewer/?uri=github.com/Gloriachinedu/lumenflow-contracts) workflow (`.github/workflows/scorecard.yml`), which runs weekly and on every push to `main`. Results are published to the GitHub Code Scanning dashboard. The repository targets an OpenSSF Scorecard score of **at least 7/10 before mainnet deployment**.
+
 | Topic | Document |
 |-------|----------|
 | Reporting policy | [SECURITY.md](SECURITY.md) · [`.well-known/security.txt`](.well-known/security.txt) |
@@ -1185,6 +1247,43 @@ All Critical findings will have remediation PRs before mainnet deployment. A re-
 ## License
 
 [MIT](LICENSE) © 2026 LumenFlow Contributors
+
+## License Policy
+
+Dependency licenses and security advisories are enforced automatically. Every pull request runs `cargo deny check` in CI, and any denied license or unresolved security advisory blocks the merge.
+
+### Allowed licenses
+
+The following licenses are permitted for dependencies (see [`deny.toml`](deny.toml)):
+
+- MIT
+- Apache-2.0
+- Apache-2.0 WITH LLVM-exception
+- ISC
+- BSD-2-Clause
+- BSD-3-Clause
+- Unicode-DFS-2016
+- CC0-1.0
+- Zlib
+
+### Requesting an exception
+
+If a dependency uses a license outside this list, it must be explicitly allowed rather than silently accepted:
+
+1. Add the license (or crate) to the `licenses.exceptions` list in [`deny.toml`](deny.toml).
+2. Document the rationale for the exception and an expiry/review date in a comment next to the entry.
+3. Mirror the exception in [`audit.toml`](audit.toml) so the advisory and license policies stay in sync.
+4. Explain the exception in the pull request description so reviewers can evaluate it.
+
+Exceptions without a documented rationale and expiry will be rejected during review.
+
+### Running the check locally
+
+```bash
+make deny
+```
+
+This runs `cargo deny check` against the workspace using the repository's `deny.toml` and `audit.toml` configuration, matching what CI executes on every pull request.
 
 ## Handsoff notes
 

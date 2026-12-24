@@ -5,6 +5,25 @@
 
 # Path-specific owners
 /contracts/ @Gloriachinedu/smart-contract-team
-/scripts/ @Gloriachinedu/devops-team
-/docs/ @Gloriachinedu/documentation-team
 /sdk/ @Gloriachinedu/sdk-team
+/cli/ @Gloriachinedu/cli-team
+/frontend/ @Gloriachinedu/frontend-team
+/infra/terraform/ @Gloriachinedu/devops-team
+/docs/ @Gloriachinedu/documentation-team
+/monitoring/ @Gloriachinedu/devops-team
+/scripts/ @Gloriachinedu/devops-team
+
+# PII-tagged files (see docs/data-classification.md)
+# Every source file tagged with `// DATA: PII - see docs/data-classification.md`
+# must have an explicit reviewer entry below so the CI lint check can verify
+# CODEOWNERS coverage.
+/sdk/src/security/ @Gloriachinedu/sdk-team
+/frontend/payment-history.js @Gloriachinedu/frontend-team
+/frontend/receipt.js @Gloriachinedu/frontend-team
+/webhook/webhook-server.js @Gloriachinedu/devops-team
+
+# Security-sensitive paths
+/.github/ @Gloriachinedu/devops-team
+/.github/workflows/ @Gloriachinedu/devops-team
+/SECURITY.md @Gloriachinedu/devops-team
+/.well-known/ @Gloriachinedu/devops-team
