@@ -1,12 +1,9 @@
 /**
-feat/stellar-address-validation
  * LumenFlow Shared Utilities
  * Common validation and helper functions for LumenFlow frontend applications
  */
 
 /**
-}
-
  * Validates a Stellar public key (G-address)
  * Stellar public keys are 56 characters long, start with 'G',
  * and use base32 encoding with a checksum.
@@ -211,6 +208,13 @@ export function statusBadgeHtml(status) {
 // ── Formatting helpers ────────────────────────────────────────────────────────
 
 /**
+ * Locales explicitly supported by LumenFlow's formatting helpers (issue #1685).
+ * Tests should pass one of these explicitly rather than relying on the host
+ * system locale.
+ */
+export const SUPPORTED_LOCALES = ['en', 'es', 'pt'];
+
+/**
  * Formats a raw integer amount (e.g. stroops) into a human-readable string
  * with the token symbol appended.
  *
@@ -220,29 +224,32 @@ export function statusBadgeHtml(status) {
  * @param {number}               decimals - Decimal precision (default 7 for XLM).
  * @param {string}               [symbol] - Token symbol to append (e.g. 'XLM').
  *                                          When omitted no symbol is appended.
+ * @param {string}               [locale] - Explicit BCP 47 locale (e.g. 'en', 'es', 'pt').
+ *                                          Defaults to the host locale when omitted.
  * @returns {string}  e.g. '1,234.5670000 XLM'
  */
-export function formatAmount(amount, decimals = 7, symbol) {
+export function formatAmount(amount, decimals = 7, symbol, locale) {
   const value = Number(amount) / Math.pow(10, decimals);
   const formatted = formatNumber(value, {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
-  });
+  }, locale);
   return symbol ? `${formatted} ${symbol}` : formatted;
 }
 
 /**
- * Formats a Unix timestamp (seconds) into a locale-aware date/time string
- * using the user's browser locale and local timezone.
+ * Formats a Unix timestamp (seconds) into a locale-aware date/time string.
  *
  * Satisfies issue #555: Intl.DateTimeFormat with the user's browser locale.
  * Timestamps are stored as UTC Unix seconds; display timezone is local.
  *
  * @param {bigint|number|string} timestamp - Unix seconds (UTC).
+ * @param {string}               [locale]  - Explicit BCP 47 locale (e.g. 'en', 'es', 'pt').
+ *                                           Defaults to the host locale when omitted.
  * @returns {string}
  */
-export function formatDate(timestamp) {
-  return new Intl.DateTimeFormat(undefined, {
+export function formatDate(timestamp, locale) {
+  return new Intl.DateTimeFormat(locale, {
     year:   'numeric',
     month:  'short',
     day:    'numeric',
@@ -253,19 +260,49 @@ export function formatDate(timestamp) {
 }
 
 /**
- * Formats a numeric value using the user's browser locale.
+ * Formats a numeric value using the given locale (or the host locale when
+ * omitted).
  *
  * Satisfies issue #555: Intl.NumberFormat with the user's browser locale.
  *
  * @param {number}  value   - The number to format.
  * @param {Intl.NumberFormatOptions} [options] - Optional Intl.NumberFormat options.
+ * @param {string}  [locale] - Explicit BCP 47 locale (e.g. 'en', 'es', 'pt').
+ *                             Defaults to the host locale when omitted.
  * @returns {string}
  */
-export function formatNumber(value, options = {}) {
-  return new Intl.NumberFormat(undefined, options).format(value);
+export function formatNumber(value, options = {}, locale) {
+  return new Intl.NumberFormat(locale, options).format(value);
 }
 
 // ── Token metadata ────────────────────────────────────────────────────────────
+
+/**
+ * USDC (Stellar) SAC contract addresses, verified per network (issue #1576).
+ * USDC is the first supported non-native token in LumenFlow.
+ *
+ * - mainnet: Circle-issued USDC Stellar Asset Contract on the public network.
+ * - testnet: Circle-issued USDC Stellar Asset Contract on the test network.
+ *
+ * Both assets use 6 decimal places (1 USDC = 1,000,000 base units).
+ */
+export const USDC_ADDRESSES = {
+  mainnet: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
+  testnet: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+};
+
+/** Decimal precision for USDC on Stellar (6). */
+export const USDC_DECIMALS = 6;
+
+/**
+ * Returns the USDC SAC address for the given network.
+ * Falls back to the testnet address for unrecognised networks.
+ * @param {string} [network=NETWORK] - 'mainnet' or 'testnet'.
+ * @returns {string}
+ */
+export function getUsdcAddress(network = NETWORK) {
+  return USDC_ADDRESSES[network] || USDC_ADDRESSES.testnet;
+}
 
 /**
  * Registry of known token contract IDs mapped to display metadata.
@@ -275,10 +312,10 @@ export function formatNumber(value, options = {}) {
 export const TOKEN_METADATA = {
   // Native XLM (stroop-based, 7 decimal places)
   native: { symbol: 'XLM', decimals: 7, name: 'Stellar Lumens' },
-  // USDC on Stellar testnet (Circle)
-  CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC: { symbol: 'USDC', decimals: 6, name: 'USD Coin' },
-  // USDC on Stellar mainnet (Circle)
-  CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75: { symbol: 'USDC', decimals: 6, name: 'USD Coin' },
+  // USDC on Stellar testnet (Circle) — 6 decimal places
+  [USDC_ADDRESSES.testnet]: { symbol: 'USDC', decimals: USDC_DECIMALS, name: 'USD Coin' },
+  // USDC on Stellar mainnet (Circle) — 6 decimal places
+  [USDC_ADDRESSES.mainnet]: { symbol: 'USDC', decimals: USDC_DECIMALS, name: 'USD Coin' },
   // Generic fallback is handled in getTokenMetadata()
 };
 
@@ -303,16 +340,39 @@ export function getTokenMetadata(tokenId) {
  * Examples: '5.00 USDC', '5.0000000 XLM', '1.2345678 TOKEN'
  * @param {bigint|number|string} amount - Raw integer amount.
  * @param {string} tokenId - Contract/asset ID or 'native'.
+ * @param {string} [locale] - Explicit BCP 47 locale (e.g. 'en', 'es', 'pt').
+ *                            Defaults to the host locale when omitted.
  * @returns {string}
  */
-export function formatTokenAmount(amount, tokenId) {
+export function formatTokenAmount(amount, tokenId, locale) {
   const { symbol, decimals } = getTokenMetadata(tokenId);
   const value = Number(amount) / Math.pow(10, decimals);
   const formatted = formatNumber(value, {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
-  });
+  }, locale);
   return `${formatted} ${symbol}`;
+}
+
+/**
+ * Returns true when the given token ID is USDC (mainnet or testnet SAC).
+ * @param {string} tokenId - Contract/asset ID or 'native'.
+ * @returns {boolean}
+ */
+export function isUsdc(tokenId) {
+  return tokenId === USDC_ADDRESSES.mainnet || tokenId === USDC_ADDRESSES.testnet;
+}
+
+/**
+ * Formats a raw USDC amount (6 decimals) with the 'USDC' symbol.
+ * Convenience wrapper used by the dashboard and UI (issue #1576).
+ * @param {bigint|number|string} amount - Raw integer amount in USDC base units.
+ * @param {string} [locale] - Explicit BCP 47 locale (e.g. 'en', 'es', 'pt').
+ *                            Defaults to the host locale when omitted.
+ * @returns {string} e.g. '5.000000 USDC'
+ */
+export function formatUsdcAmount(amount, locale) {
+  return formatTokenAmount(amount, getUsdcAddress(), locale);
 }
 
 /**
@@ -331,9 +391,11 @@ const XLM_RATES = {
  * Uses the user's browser locale for number formatting (issue #555).
  * @param {bigint|number|string} amount - Raw integer amount in token's smallest unit.
  * @param {string} tokenId - Contract/asset ID or 'native'.
+ * @param {string} [locale] - Explicit BCP 47 locale (e.g. 'en', 'es', 'pt').
+ *                            Defaults to the host locale when omitted.
  * @returns {string} Formatted XLM string, e.g. '40.0000000 XLM'
  */
-export function convertToXlm(amount, tokenId) {
+export function convertToXlm(amount, tokenId, locale) {
   const { symbol, decimals } = getTokenMetadata(tokenId);
   const humanAmount = Number(amount) / Math.pow(10, decimals);
   const rate = XLM_RATES[symbol] ?? 1;
@@ -341,7 +403,7 @@ export function convertToXlm(amount, tokenId) {
   const formatted = formatNumber(xlmAmount, {
     minimumFractionDigits: 7,
     maximumFractionDigits: 7,
-  });
+  }, locale);
   return `${formatted} XLM`;
 }
 

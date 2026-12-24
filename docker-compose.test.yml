@@ -30,6 +30,10 @@ services:
     command: --local --enable-soroban-rpc
     ports:
       - "8000:8000"
+    environment:
+      STELLAR_HORIZON_URL: "http://localhost:8000"
+      STELLAR_RPC_URL: "http://localhost:8000/soroban/rpc"
+      NETWORK_PASSPHRASE: "Standalone Network ; February 2017"
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
       interval: 5s
@@ -61,11 +65,58 @@ services:
       - "8080:8080"
     environment:
       PORT: "8080"
+      API_URL: "http://localhost:8080"
+      STELLAR_RPC_URL: "http://stellar:8000/soroban/rpc"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/health"]
       interval: 5s
       timeout: 5s
       retries: 10
+    depends_on:
+      stellar:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # SDK webhook relay
+  #
+  # Runs the SDK webhook relay (./sdk) so the webhook integration test can
+  # fire a contract event, route it through the relay, and verify delivery
+  # (including HMAC signature and retry/dead-letter behaviour) to a test
+  # HTTP endpoint.
+  #
+  # Environment:
+  #   PORT                          – port the relay listens on (default 8090)
+  #   WEBHOOK_DOWNSTREAM_URL        – test endpoint that receives deliveries
+  #   LUMENFLOW_WEBHOOK_SECRET      – shared secret used for HMAC signing
+  #   WEBHOOK_RETRY_MAX_ATTEMPTS    – retries before dead-lettering (5)
+  #   WEBHOOK_RETRY_BACKOFF_MS      – initial backoff delay in ms
+  #   WEBHOOK_RETRY_MAX_BACKOFF_MS  – maximum backoff delay in ms
+  # ---------------------------------------------------------------------------
+  webhook-relay:
+    image: node:20-alpine
+    working_dir: /app
+    volumes:
+      - ./sdk:/app
+    command: >
+      sh -c "npm install --silent && npm run build --if-present && node dist/webhookRelay.js"
+    ports:
+      - "8090:8090"
+    environment:
+      PORT: "8090"
+      WEBHOOK_DOWNSTREAM_URL: "http://mock-contract:8080/webhook"
+      LUMENFLOW_WEBHOOK_SECRET: "test-webhook-secret"
+      WEBHOOK_RETRY_MAX_ATTEMPTS: "5"
+      WEBHOOK_RETRY_BACKOFF_MS: "200"
+      WEBHOOK_RETRY_MAX_BACKOFF_MS: "2000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8090/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    depends_on:
+      mock-contract:
+        condition: service_healthy
 
   # ---------------------------------------------------------------------------
   # Frontend static file server
@@ -78,6 +129,10 @@ services:
     command: npx serve . -p 3000 --no-clipboard
     ports:
       - "3000:3000"
+    environment:
+      STELLAR_HORIZON_URL: "http://localhost:8000"
+      STELLAR_RPC_URL: "http://localhost:8000/soroban/rpc"
+      API_URL: "http://localhost:8080"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3000"]
       interval: 5s
@@ -88,3 +143,68 @@ services:
         condition: service_healthy
       mock-contract:
         condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # Contract deployment / setup
+  #
+  # Deploys the LumenFlow Soroban contract to the local Stellar node and writes
+  # the resulting contract ID to a shared volume consumed by the test runner.
+  # ---------------------------------------------------------------------------
+  setup:
+    image: node:20-alpine
+    working_dir: /app
+    volumes:
+      - ./:/app
+      - shared-contract:/shared
+    environment:
+      STELLAR_HORIZON_URL: "http://stellar:8000"
+      STELLAR_RPC_URL: "http://stellar:8000/soroban/rpc"
+      CONTRACT_ID_FILE: "/shared/contract-id.txt"
+    command: >
+      sh -c "npm install --silent && node scripts/deploy-contract.js"
+    healthcheck:
+      test: ["CMD", "test", "-f", "/shared/contract-id.txt"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    depends_on:
+      stellar:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # Playwright E2E test runner
+  #
+  # Starts only after the setup service has exited successfully and the
+  # frontend / mock-contract services report healthy.
+  # ---------------------------------------------------------------------------
+  test:
+    image: mcr.microsoft.com/playwright:v1.44.0-jammy
+    working_dir: /app
+    volumes:
+      - ./:/app
+      - shared-contract:/shared
+    environment:
+      STELLAR_HORIZON_URL: "http://stellar:8000"
+      STELLAR_RPC_URL: "http://stellar:8000/soroban/rpc"
+      CONTRACT_ID_FILE: "/shared/contract-id.txt"
+      FRONTEND_URL: "http://frontend:3000"
+      MOCK_CONTRACT_URL: "http://mock-contract:8080"
+    command: >
+      sh -c "npm --prefix tests install --silent && npm --prefix tests test:e2e"
+    healthcheck:
+      test: ["CMD", "test", "-f", "/shared/contract-id.txt"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      frontend:
+        condition: service_healthy
+      mock-contract:
+        condition: service_healthy
+
+volumes:
+  shared-contract:

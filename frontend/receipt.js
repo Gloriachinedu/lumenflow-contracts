@@ -1,3 +1,4 @@
+// DATA: PII - see docs/data-classification.md
 // ── Routing ──────────────────────────────────────────────────────────────────
 // Supports both:
 //   /receipt/ORDER_001          (path-based, requires server routing)
@@ -233,7 +234,44 @@ async function fetchPayment(orderId) {
       ? { name: payment.merchant_address, verified: false }
       : scValToNative(mResult.result.retval);
 
-    return { payment, merchant, refunds: [] };
+    // Payer-facing summary (issue #1629).  The payer address is used only
+    // transiently as a contract argument and is never rendered.
+    const payerSummary = await fetchPayerSummary(server, contract, rawPayment.payer);
+
+    return { payment, merchant, refunds: [], payerSummary };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch the payer's aggregated payment stats via `get_payer_payment_summary`.
+ * Public read — no auth required.  Returns null if unavailable.
+ *
+ * @param {object} server   - SorobanRpc.Server instance
+ * @param {object} contract - Contract instance
+ * @param {string} payer    - payer address
+ * @returns {Promise<{ total_paid, total_refunded, total_pending, payment_count }|null>}
+ */
+async function fetchPayerSummary(server, contract, payer) {
+  if (!payer) return null;
+  try {
+    const { SorobanRpc, nativeToScVal, scValToNative } =
+      await import('https://cdn.jsdelivr.net/npm/@stellar/stellar-sdk@12/+esm');
+
+    const payerArg = nativeToScVal(payer, { type: 'address' });
+    const result = await server.simulateTransaction(
+      contract.call('get_payer_payment_summary', payerArg)
+    );
+    if (SorobanRpc.Api.isSimulationError(result)) return null;
+
+    const raw = scValToNative(result.result.retval);
+    return {
+      total_paid:     raw.total_paid,
+      total_refunded: raw.total_refunded,
+      total_pending:  raw.total_pending,
+      payment_count:  raw.payment_count,
+    };
   } catch {
     return null;
   }
@@ -254,6 +292,12 @@ function getDemoData(orderId) {
       paid_at:          BigInt(Math.floor(Date.now() / 1000) - 3600),
     },
     merchant: { name: 'Demo Store', verified: true },
+    payerSummary: {
+      total_paid:     50000000n,
+      total_refunded: 5000000n,
+      total_pending:  10000000n,
+      payment_count:  1,
+    },
     refunds: [
       {
         refund_id:   'REFUND_001',
@@ -284,7 +328,23 @@ function getDemoData(orderId) {
 
 // ── Render ────────────────────────────────────────────────────────────────────
 
-function renderReceipt({ payment, merchant, refunds }) {
+function renderPayerSummary(summary) {
+  const section = document.getElementById('payer-summary-section');
+  if (!section) return;
+  if (!summary) {
+    section.style.display = 'none';
+    return;
+  }
+
+  document.getElementById('payer-total-paid').textContent     = formatAmount(summary.total_paid) + ' XLM';
+  document.getElementById('payer-total-refunded').textContent = formatAmount(summary.total_refunded) + ' XLM';
+  document.getElementById('payer-total-pending').textContent  = formatAmount(summary.total_pending) + ' XLM';
+  document.getElementById('payer-payment-count').textContent  = String(summary.payment_count ?? 0);
+
+  section.style.display = 'block';
+}
+
+function renderReceipt({ payment, merchant, refunds, payerSummary }) {
   document.getElementById('field-order-id').textContent      = payment.order_id;
   document.getElementById('field-merchant-name').textContent = merchant.name || payment.merchant_address;
   document.getElementById('field-amount').textContent        = formatAmount(payment.amount) + ' XLM';
@@ -358,6 +418,10 @@ function renderReceipt({ payment, merchant, refunds }) {
     document.getElementById('refunds-section').style.display = 'block';
   }
 
+  renderPayerSummary(payerSummary);
+
+  renderVerificationQr(payment.order_id);
+
   document.getElementById('receipt-content').style.display = 'block';
 }
 
@@ -369,6 +433,72 @@ function copyLink() {
       }
     })
     .catch(() => prompt('Copy this link:', window.location.href));
+}
+
+// ── Verification QR code (issue #1665) ────────────────────────────────────────
+// Generated client-side with a pure-JS library (no server round-trip).
+// Encodes: https://lumenflow.app/receipt?order_id=X
+
+const QR_VERIFY_BASE_URL = 'https://lumenflow.app/receipt';
+
+/**
+ * Builds the verification URL encoded in the receipt QR code.
+ * @param {string} orderId
+ * @returns {string}
+ */
+function buildVerificationUrl(orderId) {
+  return `${QR_VERIFY_BASE_URL}?order_id=${encodeURIComponent(orderId)}`;
+}
+
+/**
+ * Renders the verification QR code into the receipt page.
+ * The QR image carries alt text containing the encoded URL for accessibility,
+ * and is visible in print via the print stylesheet.
+ *
+ * @param {string} orderId
+ */
+async function renderVerificationQr(orderId) {
+  const container = document.getElementById('verification-qr');
+  if (!container) return;
+
+  const url = buildVerificationUrl(orderId);
+  container.textContent = '';
+
+  try {
+    const QRCode = await import('https://cdn.jsdelivr.net/npm/qrcode@1.5.3/+esm');
+    const dataUrl = await QRCode.toDataURL(url, {
+      width: 220,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+    });
+
+    const img = document.createElement('img');
+    img.src = dataUrl;
+    img.alt = `Payment verification QR code: ${url}`;
+    img.width = 220;
+    img.height = 220;
+    img.className = 'verification-qr-img';
+    container.appendChild(img);
+
+    const downloadBtn = document.createElement('button');
+    downloadBtn.type = 'button';
+    downloadBtn.className = 'btn btn-secondary qr-download-btn';
+    downloadBtn.textContent = 'Download QR (PNG)';
+    downloadBtn.addEventListener('click', () => {
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.download = `receipt-qr-${orderId}.png`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    });
+    container.appendChild(downloadBtn);
+
+    container.style.display = 'block';
+  } catch {
+    // QR generation is non-critical; hide the section if the library fails.
+    container.style.display = 'none';
+  }
 }
 
 // ── Bootstrap ─────────────────────────────────────────────────────────────────

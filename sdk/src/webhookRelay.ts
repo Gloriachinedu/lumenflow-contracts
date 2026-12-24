@@ -31,6 +31,8 @@ Looking at this task, I need to add structured logging to `webhookRelay.ts`. The
  */
 
 import { redactLogFields } from './logRedaction';
+import { redactSecrets } from './security/logRedaction';
+import { encryptPiiFields, minimizeWebhookPayload } from './dataEncryption';
 
 export interface RelayEvent {
   /** Horizon paging token — the preferred idempotency key. */
@@ -171,6 +173,12 @@ export interface WebhookRelayOptions {
   logLevel?: LogLevel;
   /** Custom log sink — override in tests to capture entries. */
   logSink?: LogSink;
+  /**
+   * Merchant public key (PEM / base64 SPKI) used to encrypt PII fields
+   * (payer address, memo) in outbound webhook payloads. When omitted, payloads
+   * are delivered unencrypted for backward compatibility.
+   */
+  merchantPublicKey?: string;
 }
 
 export class WebhookDeliveryError extends Error {
@@ -214,7 +222,8 @@ export function generateCorrelationId(): string {
 
 /** Default sink: writes a single JSON line per entry to `console`. */
 function defaultLogSink(entry: RelayLogEntry): void {
-  const line = JSON.stringify(entry);
+  // Defense in depth: redact again at the sink so no caller can bypass it.
+  const line = JSON.stringify(redactSecrets(entry));
   switch (entry.level) {
     case 'error':
       console.error(line);
@@ -239,6 +248,92 @@ export interface RelayOutcome {
   attempts: number;
 }
 
+/** Maximum replay window accepted by the replay endpoint (72 hours). */
+export const MAX_REPLAY_WINDOW_MS = 72 * 60 * 60 * 1000;
+
+/** Options for {@link replayWebhooks}. */
+export interface ReplayWebhooksOptions {
+  /** Base URL of the relay API, e.g. `https://api.lumenflow.example`. */
+  baseUrl: string;
+  /** Merchant API key, sent as the `x-api-key` header. */
+  apiKey: string;
+  /** Start of the replay window (inclusive). */
+  from: Date | string | number;
+  /** End of the replay window (inclusive). */
+  to: Date | string | number;
+  /** Injectable fetch implementation — override in tests. */
+  fetch?: typeof fetch;
+  /** Extra headers to send with the request. */
+  headers?: Record<string, string>;
+}
+
+/** Parsed summary returned by `POST /webhooks/replay`. */
+export interface ReplayWebhooksResponse {
+  /** Number of events replayed. */
+  replayed: number;
+  /** Number of events skipped because they were already delivered. */
+  duplicates: number;
+  /** Number of events that failed to deliver. */
+  failed: number;
+  /** Echo of the requested window start (ISO-8601). */
+  from: string;
+  /** Echo of the requested window end (ISO-8601). */
+  to: string;
+  [field: string]: unknown;
+}
+
+function toTimestampMs(value: Date | string | number): number {
+  if (value instanceof Date) {
+    return value.getTime();
+  }
+  if (typeof value === 'number') {
+    return value;
+  }
+  return Date.parse(value);
+}
+
+/**
+ * Trigger a replay of missed webhook deliveries for a merchant.
+ *
+ * Calls `POST /webhooks/replay?from=...&to=...` with the merchant API key.
+ * The replay window is validated client-side to be at most 72 hours.
+ *
+ * @throws {RangeError} when the window is invalid or exceeds 72 hours.
+ * @throws {Error} when the endpoint responds with a non-2xx status.
+ */
+export async function replayWebhooks(options: ReplayWebhooksOptions): Promise<ReplayWebhooksResponse> {
+  const fromMs = toTimestampMs(options.from);
+  const toMs = toTimestampMs(options.to);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) {
+    throw new RangeError('replay window bounds must be valid timestamps');
+  }
+  if (toMs < fromMs) {
+    throw new RangeError('replay window end must not precede start');
+  }
+  if (toMs - fromMs > MAX_REPLAY_WINDOW_MS) {
+    throw new RangeError('replay window must not exceed 72 hours');
+  }
+
+  const fetchImpl = options.fetch ?? fetch;
+  const base = options.baseUrl.replace(/\/+$/, '');
+  const url = `${base}/webhooks/replay?from=${encodeURIComponent(new Date(fromMs).toISOString())}&to=${encodeURIComponent(new Date(toMs).toISOString())}`;
+
+  const response = await fetchImpl(url, {
+    method: 'POST',
+    headers: {
+      'x-api-key': options.apiKey,
+      accept: 'application/json',
+      ...options.headers,
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(`webhook replay request failed with status ${response.status}`);
+  }
+
+  return (await response.json()) as ReplayWebhooksResponse;
+}
+
 export class WebhookRelay {
   private readonly deliver: DeliveryFn;
   private readonly store: DedupeStore;
@@ -249,6 +344,7 @@ export class WebhookRelay {
   private readonly correlationId: string;
   private readonly logLevel: LogLevel;
   private readonly logSink: LogSink;
+  private readonly merchantPublicKey?: string;
 
   constructor(options: WebhookRelayOptions) {
     this.deliver = options.deliver;
@@ -260,6 +356,20 @@ export class WebhookRelay {
     this.correlationId = options.correlationId ?? generateCorrelationId();
     this.logLevel = options.logLevel ?? 'info';
     this.logSink = options.logSink ?? defaultLogSink;
+    this.merchantPublicKey = options.merchantPublicKey;
+  }
+
+  /**
+   * Build the payload actually delivered downstream: fields irrelevant to the
+   * event type are removed via field minimization, and PII fields are encrypted
+   * with the merchant public key when one is configured.
+   */
+  private buildPayload(event: RelayEvent): RelayEvent {
+    const minimized = minimizeWebhookPayload(event);
+    if (!this.merchantPublicKey) {
+      return minimized;
+    }
+    return encryptPiiFields(minimized, this.merchantPublicKey);
   }
 
   /** The correlation id used for every log line emitted by this relay. */
@@ -277,14 +387,14 @@ export class WebhookRelay {
     if (LOG_LEVEL_RANK[level] < LOG_LEVEL_RANK[this.logLevel]) {
       return;
     }
-    const redacted = redactLogFields(fields) as Record<string, unknown>;
-    const entry: RelayLogEntry = {
+    const redacted = redactSecrets(fields) as Record<string, unknown>;
+    const entry: RelayLogEntry = redactSecrets({
       level,
       correlationId: this.correlationId,
       operation,
       duration_ms: durationMs,
       ...redacted,
-    };
+    }) as RelayLogEntry;
     try {
       this.logSink(entry);
     } catch {
@@ -323,7 +433,7 @@ export class WebhookRelay {
       let response: DeliveryResponse | undefined;
       let threw = false;
       try {
-        response = await this.deliver(this.withCsrf(event));
+        response = await this.deliver(this.withCsrf(this.buildPayload(event)));
       } catch {
         threw = true;
       }
@@ -340,9 +450,39 @@ export class WebhookRelay {
         return { status: 'delivered', key, attempts: attempt };
       }
 
-      lastStatus = response?.status;
-      const retryable = threw || (lastStatus !== undefined && isRetryableStatus(lastStatus));
-      const isLast = attempt === this.maxAttempts;
+        let lastStatus: number | undefined;
+        for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
+          let response: DeliveryResponse | undefined;
+          let threw = false;
+          let thrownError: unknown;
+          try {
+            response = await tracer.startActiveSpan('webhook.deliver', async (deliverSpan) => {
+              deliverSpan.setAttribute('webhook.attempt', attempt);
+              try {
+                const result = await this.deliver(event);
+                deliverSpan.setAttribute('http.status_code', result.status);
+                if (result.status < 200 || result.status >= 300) {
+                  deliverSpan.setStatus({
+                    code: SpanStatusCode.ERROR,
+                    message: `HTTP ${result.status}`,
+                  });
+                }
+                return result;
+              } catch (err) {
+                deliverSpan.recordException(err as Error);
+                deliverSpan.setStatus({
+                  code: SpanStatusCode.ERROR,
+                  message: err instanceof Error ? err.message : String(err),
+                });
+                throw err;
+              } finally {
+                deliverSpan.end();
+              }
+            });
+          } catch (err) {
+            threw = true;
+            thrownError = err;
+          }
 
       if (!retryable) {
         this.log('error', 'relay', Date.now() - startedAt, {
@@ -372,9 +512,14 @@ export class WebhookRelay {
         throw new WebhookDeliveryError(
           `webhook delivery for event ${key} exhausted ${this.maxAttempts} attempts`,
           event,
-          attempt,
+          this.maxAttempts,
           lastStatus,
         );
+        span.recordException(error);
+        span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+        throw error;
+      } finally {
+        span.end();
       }
 
       const backoff = Math.min(this.baseDelayMs * 2 ** (attempt - 1), this.maxDelayMs);
@@ -401,6 +546,15 @@ export class WebhookRelay {
   }
 
   /**
+   * Trigger a replay of missed deliveries via the relay API. Delegates to
+   * {@link replayWebhooks}; the relay's own dedupe store is not consulted —
+   * the server deduplicates against already-delivered event IDs.
+   */
+  async replay(options: ReplayWebhooksOptions): Promise<ReplayWebhooksResponse> {
+    return replayWebhooks(options);
+  }
+
+  /**
    * Relay a batch of events in order, stopping at the first hard failure so the
    * caller can persist the cursor up to the last delivered event and resume.
    */
@@ -409,7 +563,7 @@ export class WebhookRelay {
     const outcomes: RelayOutcome[] = [];
     try {
       for (const event of events) {
-        outcomes.push(await this.relay(event));
+        outcomes.push(await this.relay(this.buildPayload(event)));
       }
       this.log('info', 'relayBatch', Date.now() - startedAt, {
         status: 'completed',

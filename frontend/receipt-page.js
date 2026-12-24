@@ -1,6 +1,7 @@
   import { CONTRACT_ID, RPC_URL, formatAmount, formatDate, renderModeBanner, formatTokenAmount, convertToXlm, getTokenMetadata, copyButtonHtml, initCopyButtons } from './lumenflow-shared.js';
   import { validateOrderId } from './validation.js';
   import { receiptCache } from './receipt-cache.js';
+  import QRCode from 'https://cdn.jsdelivr.net/npm/qrcode@1.5.3/+esm';
 
   // ── Routing ────────────────────────────────────────────────────────────────
   // Supports both:
@@ -74,11 +75,111 @@
   // ── Status badge (local to receipt page) ──────────────────────────────────
   function statusBadge(status) {
     const map = {
+      Pending:           { label: '⏳ Pending',           cls: 'badge-pending'   },
       Completed:         { label: '✔ Completed',          cls: 'badge-completed' },
+      Failed:            { label: '✗ Failed',             cls: 'badge-failed'    },
       PartiallyRefunded: { label: '↩ Partially Refunded', cls: 'badge-partial'   },
       FullyRefunded:     { label: '↩ Fully Refunded',     cls: 'badge-refunded'  },
     };
     return map[status] || { label: status || 'Unknown', cls: 'badge-unknown' };
+  }
+
+  // ── Live status polling ────────────────────────────────────────────────────
+  const POLL_INTERVAL_MS = 5000;
+  const TERMINAL_STATUSES = new Set(['Completed', 'Failed']);
+
+  const pollState = {
+    orderId: null,
+    status: null,
+    timerId: null,
+    active: false,
+    visibilityHandler: null,
+  };
+
+  function announceStatus(status) {
+    const announcer = document.getElementById('status-announcer');
+    if (announcer) announcer.textContent = `Payment status updated to ${status}`;
+  }
+
+  function applyStatusUpdate(status) {
+    const { label, cls } = statusBadge(status);
+    const badge = document.getElementById('status-badge');
+    if (badge) {
+      badge.textContent = label;
+      badge.className = 'badge ' + cls;
+    }
+    announceStatus(status);
+  }
+
+  function stopPolling() {
+    if (pollState.timerId !== null) {
+      clearTimeout(pollState.timerId);
+      pollState.timerId = null;
+    }
+    pollState.active = false;
+  }
+
+  function teardownPolling() {
+    stopPolling();
+    if (pollState.visibilityHandler) {
+      document.removeEventListener('visibilitychange', pollState.visibilityHandler);
+      pollState.visibilityHandler = null;
+    }
+    pollState.orderId = null;
+  }
+
+  async function pollOnce() {
+    if (!pollState.active || !pollState.orderId) return;
+    if (document.hidden) return;
+
+    const orderId = pollState.orderId;
+    let fresh = null;
+    try {
+      fresh = await fetchPayment(orderId);
+    } catch {
+      fresh = null;
+    }
+
+    // Bail out if polling was stopped while the request was in flight.
+    if (!pollState.active || pollState.orderId !== orderId) return;
+
+    const newStatus = fresh && fresh.payment ? fresh.payment.status : null;
+    if (newStatus && newStatus !== pollState.status) {
+      pollState.status = newStatus;
+      applyStatusUpdate(newStatus);
+    }
+
+    if (newStatus && TERMINAL_STATUSES.has(newStatus)) {
+      stopPolling();
+      return;
+    }
+
+    if (pollState.active && !document.hidden) {
+      pollState.timerId = setTimeout(pollOnce, POLL_INTERVAL_MS);
+    }
+  }
+
+  function startPolling(orderId) {
+    teardownPolling();
+    pollState.orderId = orderId;
+    pollState.status = 'Pending';
+    pollState.active = true;
+
+    pollState.visibilityHandler = () => {
+      if (document.hidden) {
+        stopPolling();
+      } else if (pollState.active && pollState.orderId) {
+        stopPolling();
+        pollState.active = true;
+        pollOnce();
+      }
+    };
+    document.addEventListener('visibilitychange', pollState.visibilityHandler);
+
+    window.addEventListener('pagehide', teardownPolling, { once: true });
+    window.addEventListener('unload', teardownPolling, { once: true });
+
+    pollState.timerId = setTimeout(pollOnce, POLL_INTERVAL_MS);
   }
 
   async function fetchPayment(orderId) {
@@ -163,9 +264,79 @@
     };
   }
 
+  // ── Verification QR code ───────────────────────────────────────────────────
+
+  function buildVerificationUrl(orderId) {
+    return `https://lumenflow.app/receipt?order_id=${encodeURIComponent(orderId)}`;
+  }
+
+  /**
+   * Renders a client-side QR code encoding the verification URL into the
+   * receipt's QR container, sets accessible alt text, and wires the PNG
+   * download button. Works for both demo and live-contract render paths.
+   */
+  async function renderVerificationQr(orderId) {
+    const container = document.getElementById('qr-code-container');
+    if (!container) return;
+
+    const url = buildVerificationUrl(orderId);
+    container.innerHTML = '';
+
+    const canvas = document.createElement('canvas');
+    canvas.className = 'qr-canvas';
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', url);
+    container.appendChild(canvas);
+
+    try {
+      await QRCode.toCanvas(canvas, url, { width: 200, margin: 1 });
+    } catch {
+      // Fallback: render as an <img> with alt text so the URL is still exposed.
+      const img = document.createElement('img');
+      img.className = 'qr-canvas';
+      img.alt = url;
+      img.src = await QRCode.toDataURL(url, { width: 200, margin: 1 });
+      container.innerHTML = '';
+      container.appendChild(img);
+    }
+
+    const downloadBtn = document.getElementById('qr-download-btn');
+    if (downloadBtn) {
+      downloadBtn.onclick = () => {
+        const source = container.querySelector('canvas') || container.querySelector('img');
+        if (!source) return;
+        const filename = `lumenflow-receipt-${orderId}.png`;
+        const triggerDownload = (href) => {
+          const a = document.createElement('a');
+          a.href = href;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        };
+
+        if (source.tagName === 'CANVAS') {
+          if (typeof source.toBlob === 'function') {
+            source.toBlob((blob) => {
+              if (!blob) return;
+              const objectUrl = URL.createObjectURL(blob);
+              triggerDownload(objectUrl);
+              setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+            }, 'image/png');
+          } else {
+            triggerDownload(source.toDataURL('image/png'));
+          }
+        } else {
+          triggerDownload(source.src);
+        }
+      };
+    }
+  }
+
   // ── Render ─────────────────────────────────────────────────────────────────
 
   function renderReceipt({ payment, merchant, refunds }) {
+    renderVerificationQr(payment.order_id);
     const orderIdEl = document.getElementById('field-order-id');
     orderIdEl.innerHTML = `<code>${escapeHtml(payment.order_id)}</code>${copyButtonHtml(payment.order_id, 'Copy order ID')}`;
 
@@ -428,5 +599,8 @@
       document.getElementById('not-found').style.display = 'block';
     } else {
       renderReceipt(data);
+      if (data.payment && data.payment.status === 'Pending') {
+        startPolling(orderId);
+      }
     }
   })();

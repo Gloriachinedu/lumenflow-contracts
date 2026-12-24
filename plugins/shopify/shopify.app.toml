@@ -1,0 +1,116 @@
+# Shopify app configuration for LumenFlow Payments
+# See docs/ecommerce-integration.md for full setup and deployment instructions.
+#
+# Required environment variables:
+#   SHOPIFY_API_KEY          - Shopify app client ID (from Partner Dashboard)
+#   SHOPIFY_API_SECRET       - Shopify app client secret (from Partner Dashboard)
+#   SHOPIFY_SCOPES           - Comma-separated OAuth scopes (defaults to the scopes below)
+#   SHOPIFY_HOST             - Public HTTPS host of this app (e.g. https://payments.lumenflow.io)
+#   LUMENFLOW_API_KEY        - LumenFlow merchant API key used to create/verify payments
+#   LUMENFLOW_WEBHOOK_SECRET - Shared secret used to verify LumenFlow webhook signatures
+#   LUMENFLOW_CONTRACT_ID    - LumenFlow payment contract ID for this merchant
+#   LUMENFLOW_RPC_URL        - LumenFlow RPC endpoint used to confirm on-chain payments
+
+name = "LumenFlow Payments"
+client_id = "${SHOPIFY_API_KEY}"
+handle = "lumenflow-payments"
+application_url = "${SHOPIFY_HOST}"
+embedded = true
+
+[access_scopes]
+# write_orders / read_orders: read and update Shopify orders on payment confirmation
+# write_payment_gateways: register LumenFlow as a Shopify payment method
+scopes = "write_orders,read_orders,write_payment_gateways"
+use_legacy_install_flow = false
+
+[auth]
+redirect_urls = [
+  "${SHOPIFY_HOST}/auth/callback",
+  "${SHOPIFY_HOST}/auth/shopify/callback",
+  "${SHOPIFY_HOST}/api/auth/callback",
+]
+
+[webhooks]
+api_version = "2024-07"
+
+  [[webhooks.subscriptions]]
+  topics = [ "app/uninstalled" ]
+  uri = "${SHOPIFY_HOST}/webhooks/app/uninstalled"
+
+  [[webhooks.subscriptions]]
+  topics = [ "orders/paid" ]
+  uri = "${SHOPIFY_HOST}/webhooks/orders/paid"
+
+  # LumenFlow payment confirmation events. The handler verifies the
+  # LUMENFLOW_WEBHOOK_SECRET signature and marks the matching Shopify order
+  # as paid via the Orders API.
+  [[webhooks.subscriptions]]
+  topics = [ "lumenflow/payments/confirmed" ]
+  uri = "${SHOPIFY_HOST}/webhooks/lumenflow/payment-confirmed"
+
+  [[webhooks.subscriptions]]
+  topics = [ "lumenflow/payments/failed" ]
+  uri = "${SHOPIFY_HOST}/webhooks/lumenflow/payment-failed"
+
+[app_proxy]
+url = "${SHOPIFY_HOST}/proxy"
+subpath = "lumenflow"
+prefix = "apps"
+
+[pos]
+embedded = false
+
+[build]
+automatically_update_urls_on_dev = true
+dev_store_url = "lumenflow-dev.myshopify.com"
+include_config_on_deploy = true
+
+# Payment extension registration metadata.
+# Registers LumenFlow as a Shopify payment method so merchants can enable it
+# as a payment gateway in their store settings.
+[payment_extensions.lumenflow]
+name = "LumenFlow"
+handle = "lumenflow-payments"
+type = "payment_gateway"
+api_version = "2024-07"
+enabled = true
+supports_currencies = [ "USD", "EUR", "GBP" ]
+supports_test_mode = true
+supports_refunds = false
+supports_partial_capture = false
+supports_3d_secure = false
+supports_installments = false
+supports_manual_capture = false
+supports_multicurrency = true
+supports_network_tokens = false
+supports_payouts = true
+supports_recurring = false
+supports_void = true
+
+[payment_extensions.lumenflow.config]
+api_key_env = "LUMENFLOW_API_KEY"
+webhook_secret_env = "LUMENFLOW_WEBHOOK_SECRET"
+contract_id_env = "LUMENFLOW_CONTRACT_ID"
+rpc_url_env = "LUMENFLOW_RPC_URL"
+confirmation_webhook_topic = "lumenflow/payments/confirmed"
+confirmation_webhook_uri = "${SHOPIFY_HOST}/webhooks/lumenflow/payment-confirmed"
+
+[payment_extensions.lumenflow.ui]
+label = "Pay with LumenFlow"
+description = "Accept payments settled through the LumenFlow payment gateway."
+icon = "assets/lumenflow-icon.svg"
+checkout_extension = "extensions/lumenflow-payment"
+settings_extension = "extensions/lumenflow-settings"
+
+[payment_extensions.lumenflow.metadata]
+provider = "LumenFlow"
+provider_url = "https://lumenflow.io"
+documentation_url = "https://lumenflow.io/docs/ecommerce-integration"
+support_url = "https://lumenflow.io/support"
+listing_status = "submitted"
+listing_category = "Payments"
+listing_requirements = [
+  "merchant_api_key_auth",
+  "webhook_signature_verification",
+  "order_update_on_confirmation",
+]

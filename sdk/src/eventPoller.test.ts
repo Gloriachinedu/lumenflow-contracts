@@ -159,6 +159,42 @@ describe('fetchContractEvents structured logging', () => {
     expect(serialized).toContain('[REDACTED]');
   });
 
+  it('redacts all sensitive fields (privateKey, secret, signature, authorization, password) in logged payloads', async () => {
+    const secrets = {
+      privateKey: 'SEDU0000000000000000000000000000000000000000000000000000000000',
+      secret: 'webhook-secret-value-12345',
+      signature: 'sig-abcdef0123456789abcdef0123456789',
+      authorization: 'Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
+      password: 'super-secret-password',
+    };
+
+    global.fetch.mockResolvedValue({
+      json: async () => ({
+        result: {
+          events: [
+            {
+              id: '1',
+              type: 'contract',
+              contractId: 'CONTRACT_ID',
+              ledger: 42,
+              topic: ['lumenflow', 'payment_processed', 'GMerchant'],
+              value: ['ORDER_1', 'GPayer', 100],
+              ...secrets,
+            },
+          ],
+        },
+      }),
+    } as unknown as Response);
+
+    await fetchContractEvents(BASE);
+
+    const serialized = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
+    for (const raw of Object.values(secrets)) {
+      expect(serialized).not.toContain(raw);
+    }
+    expect(serialized).toContain('[REDACTED]');
+  });
+
   it('logs an error line with correlation ID when the RPC call fails', async () => {
     global.fetch.mockRejectedValue(new Error('network failure'));
 
@@ -186,6 +222,58 @@ describe('pollContractEvents', () => {
     await Promise.resolve();
     expect(callback).toHaveBeenCalled();
     stop();
+  });
+
+  it('recovers and delivers events after a 30-second RPC outage', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation();
+    const event = { id: '1', type: 'contract', contractId: 'CONTRACT_ID', ledger: 42, topic: ['lumenflow', 'payment_processed', 'GMerchant'], value: ['ORDER_1', 'GPayer', 100] };
+
+    let outageOver = false;
+    global.fetch = jest.fn().mockImplementation(async () => {
+      if (!outageOver) {
+        throw new Error('RPC unavailable');
+      }
+      return { json: async () => ({ result: { events: [event] } }) } as unknown as Response;
+    });
+
+    const callback = jest.fn();
+    const stop = pollContractEvents({ rpcUrl: 'https://rpc.example.com', contractId: 'CONTRACT_ID' }, 1000, callback);
+
+    // Simulate a 30-second outage: every poll during this window fails.
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(callback).not.toHaveBeenCalled();
+    expect(global.fetch).toHaveBeenCalledTimes(30);
+
+    // RPC comes back online; the next poll should succeed and deliver events.
+    outageOver = true;
+    await jest.advanceTimersByTimeAsync(1000);
+    await Promise.resolve();
+
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(callback).toHaveBeenCalledWith([event]);
+
+    // Polling continues to run after recovery.
+    await jest.advanceTimersByTimeAsync(1000);
+    await Promise.resolve();
+    expect(callback).toHaveBeenCalledTimes(2);
+
+    stop();
+    errorSpy.mockRestore();
+  });
+
+  it('keeps polling after an RPC outage without stopping the interval', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation();
+    global.fetch = jest.fn().mockRejectedValue(new Error('RPC unavailable'));
+
+    const callback = jest.fn();
+    const stop = pollContractEvents({ rpcUrl: 'https://rpc.example.com', contractId: 'CONTRACT_ID' }, 1000, callback);
+
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(global.fetch).toHaveBeenCalledTimes(30);
+    expect(callback).not.toHaveBeenCalled();
+
+    stop();
+    errorSpy.mockRestore();
   });
 });
 

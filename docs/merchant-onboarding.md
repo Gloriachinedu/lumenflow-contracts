@@ -48,8 +48,19 @@ Required information fields:
 | **Description** | Brief description of your products/services | 280 characters |
 | **Contact Email** | Support or billing email | — |
 | **Category** | Retail / Services / Digital / Food & Beverage / Other | — |
+| **Referral Code** | Optional code from the merchant who referred you | 32 characters |
 
 All fields are validated client-side before proceeding. Error messages appear inline if any field is invalid.
+
+#### Referral Code (Optional)
+
+The **Referral Code** field lets you credit the merchant who referred you. It is entirely optional — leave it blank and registration proceeds normally.
+
+- **Off-chain only** — the referral code is never written to the Stellar network or included in the `register_merchant` contract call. It is stored and processed by LumenFlow's off-chain analytics service only.
+- **Attribution** — when a valid code is submitted, the registration is attributed to the referring merchant in the off-chain analytics store. The referring merchant's dashboard then shows a referral count and the status of each referred merchant (e.g. *pending* until the referred merchant completes registration, then *registered*).
+- **Invalid codes** — an unrecognised code is ignored rather than blocking registration; the merchant is registered without a referral attribution.
+- **Privacy & opt-out** — referral data is handled as described in the [Privacy Policy](../PRIVACY.md). You may request deletion of your referral attribution, or opt out of referral tracking entirely, by contacting the address listed in the privacy policy; deletion removes the attribution from the referring merchant's dashboard counts.
+=======
 
 ---
 

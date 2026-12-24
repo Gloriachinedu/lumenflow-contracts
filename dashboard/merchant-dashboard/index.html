@@ -3,17 +3,30 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="description" content="Merchant dashboard for managing refunds, payment links, settlements, and tier progress." />
+  <meta name="theme-color" content="#6c47ff" />
   <title>Merchant Dashboard — Refunds</title>
+  <link rel="manifest" href="/dashboard/manifest.json" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <!-- Apply stored theme before first paint to prevent flash of unstyled content -->
   <script>
     (function () {
-      const stored = localStorage.getItem('lumenflow_theme');
-      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      if (stored === 'dark' || (!stored && prefersDark)) {
-        document.documentElement.setAttribute('data-theme', 'dark');
-      } else if (stored === 'light') {
-        document.documentElement.setAttribute('data-theme', 'light');
+      var theme = null;
+      try {
+        theme = localStorage.getItem('lumenflow_theme');
+      } catch (e) {
+        theme = null;
       }
+      if (theme !== 'dark' && theme !== 'light') {
+        var prefersDark = false;
+        try {
+          prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        } catch (e) {
+          prefersDark = false;
+        }
+        theme = prefersDark ? 'dark' : 'light';
+      }
+      document.documentElement.setAttribute('data-theme', theme);
     })();
   </script>
   <link rel="stylesheet" href="../shared.css" />
@@ -28,7 +41,7 @@
   ></script>
 </head>
 <body>
-  <a href="#content" class="skip-link">Skip to content</a>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
   <header class="site-header">
     <h1 id="pageTitle">Merchant Refunds</h1>
     <div style="display:flex;align-items:center;gap:12px">
@@ -38,7 +51,7 @@
     </div>
   </header>
 
-  <main>
+  <main id="main-content" tabindex="-1">
     <section class="controls">
       <button id="exportCsv">Export CSV</button>
     </section>
@@ -149,7 +162,7 @@
 
         <div class="plg-qr-wrapper">
           <p class="form-label">QR Code</p>
-          <div id="plg-qr" class="plg-qr" aria-label="QR code for payment link" role="img"></div>
+          <div id="plg-qr" class="plg-qr" role="img" aria-label="QR code encoding the generated payment link URL"></div>
           <p class="plg-qr-hint">Scan to open the payment form on any device.</p>
           <button id="downloadQrBtn" class="btn-outline btn-download-qr" type="button" aria-label="Download QR code as PNG">
             ⬇ Download QR (PNG)
@@ -162,14 +175,14 @@
     <section id="refund-section" aria-labelledby="refund-heading">
       <h2 id="refund-heading">Refund Management</h2>
 
-      <nav class="tabs" role="tablist" aria-label="Refund status tabs">
-        <button role="tab" aria-selected="true" data-status="pending" class="tab">Pending</button>
-        <button role="tab" aria-selected="false" data-status="approved" class="tab">Approved</button>
-        <button role="tab" aria-selected="false" data-status="rejected" class="tab">Rejected</button>
-        <button role="tab" aria-selected="false" data-status="completed" class="tab">Completed</button>
-      </nav>
+      <div class="tabs" role="tablist" aria-label="Refund status tabs">
+        <button role="tab" id="tab-pending" aria-selected="true" aria-controls="content" tabindex="0" data-status="pending" class="tab">Pending</button>
+        <button role="tab" id="tab-approved" aria-selected="false" aria-controls="content" tabindex="-1" data-status="approved" class="tab">Approved</button>
+        <button role="tab" id="tab-rejected" aria-selected="false" aria-controls="content" tabindex="-1" data-status="rejected" class="tab">Rejected</button>
+        <button role="tab" id="tab-completed" aria-selected="false" aria-controls="content" tabindex="-1" data-status="completed" class="tab">Completed</button>
+      </div>
 
-      <div id="content">
+      <div id="content" role="tabpanel" aria-labelledby="tab-pending" tabindex="0">
         <div id="empty" class="empty">No refunds.</div>
         <table id="refundsTable" role="table" aria-label="Refund requests table">
           <thead>
@@ -186,6 +199,182 @@
       </div>
     </section>
 
+    <!-- ── Merchant Tier Panel (Issue #1572) ──────────────────────────────── -->
+    <section id="tier-section" aria-labelledby="tier-heading">
+      <h2 id="tier-heading">Merchant Tier</h2>
+      <div class="tier-panel" role="status" aria-live="polite">
+        <div class="tier-current">
+          <span class="tier-label">Current tier</span>
+          <span id="tier-current-value" class="tier-value">—</span>
+        </div>
+        <div class="tier-next">
+          <span class="tier-label">Next tier</span>
+          <span id="tier-next-value" class="tier-value">—</span>
+        </div>
+        <div class="tier-threshold">
+          <span class="tier-label">Next tier threshold (30-day volume)</span>
+          <span id="tier-next-threshold" class="tier-value">—</span>
+        </div>
+        <div class="tier-progress-wrapper">
+          <div
+            id="tier-progress"
+            class="tier-progress"
+            role="progressbar"
+            aria-label="Progress toward next tier"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+          ></div>
+        </div>
+        <p id="tier-note" class="tier-note"></p>
+      </div>
+    </section>
+
+    <!-- ── Limit Usage (Issue #1649) ──────────────────────────────────────── -->
+    <section id="limit-section" aria-labelledby="limit-heading">
+      <h2 id="limit-heading">Payment Limit Usage</h2>
+      <p class="section-desc">Track your current usage against your configured payment limit.</p>
+      <div class="limit-panel" role="status" aria-live="polite">
+        <div class="limit-current">
+          <span class="limit-label">Current usage</span>
+          <span id="limit-usage-value" class="limit-value">—</span>
+        </div>
+        <div class="limit-max">
+          <span class="limit-label">Configured limit</span>
+          <span id="limit-max-value" class="limit-value">—</span>
+        </div>
+        <div class="limit-percent">
+          <span class="limit-label">Usage</span>
+          <span id="limit-percent-value" class="limit-value">—</span>
+        </div>
+        <div class="limit-progress-wrapper">
+          <div
+            id="limit-progress"
+            class="limit-progress"
+            role="progressbar"
+            aria-label="Usage toward configured payment limit"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+          ></div>
+        </div>
+        <span id="limit-warning-badge" class="limit-warning-badge" role="alert" hidden>
+          ⚠ Approaching limit
+        </span>
+        <p id="limit-note" class="limit-note"></p>
+      </div>
+    </section>
+
+    <!-- ── Settlement Report (Issue #1573) ────────────────────────────────── -->
+    <section id="settlement-section" aria-labelledby="settlement-heading">
+      <h2 id="settlement-heading">Settlement Report</h2>
+      <p class="section-desc">Review your settlement summary and itemised payments for a selected date range.</p>
+
+      <form id="settlementRangeForm" class="settlement-range-form" novalidate>
+        <div class="form-row">
+          <label for="settlement-start" class="form-label">Start date</label>
+          <input type="date" id="settlement-start" class="form-input" aria-required="true" />
+        </div>
+        <div class="form-row">
+          <label for="settlement-end" class="form-label">End date</label>
+          <input type="date" id="settlement-end" class="form-input" aria-required="true" />
+        </div>
+        <div class="form-actions">
+          <button type="submit" id="settlementApplyBtn" class="btn-primary">Apply Range</button>
+        </div>
+      </form>
+
+      <div class="settlement-summary" role="group" aria-label="Settlement summary">
+        <div class="summary-card">
+          <span class="summary-label">Gross Volume</span>
+          <span id="summary-gross" class="summary-value">—</span>
+        </div>
+        <div class="summary-card">
+          <span class="summary-label">Refunds</span>
+          <span id="summary-refunds" class="summary-value">—</span>
+        </div>
+        <div class="summary-card">
+          <span class="summary-label">Fees</span>
+          <span id="summary-fees" class="summary-value">—</span>
+        </div>
+        <div class="summary-card">
+          <span class="summary-label">Net Settlement</span>
+          <span id="summary-net" class="summary-value">—</span>
+        </div>
+      </div>
+
+      <div class="settlement-actions">
+        <button id="settlementCsvBtn" class="btn-outline" type="button">Download CSV</button>
+        <button id="settlementJsonBtn" class="btn-outline" type="button">Download JSON</button>
+      </div>
+
+      <div id="settlement-empty" class="empty">No payments in the selected range.</div>
+      <table id="settlementTable" role="table" aria-label="Itemised settlement payments">
+        <thead>
+          <tr>
+            <th scope="col">Timestamp</th>
+            <th scope="col">Amount</th>
+            <th scope="col">Fee</th>
+            <th scope="col">Net</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <!-- ── Payment History with FX Conversion (Issue #1692) ───────────────── -->
+    <section id="payment-history-section" aria-labelledby="payment-history-heading">
+      <h2 id="payment-history-heading">Payment History</h2>
+      <p class="section-desc">
+        Cross-asset payments show the sent and received amounts, the FX rate at the time of payment,
+        and the current spot rate for comparison.
+      </p>
+
+      <div class="fx-controls" role="group" aria-label="FX display settings">
+        <div class="form-row">
+          <label for="fx-locale" class="form-label">Display locale</label>
+          <select id="fx-locale" class="form-input fx-locale" aria-label="Preferred locale for FX display">
+            <option value="">Merchant default</option>
+            <option value="en-US">English (US)</option>
+            <option value="en-GB">English (UK)</option>
+            <option value="de-DE">Deutsch (DE)</option>
+            <option value="fr-FR">Français (FR)</option>
+            <option value="es-ES">Español (ES)</option>
+            <option value="pt-BR">Português (BR)</option>
+            <option value="ja-JP">日本語 (JP)</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label for="fx-currency" class="form-label">Preferred currency</label>
+          <select id="fx-currency" class="form-input fx-currency" aria-label="Merchant preferred currency">
+            <option value="USD">USD</option>
+            <option value="EUR">EUR</option>
+            <option value="GBP">GBP</option>
+            <option value="BRL">BRL</option>
+            <option value="JPY">JPY</option>
+          </select>
+        </div>
+        <div class="form-actions">
+          <button id="fx-refresh-btn" class="btn-outline" type="button">↻ Refresh Spot Rates</button>
+        </div>
+      </div>
+
+      <div id="payment-history-empty" class="empty">No payments yet.</div>
+      <table id="paymentHistoryTable" role="table" aria-label="Payment history with FX conversion">
+        <thead>
+          <tr>
+            <th scope="col">Timestamp</th>
+            <th scope="col">Sent</th>
+            <th scope="col">Received</th>
+            <th scope="col">FX Rate (at payment)</th>
+            <th scope="col">Current Spot Rate</th>
+            <th scope="col">Equivalent</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
     <!-- Payment Volume Trend Chart (Issue #1248) -->
     <section id="trend-section" aria-labelledby="trend-heading">
       <h2 id="trend-heading">Payment Volume – Last 30 Days</h2>
@@ -198,12 +387,41 @@
       </div>
       <p id="trend-empty" class="trend-empty" style="display:none;">No payment data available for the selected period.</p>
     </section>
+
+    <!-- ── Referral Program Summary (Issue #1668) ─────────────────────────── -->
+    <section id="referral-section" aria-labelledby="referral-heading">
+      <h2 id="referral-heading">Referral Program</h2>
+      <p class="section-desc">
+        Track merchants who registered using your referral code. Referral data is collected
+        off-chain for analytics only and is never written on-chain.
+      </p>
+
+      <div id="referral-panel" class="referral-panel" role="status" aria-live="polite" aria-busy="true">
+        <div class="referral-summary">
+          <div class="summary-card">
+            <span class="summary-label">Referral Count</span>
+            <span id="referral-count" class="summary-value">—</span>
+          </div>
+          <div class="summary-card">
+            <span class="summary-label">Referral Status</span>
+            <span id="referral-status" class="summary-value">—</span>
+          </div>
+        </div>
+
+        <p id="referral-loading" class="referral-loading">Loading referral data…</p>
+        <p id="referral-empty" class="empty" hidden>No referrals yet. Share your referral code during onboarding to start tracking.</p>
+        <p id="referral-error" class="referral-error" role="alert" hidden></p>
+
+        <div id="referral-list" class="referral-list" hidden></div>
+      </div>
+    </section>
   </main>
 
   <!-- Wallet modal -->
-  <div id="walletModal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="walletTitle">
+  <div id="walletModal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="walletTitle" aria-describedby="walletDesc">
     <div class="modal-content">
       <h2 id="walletTitle">Connect Wallet</h2>
+      <p id="walletDesc" class="visually-hidden">Choose a wallet provider to connect your account.</p>
       <button id="freighter">Freighter</button>
       <button id="albedo">Albedo</button>
       <button id="walletClose">Close</button>
@@ -211,7 +429,7 @@
   </div>
 
   <!-- Confirm modal -->
-  <div id="confirmModal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="confirmTitle">
+  <div id="confirmModal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="confirmTitle" aria-describedby="confirmText">
     <div class="modal-content">
       <h2 id="confirmTitle" class="visually-hidden">Confirmation</h2>
       <p id="confirmText">Are you sure?</p>

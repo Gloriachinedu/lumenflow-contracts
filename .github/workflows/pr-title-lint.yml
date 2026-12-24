@@ -1,0 +1,65 @@
+name: PR Title Lint
+
+# The repository squash-merges pull requests, so the PR title becomes the
+# commit message on main. `.githooks/commit-msg` already checks every local
+# commit, but nothing checked the title that actually lands. This workflow
+# closes that gap with the same rules (issue #1728).
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-title:
+    name: Conventional commit title
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out lint configuration
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .commitlintrc.json
+          sparse-checkout-cone-mode: false
+
+      - name: Validate PR title
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("fs");
+
+            // Reuse the shared config so the CI rule and the local commit-msg
+            // hook can never drift apart.
+            const config = JSON.parse(fs.readFileSync(".commitlintrc.json", "utf8"));
+            const rules = config.rules || {};
+            const types = rules["type-enum"] ? rules["type-enum"][2] : ["feat", "fix"];
+            const maxLength = rules["header-max-length"] ? rules["header-max-length"][2] : 100;
+
+            const title = context.payload.pull_request.title || "";
+
+            const pattern = new RegExp(
+              `^(${types.join("|")})(\\([a-z0-9_/-]+\\))?(!)?: .+`
+            );
+
+            const problems = [];
+            if (!pattern.test(title)) {
+              problems.push(`The title must start with one of: ${types.join(", ")}.`);
+              problems.push("Format: <type>[(scope)][!]: <subject>");
+              problems.push("Example: feat(payments): add batch processing");
+            }
+            if (title.length > maxLength) {
+              problems.push(`The title is ${title.length} characters; the limit is ${maxLength}.`);
+            }
+            if (/\.$/.test(title)) {
+              problems.push("The title must not end with a period.");
+            }
+
+            if (problems.length > 0) {
+              core.setFailed(
+                [`PR title does not follow Conventional Commits:`, `  "${title}"`, "", ...problems].join("\n")
+              );
+              return;
+            }
+
+            core.info(`PR title is valid: ${title}`);

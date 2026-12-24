@@ -6,6 +6,13 @@
 |---------|-----------|
 | 1.x     | ✅        |
 
+## Security Contact
+
+- **Email:** security@lumenflow.dev
+- **Machine-readable policy:** [`.well-known/security.txt`](.well-known/security.txt)
+- **Disclosure & incident response process:** [docs/security/vulnerability-disclosure-and-incident-response.md](docs/security/vulnerability-disclosure-and-incident-response.md)
+- **Operator runbook:** [docs/runbooks/incident-response-runbook.md](docs/runbooks/incident-response-runbook.md)
+
 ## Reporting a Vulnerability
 
 > **Team-facing workflow:** the operational process behind this policy — intake,
@@ -184,9 +191,23 @@ Contact the security team at **security@lumenflow.dev** or via [SUPPORT.md](SUPP
 
 We follow coordinated disclosure. Once a fix is released, we will publish a security advisory crediting the reporter (unless anonymity is requested).
 
+### Disclosure Timeline
+
+- **Acknowledgement:** within 48 hours of report receipt.
+- **Triage & severity assessment:** within 7 days.
+- **Fix / mitigation:** per the severity SLAs in the [Response Timeline](#response-timeline) table above.
+- **Public disclosure:** coordinated with the reporter, after a fix is released (see the Public Disclosure column above).
+- **Advisory publication:** a GitHub Security Advisory is published once the fix is deployed, crediting the reporter unless anonymity is requested.
+
+Reports are handled confidentially until coordinated disclosure. If a report is declined as out of scope or not reproducible, we will explain our reasoning to the reporter.
+
 ## Bug Bounty
 
 We maintain a bug bounty program for eligible reports. Rewards are offered at our discretion based on severity, impact, and quality of the submission. To participate, submit a valid report to **security@lumenflow.dev** and include details sufficient to reproduce the issue.
+
+## Supply-Chain Security
+
+This repository runs the [OpenSSF Scorecard](https://github.com/ossf/scorecard) workflow weekly and on every push to `main`, publishing results to the GitHub Code Scanning dashboard. The current score is shown by the badge in [README.md](README.md). A score of **≥ 7/10** is required before any mainnet deployment.
 
 ## Hall of Fame
 
