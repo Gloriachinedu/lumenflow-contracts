@@ -452,7 +452,6 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline-offset: 2px;
   box-shadow: none;
 }
-=======
 
 /* ── Badges ─────────────────────────────────────────────────────────────────── */
 .badge {
@@ -680,7 +679,77 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline-offset: 2px;
 }
 
+/* ── Payment Receipt QR Code ─────────────────────────────────────────────────── */
+.qr-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
 /* ── Error Boundary Card ─────────────────────────────────────────────────────── */
+.error-boundary-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  margin: 1.25rem auto;
+  padding: 1rem;
+  max-width: 240px;
+  width: 100%;
+  text-align: center;
+  /* White background guarantees QR contrast/scannability in dark mode too */
+  background: #ffffff;
+  border: 1px solid var(--color-border-light);
+  border-radius: 12px;
+}
+
+.qr-container canvas,
+.qr-container img,
+.qr-container svg,
+.qr-image {
+  display: block;
+  width: 100%;
+  max-width: 200px;
+  height: auto;
+  aspect-ratio: 1 / 1;
+  /* Keep QR modules crisp when scaled */
+  image-rendering: pixelated;
+  background: #ffffff;
+}
+
+.qr-caption {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: #4a4a4a;
+  word-break: break-all;
+  margin: 0;
+}
+
+.qr-download-btn {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  border-radius: 8px;
+  border: 1.5px solid var(--color-primary);
+  background: var(--color-surface);
+  color: var(--color-primary);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.qr-download-btn:hover {
+  background: var(--color-hover-primary);
+}
+
+.qr-download-btn:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
 .error-boundary-card {
   display: flex;
   flex-direction: column;
@@ -970,46 +1039,41 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
     max-width: 48pt !important;
   }
 
-  /* ── Links: show URL inline for paper readers ── */
-  a[href]::after {
-    content: " (" attr(href) ")";
-    font-size: 0.8em;
-    color: #555;
-  }
-  /* Suppress URL display for icon-only links and anchors */
-  a[href^="#"]::after,
-  a[href^="javascript:"]::after,
-  .no-print-url::after {
-    content: "" !important;
+  /* ── Payment receipt QR code ── */
+
+  /* Keep the QR container and its image visible on paper, even though the
+     generic button rules above hide most controls. */
+  .qr-container,
+  .qr-container canvas,
+  .qr-container img,
+  .qr-container svg,
+  .qr-image {
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    background: #ffffff !important;
   }
 
-  /* ── Typography: use system serif for crisp print rendering ── */
-  body,
-  .card,
-  .receipt-card {
-    font-family: Georgia, "Times New Roman", serif;
+  .qr-container {
+    margin: 12pt auto !important;
+    padding: 6pt !important;
+    max-width: 180pt !important;
+    border: 1px solid #ccc !important;
+    border-radius: 0 !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
   }
 
-  code,
-  pre,
-  .mono {
-    font-family: "Courier New", Courier, monospace;
-    font-size: 9pt;
+  .qr-container canvas,
+  .qr-container img,
+  .qr-container svg,
+  .qr-image {
+    max-width: 150pt !important;
+    width: 150pt !important;
+    height: auto !important;
+    image-rendering: pixelated;
   }
 
-  /* ── Tables ── */
-  table {
-    border-collapse: collapse;
-    width: 100%;
-  }
-
-  th, td {
-    border: 1px solid #ccc;
-    padding: 4pt 6pt;
-    text-align: left;
-  }
-
-  thead {
-    display: table-header-group; /* repeat header on each printed page */
-  }
-}
+  .qr-caption {
+    color: #000 !important;
+    font-size: 8pt !important

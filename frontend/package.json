@@ -10,7 +10,8 @@
     "test:security": "node --test \"tests/security/*.test.mjs\""
   },
   "dependencies": {
-    "dompurify": "^3.1.6"
+    "dompurify": "^3.1.6",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@lhci/cli": "^0.18.0",
