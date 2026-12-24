@@ -5151,9 +5151,14 @@ impl PaymentProcessingContract {
     /// * [`PaymentError::InvalidInput`] — `escrow_id` empty, `timeout_at` in the past,
     ///   or `condition_hash` is not exactly 32 bytes.
     /// * [`PaymentError::TokenNotAllowed`] — `token` not on the allow-list.
-    /// * [`PaymentError::EscrowAlreadyExists`] — a hold with `escrow_id` already exists.
+    /// * [`PaymentError::ConflictingEscrowId`] — a hold with `escrow_id` already exists
+    ///   but was created with different parameters.
     /// * [`PaymentError::MerchantNotFound`] — no merchant at `merchant`.
     /// * [`PaymentError::MerchantInactive`] — merchant is deactivated.
+    ///
+    /// # Idempotency
+    /// Re-submitting the same `escrow_id` with identical parameters returns the
+    /// existing [`EscrowHold`] without writing state or transferring funds again.
     pub fn escrow_hold(
         env: Env,
         payer: Address,
@@ -5184,8 +5189,18 @@ impl PaymentProcessingContract {
             return Err(PaymentError::TokenNotAllowed);
         }
 
-        if storage::get_escrow_hold(&env, &escrow_id).is_some() {
-            return Err(PaymentError::EscrowAlreadyExists);
+        if let Some(existing) = storage::get_escrow_hold(&env, &escrow_id) {
+            if existing.payer == payer
+                && existing.merchant == merchant
+                && existing.token == token
+                && existing.amount == amount
+                && existing.condition_hash == condition_hash
+                && existing.arbiter == arbiter
+                && existing.timeout_at == timeout_at
+            {
+                return Ok(existing);
+            }
+            return Err(PaymentError::ConflictingEscrowId);
         }
 
         let m = storage::get_merchant(&env, &merchant).ok_or(PaymentError::MerchantNotFound)?;

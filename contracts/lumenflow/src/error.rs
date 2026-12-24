@@ -190,6 +190,8 @@ pub enum PaymentError {
     TreasuryNotSet = 108,
     /// The admin has already approved this emergency withdrawal. Remediation: Wait for other admins to approve.
     EmergencyAlreadyApproved = 109,
+    /// An escrow with the given ID already exists but with different parameters. Remediation: Use a unique escrow ID, or resubmit with identical parameters to retrieve the existing record.
+    ConflictingEscrowId = 116,
 
     // Disputes
     /// The requested dispute was not found. Remediation: Verify the dispute ID.
