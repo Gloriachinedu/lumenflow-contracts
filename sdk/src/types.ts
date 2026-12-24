@@ -203,11 +203,27 @@ export interface MultisigPayment {
   createdAt: bigint;
 }
 
+/**
+ * Field used to order a paginated payment history.
+ *
+ * Ordering is deterministic: records with the same `paid_at` or `amount` are
+ * ordered by `order_id`, so a cursor always points at an unambiguous position
+ * and consecutive pages never duplicate or skip a record. See
+ * `docs/adr/ADR-002-cursor-pagination.md`.
+ */
 export enum SortField {
+  /** Order by the payment's `paid_at` timestamp. */
   Date = "Date",
+  /** Order by the payment amount. */
   Amount = "Amount",
 }
 
+/**
+ * Direction applied to a {@link SortField}.
+ *
+ * `Descending` reverses the whole comparator, including the `order_id`
+ * tie-break, so the full sequence is the exact reverse of the ascending one.
+ */
 export enum SortOrder {
   Ascending = "Ascending",
   Descending = "Descending",
