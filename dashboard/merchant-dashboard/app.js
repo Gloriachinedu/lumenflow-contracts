@@ -1051,6 +1051,14 @@ function renderSettlementReport(report) {
   const bodyEl    = document.querySelector('#settlementTable tbody');
   const emptyEl2  = document.getElementById('settlementEmpty');
   if (!summaryEl || !bodyEl) return;
+  // Ensure the selection column header exists when the table is rendered.
+  const thead = document.querySelector('#settlementTable thead tr');
+  if (thead && !thead.querySelector('.invoice-select-header')) {
+    const th = document.createElement('th');
+    th.className = 'invoice-select-header';
+    th.textContent = '';
+    thead.insertBefore(th, thead.firstChild);
+  }
 
   const t = report.totals;
   summaryEl.innerHTML = `
@@ -1067,16 +1075,28 @@ function renderSettlementReport(report) {
     return;
   }
   if (emptyEl2) emptyEl2.style.display = 'none';
+  // Clear selections that are no longer present in the report.
+  const present = new Set(report.items.map(it => it.orderId));
+  for (const key of Array.from(selectedPayments.keys())) {
+    if (!present.has(key)) selectedPayments.delete(key);
+  }
+  updateInvoiceButtonState();
 
   report.items.forEach(it => {
     const tr = document.createElement('tr');
+    const checked = selectedPayments.has(it.orderId) ? 'checked' : '';
     tr.innerHTML = `
+      <td><input type="checkbox" class="invoice-select" data-order-id="${it.orderId}" ${checked} aria-label="Select payment ${it.orderId} for invoice"></td>
       <td>${it.orderId}</td>
       <td>${formatAmount(it.amount, it.token)}</td>
       <td>${formatAmount(it.fee, it.token)}</td>
       <td>${formatAmount(it.net, it.token)}</td>
       <td>${new Date(it.timestamp).toLocaleString()}</td>
     `;
+    const cb = tr.querySelector('.invoice-select');
+    if (cb) {
+      cb.addEventListener('change', () => togglePaymentSelection(it, cb.checked));
+    }
     bodyEl.appendChild(tr);
   });
 }
@@ -1153,6 +1173,270 @@ function exportSettlementJson() {
   if (refreshBtn) refreshBtn.addEventListener('click', refreshSettlementReport);
   if (csvBtn)     csvBtn.addEventListener('click', exportSettlementCsv);
   if (jsonBtn)    jsonBtn.addEventListener('click', exportSettlementJson);
+})();
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  INVOICE GENERATION (client-side PDF)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/** localStorage keys for merchant dashboard invoice settings. */
+const INVOICE_LOGO_STORAGE   = 'lumenflow_merchant_logo';
+const INVOICE_LOCALE_STORAGE = 'lumenflow_merchant_locale';
+const INVOICE_NAME_STORAGE   = 'lumenflow_merchant_name';
+
+/** CDN URL for jsPDF (loaded lazily on first invoice generation). */
+const JSPDF_CDN_URL = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js';
+
+/** Selected payment records (keyed by orderId) for invoice generation. */
+const selectedPayments = new Map();
+
+/** Cached jsPDF constructor once loaded. */
+let jsPdfCtor = null;
+
+/** Returns the configured merchant locale (falls back to the browser locale). */
+function getMerchantLocale() {
+  try {
+    return localStorage.getItem(INVOICE_LOCALE_STORAGE) || navigator.language || 'en-US';
+  } catch {
+    return 'en-US';
+  }
+}
+
+/** Persists the merchant locale. */
+function setMerchantLocale(locale) {
+  try {
+    if (locale) localStorage.setItem(INVOICE_LOCALE_STORAGE, locale);
+    else localStorage.removeItem(INVOICE_LOCALE_STORAGE);
+  } catch { /* ignore storage errors */ }
+}
+
+/** Returns the configured merchant display name. */
+function getMerchantName() {
+  try {
+    return localStorage.getItem(INVOICE_NAME_STORAGE) || '';
+  } catch {
+    return '';
+  }
+}
+
+/** Persists the merchant display name. */
+function setMerchantName(name) {
+  try {
+    if (name) localStorage.setItem(INVOICE_NAME_STORAGE, name);
+    else localStorage.removeItem(INVOICE_NAME_STORAGE);
+  } catch { /* ignore storage errors */ }
+}
+
+/** Returns the stored merchant logo data URL, if any. */
+function getMerchantLogo() {
+  try {
+    return localStorage.getItem(INVOICE_LOGO_STORAGE) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Persists (or clears) the merchant logo data URL. */
+function setMerchantLogo(dataUrl) {
+  try {
+    if (dataUrl) localStorage.setItem(INVOICE_LOGO_STORAGE, dataUrl);
+    else localStorage.removeItem(INVOICE_LOGO_STORAGE);
+  } catch { /* ignore storage errors */ }
+}
+
+/** Formats a raw token amount using the merchant locale. */
+function formatInvoiceAmount(amount, token, locale) {
+  const { symbol, decimals } = resolveTokenMetadata(token || 'native');
+  const value = Number(amount || 0) / Math.pow(10, decimals);
+  const num = new Intl.NumberFormat(locale, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: decimals,
+  }).format(value);
+  return `${num} ${symbol}`;
+}
+
+/** Formats a timestamp using the merchant locale. */
+function formatInvoiceDate(ts, locale) {
+  const ms = toMs(ts);
+  if (isNaN(ms)) return '—';
+  return new Intl.DateTimeFormat(locale, {
+    year: 'numeric', month: 'short', day: '2-digit',
+    hour: '2-digit', minute: '2-digit',
+  }).format(new Date(ms));
+}
+
+/** Lazily loads jsPDF from CDN and resolves with the constructor. */
+function loadJsPdf() {
+  if (jsPdfCtor) return Promise.resolve(jsPdfCtor);
+  if (typeof window !== 'undefined' && window.jspdf && window.jspdf.jsPDF) {
+    jsPdfCtor = window.jspdf.jsPDF;
+    return Promise.resolve(jsPdfCtor);
+  }
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = JSPDF_CDN_URL;
+    script.async = true;
+    script.onload = () => {
+      if (window.jspdf && window.jspdf.jsPDF) {
+        jsPdfCtor = window.jspdf.jsPDF;
+        resolve(jsPdfCtor);
+      } else {
+        reject(new Error('jsPDF failed to initialise.'));
+      }
+    };
+    script.onerror = () => reject(new Error('Could not load the PDF library. Check your connection.'));
+    document.head.appendChild(script);
+  });
+}
+
+/** Toggles selection of a payment record for invoice generation. */
+function togglePaymentSelection(item, checked) {
+  if (checked) selectedPayments.set(item.orderId, item);
+  else selectedPayments.delete(item.orderId);
+  updateInvoiceButtonState();
+}
+
+/** Enables/disables the generate-invoice button based on selection. */
+function updateInvoiceButtonState() {
+  const btn = document.getElementById('generateInvoiceBtn');
+  if (!btn) return;
+  const count = selectedPayments.size;
+  btn.disabled = count === 0;
+  btn.textContent = count
+    ? `🧾 Generate Invoice (${count})`
+    : '🧾 Generate Invoice';
+}
+
+/**
+ * Builds and downloads a PDF invoice for the currently selected payments.
+ * All rendering happens client-side; no server round-trip is performed.
+ */
+async function generateInvoicePdf() {
+  const items = Array.from(selectedPayments.values());
+  if (!items.length) {
+    showError('Select at least one payment to generate an invoice.');
+    return;
+  }
+
+  let JsPDF;
+  try {
+    JsPDF = await loadJsPdf();
+  } catch (err) {
+    showError(err.message || 'PDF library unavailable.');
+    return;
+  }
+
+  const locale = getMerchantLocale();
+  const merchantName = getMerchantName() || (state.wallet ? shorten(state.wallet.account) : 'Merchant');
+  const logo = getMerchantLogo();
+
+  const doc = new JsPDF({ unit: 'pt', format: 'a4' });
+  const pageWidth  = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 40;
+  let y = margin;
+
+  // Header: logo + merchant name
+  if (logo) {
+    try {
+      doc.addImage(logo, 'PNG', margin, y, 60, 60);
+    } catch { /* ignore invalid image */ }
+  }
+  const headerX = logo ? margin + 72 : margin;
+  doc.setFontSize(18);
+  doc.text('INVOICE', headerX, y + 18);
+  doc.setFontSize(11);
+  doc.text(merchantName, headerX, y + 36);
+  if (state.wallet && state.wallet.account) {
+    doc.setFontSize(8);
+    doc.text(state.wallet.account, headerX, y + 50);
+  }
+  y += 80;
+
+  // Table header
+  doc.setFontSize(9);
+  const cols = [
+    { label: 'Date',           x: margin },
+    { label: 'Transaction ID', x: margin + 110 },
+    { label: 'Payer',          x: margin + 230 },
+    { label: 'Amount',         x: margin + 330 },
+    { label: 'Fee',            x: margin + 410 },
+    { label: 'Net',            x: margin + 470 },
+  ];
+  cols.forEach(c => doc.text(c.label, c.x, y));
+  y += 12;
+  doc.setLineWidth(0.5);
+  doc.line(margin, y, pageWidth - margin, y);
+  y += 14;
+
+  // Rows
+  doc.setFontSize(8);
+  for (const it of items) {
+    if (y > pageHeight - margin - 40) {
+      doc.addPage();
+      y = margin;
+    }
+    const dateStr = formatInvoiceDate(it.timestamp, locale);
+    const payer   = it.payer || it.customer || '—';
+    const txId    = it.txId || it.transactionId || it.orderId || '—';
+    doc.text(String(dateStr), cols[0].x, y);
+    doc.text(String(txId).slice(0, 18), cols[1].x, y);
+    doc.text(String(payer).slice(0, 16), cols[2].x, y);
+    doc.text(formatInvoiceAmount(it.amount, it.token, locale), cols[3].x, y);
+    doc.text(formatInvoiceAmount(it.fee, it.token, locale), cols[4].x, y);
+    doc.text(formatInvoiceAmount(it.net, it.token, locale), cols[5].x, y);
+    y += 14;
+  }
+
+  // Totals
+  y += 10;
+  doc.setLineWidth(0.5);
+  doc.line(margin, y, pageWidth - margin, y);
+  y += 16;
+  const totals = aggregateTotals(items);
+  doc.setFontSize(10);
+  doc.text(`Total gross: ${formatInvoiceAmount(totals.grossVolume, 'native', locale)}`, margin, y);
+  y += 14;
+  doc.text(`Total fees: ${formatInvoiceAmount(totals.totalFees, 'native', locale)}`, margin, y);
+  y += 14;
+  doc.text(`Total net: ${formatInvoiceAmount(totals.netVolume, 'native', locale)}`, margin, y);
+
+  const filename = `lumenflow-invoice-${new Date().toISOString().slice(0, 10)}.pdf`;
+  doc.save(filename);
+  announce('Invoice PDF downloaded');
+}
+
+/** Wires up invoice settings + selection UI (guarded — elements may be absent). */
+(function initInvoiceUi() {
+  const logoInput   = document.getElementById('merchantLogoInput');
+  const localeInput = document.getElementById('merchantLocaleInput');
+  const nameInput   = document.getElementById('merchantNameInput');
+  const genBtn      = document.getElementById('generateInvoiceBtn');
+
+  if (localeInput) {
+    localeInput.value = getMerchantLocale();
+    localeInput.addEventListener('change', () => setMerchantLocale(localeInput.value.trim()));
+  }
+  if (nameInput) {
+    nameInput.value = getMerchantName();
+    nameInput.addEventListener('change', () => setMerchantName(nameInput.value.trim()));
+  }
+  if (logoInput) {
+    logoInput.addEventListener('change', () => {
+      const file = logoInput.files && logoInput.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        setMerchantLogo(reader.result);
+        announce('Merchant logo saved');
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  if (genBtn) {
+    genBtn.addEventListener('click', generateInvoicePdf);
+    updateInvoiceButtonState();
+  }
 })();
 
 // ── Formatting ────────────────────────────────────────────────────────────────
@@ -1575,6 +1859,19 @@ document.getElementById('albedo').addEventListener('click', async () => {
 });
 
 function shorten(a) { return a ? a.slice(0, 6) + '…' + a.slice(-4) : '—'; }
+
+// ── Invoice selection helpers ─────────────────────────────────────────────────
+// Expose selection helpers for external callers / tests.
+window.LumenFlowInvoice = {
+  togglePaymentSelection,
+  generateInvoicePdf,
+  getMerchantLocale,
+  setMerchantLocale,
+  getMerchantLogo,
+  setMerchantLogo,
+  getMerchantName,
+  setMerchantName,
+};
 
 // ── Refund tabs ───────────────────────────────────────────────────────────────
 

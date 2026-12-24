@@ -253,6 +253,16 @@ pub enum RefundStatus {
     Completed,
 }
 
+/// A single recorded refund status transition, used for auditing.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RefundStatusHistoryEntry {
+    pub from_status: RefundStatus,
+    pub to_status: RefundStatus,
+    pub timestamp: u64,
+    pub actor: Address,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RefundRecord {
@@ -267,6 +277,9 @@ pub struct RefundRecord {
     /// backwards compatibility with refund records serialized before this
     /// field existed (issue #1640).
     pub payment_created_at: Option<u64>,
+    /// Ordered list of status transitions for this refund. Legacy records
+    /// deserialized without this field default to an empty vector.
+    pub status_history: Vec<RefundStatusHistoryEntry>,
 }
 
 // ── Multisig ──────────────────────────────────────────────────────────────────

@@ -11055,6 +11055,91 @@ fn test_legacy_refund_without_payment_created_at_deserializes() {
         &payer,
         &str(&env, "AUDIT_LEGACY_R1"),
         &str(&env, "AUDIT_LEGACY"),
+// ── Refund status history tests (issue #1701) ─────────────────────────────────
+
+/// A full refund flow (Pending -> Approved -> Completed) records each
+/// transition with the correct from/to status, timestamp, and actor.
+#[test]
+fn test_refund_status_history_full_flow() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    make_payment(&env, &client, &merchant, &payer, &token, "HIST_FULL", 1_000);
+
+    let t0 = env.ledger().timestamp();
+    client.initiate_refund(
+        &payer,
+        &str(&env, "HIST_FULL_R1"),
+        &str(&env, "HIST_FULL"),
+        &400,
+        &str(&env, "full flow"),
+    );
+
+    env.ledger().with_mut(|l| l.timestamp += 10);
+    let t1 = env.ledger().timestamp();
+    client.approve_refund(&merchant, &str(&env, "HIST_FULL_R1"));
+
+    env.ledger().with_mut(|l| l.timestamp += 10);
+    let t2 = env.ledger().timestamp();
+    client.execute_refund(&str(&env, "HIST_FULL_R1"));
+
+    let history = client.get_refund_status_history(&str(&env, "HIST_FULL_R1"));
+    assert_eq!(history.len(), 3);
+
+    let e0 = history.get(0).unwrap();
+    assert_eq!(e0.from_status, crate::types::RefundStatus::Pending);
+    assert_eq!(e0.to_status, crate::types::RefundStatus::Pending);
+    assert_eq!(e0.timestamp, t0);
+    assert_eq!(e0.actor, payer);
+
+    let e1 = history.get(1).unwrap();
+    assert_eq!(e1.from_status, crate::types::RefundStatus::Pending);
+    assert_eq!(e1.to_status, crate::types::RefundStatus::Approved);
+    assert_eq!(e1.timestamp, t1);
+    assert_eq!(e1.actor, merchant);
+
+    let e2 = history.get(2).unwrap();
+    assert_eq!(e2.from_status, crate::types::RefundStatus::Approved);
+    assert_eq!(e2.to_status, crate::types::RefundStatus::Completed);
+    assert_eq!(e2.timestamp, t2);
+}
+
+/// A rejected refund records the Pending -> Rejected transition.
+#[test]
+fn test_refund_status_history_rejected() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    make_payment(&env, &client, &merchant, &payer, &token, "HIST_REJ", 1_000);
+
+    client.initiate_refund(
+        &payer,
+        &str(&env, "HIST_REJ_R1"),
+        &str(&env, "HIST_REJ"),
+        &200,
+        &str(&env, "to reject"),
+    );
+
+    env.ledger().with_mut(|l| l.timestamp += 5);
+    let t_reject = env.ledger().timestamp();
+    client.reject_refund(&merchant, &str(&env, "HIST_REJ_R1"));
+
+    let history = client.get_refund_status_history(&str(&env, "HIST_REJ_R1"));
+    assert_eq!(history.len(), 2);
+
+    let last = history.get(1).unwrap();
+    assert_eq!(last.from_status, crate::types::RefundStatus::Pending);
+    assert_eq!(last.to_status, crate::types::RefundStatus::Rejected);
+    assert_eq!(last.timestamp, t_reject);
+    assert_eq!(last.actor, merchant);
+}
+
+/// A legacy RefundRecord with no history returns an empty history vec.
+#[test]
+fn test_refund_status_history_empty_for_legacy_record() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    make_payment(&env, &client, &merchant, &payer, &token, "HIST_LEGACY", 1_000);
+
+    client.initiate_refund(
+        &payer,
+        &str(&env, "HIST_LEGACY_R1"),
+        &str(&env, "HIST_LEGACY"),
         &100,
         &str(&env, "legacy"),
     );
@@ -12016,4 +12101,21 @@ fn test_get_pending_multisig_payments_pagination() {
     assert_eq!(page3.total_matching, 5);
     assert_eq!(page3.payments.len(), 1);
     assert!(page3.next_cursor.is_none());
+    // Simulate a legacy record by clearing its stored history.
+    env.as_contract(&client.address, || {
+        let mut refund = storage::get_refund(&env, &str(&env, "HIST_LEGACY_R1")).unwrap();
+        refund.status_history = Vec::new(&env);
+        storage::save_refund(&env, &refund);
+    });
+
+    let history = client.get_refund_status_history(&str(&env, "HIST_LEGACY_R1"));
+    assert_eq!(history.len(), 0);
+}
+
+/// get_refund_status_history returns RefundNotFound for an unknown refund_id.
+#[test]
+fn test_refund_status_history_unknown_refund_returns_not_found() {
+    let (_env, client) = setup();
+    let result = client.try_get_refund_status_history(&str(&_env, "NO_SUCH_REFUND"));
+    assert_eq!(result, Err(Ok(PaymentError::RefundNotFound)));
 }
