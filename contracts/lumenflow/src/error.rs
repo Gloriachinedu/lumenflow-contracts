@@ -210,4 +210,12 @@ pub enum PaymentError {
     /// Remediation: Check the dispute's current state and only perform transitions allowed by the
     /// dispute state machine (Open -> UnderReview -> Escalated -> Resolved).
     InvalidDisputeState = 116,
+
+    // Split payments
+    /// The split payment recipient list is empty or contains a non-positive amount.
+    /// Remediation: Provide at least one recipient and ensure every amount is greater than zero.
+    InvalidSplitRecipients = 120,
+    /// The sum of the split recipient amounts does not equal the payment total.
+    /// Remediation: Ensure the recipient amounts sum exactly to the payment total (after any platform fee).
+    SplitAmountMismatch = 121,
 }

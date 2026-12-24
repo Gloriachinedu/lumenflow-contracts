@@ -194,6 +194,30 @@ client.setSigner(async (tx) => {
 });
 ```
 
+### Client lifecycle
+
+Each `LumenFlowClient` owns the event pollers started by `client.subscribe(...)`.
+Long-lived single-page apps that create more than one client (for example
+during hot-module replacement in development) should release the old one:
+
+```typescript
+const client = new LumenFlowClient({ contractId, rpcUrl, networkPassphrase });
+
+const unsubscribe = client.subscribe("payment_completed", (event) => {
+  console.log(event);
+});
+
+// Stop polling when the client is no longer needed.
+client.destroy();
+
+// Any later call throws a LumenFlowError with code `ClientDestroyed`.
+```
+
+`destroy()` is idempotent. It stops every active subscription and clears its
+interval; calling a contract method or `subscribe()` afterwards throws
+`LumenFlowError` with `PaymentErrorCode.ClientDestroyed` (code `74`). Check
+`client.isDestroyed` to see whether a client has already been released.
+
 ---
 
 ### Admin

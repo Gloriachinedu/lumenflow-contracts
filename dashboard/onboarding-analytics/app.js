@@ -38,6 +38,11 @@ const ACTIVATION_FUNNEL = [
 const OPERATOR_AUTH_ENDPOINT = window.LUMENFLOW_OPERATOR_AUTH_ENDPOINT || null;
 const OPERATOR_LOGIN_URL     = window.LUMENFLOW_OPERATOR_LOGIN_URL || '/login';
 
+// Referral attribution: events emitted off-chain when a merchant registers
+// with a referral code. Referral data is tracked in analytics only and is
+// never written on-chain.
+const REFERRAL_EVENTS = ['referral_applied', 'referral_registered'];
+
 // ── State ──────────────────────────────────────────────────────────────────
 let currentFrom = null;
 let currentTo   = null;
@@ -63,6 +68,11 @@ const walletLoading   = document.getElementById('wallet-loading');
 const walletTable     = document.getElementById('wallet-table');
 const walletBody      = document.getElementById('wallet-body');
 const walletEmpty     = document.getElementById('wallet-empty');
+const referralLoading = document.getElementById('referral-loading');
+const referralTable   = document.getElementById('referral-table');
+const referralBody    = document.getElementById('referral-body');
+const referralEmpty   = document.getElementById('referral-empty');
+const kpiReferrals    = document.getElementById('kpi-referrals');
 
 const dateFrom  = document.getElementById('date-from');
 const dateTo    = document.getElementById('date-to');
@@ -137,7 +147,14 @@ function buildDemoData(fromMs, toMs) {
     { provider: 'demo',      attempts: Math.round(60  * scale), connected: Math.round(60  * scale), failed: 0 },
   ];
 
-  return { started, completed, avg_duration_ms: base.avg_duration_ms, stepCounts, walletProviders };
+  // Demo referral attribution data: one row per referring merchant.
+  const referralMerchants = [
+    { merchant: 'GABC…7XQ2', code: 'LUMEN-GABC', referrals: Math.round(14 * scale), completed: Math.round(11 * scale), pending: Math.round(3 * scale) },
+    { merchant: 'GDEF…3KLM', code: 'LUMEN-GDEF', referrals: Math.round(9  * scale), completed: Math.round(6  * scale), pending: Math.round(3 * scale) },
+    { merchant: 'GHIJ…9PQR', code: 'LUMEN-GHIJ', referrals: Math.round(4  * scale), completed: Math.round(4  * scale), pending: 0 },
+  ];
+
+  return { started, completed, avg_duration_ms: base.avg_duration_ms, stepCounts, walletProviders, referralMerchants };
 }
 
 // ── Fetch analytics data ───────────────────────────────────────────────────
@@ -228,6 +245,78 @@ function renderActivationFunnel(stepCounts) {
   });
 }
 
+// ── Referral attribution ───────────────────────────────────────────────────
+
+/**
+ * Aggregate referral attribution from raw referral events (when the API
+ * returns an event list) or pass through pre-aggregated merchant rows.
+ * Returns an array of { merchant, code, referrals, completed, pending }.
+ */
+function buildReferralSummary(data) {
+  if (Array.isArray(data.referralMerchants)) {
+    return data.referralMerchants.map((r) => ({
+      merchant:  r.merchant || '—',
+      code:      r.code || '—',
+      referrals: Number(r.referrals) || 0,
+      completed: Number(r.completed) || 0,
+      pending:   Number(r.pending) || Math.max(0, (Number(r.referrals) || 0) - (Number(r.completed) || 0)),
+    }));
+  }
+
+  const events = Array.isArray(data.referralEvents) ? data.referralEvents : [];
+  const byMerchant = {};
+  events.forEach((ev) => {
+    if (!ev || !REFERRAL_EVENTS.includes(ev.event)) return;
+    const key = ev.referring_merchant || ev.referrer || 'unknown';
+    if (!byMerchant[key]) {
+      byMerchant[key] = { merchant: key, code: ev.referral_code || '—', referrals: 0, completed: 0, pending: 0 };
+    }
+    const entry = byMerchant[key];
+    if (ev.referral_code && entry.code === '—') entry.code = ev.referral_code;
+    entry.referrals += 1;
+    if (ev.status === 'completed' || ev.event === 'referral_registered') {
+      entry.completed += 1;
+    } else {
+      entry.pending += 1;
+    }
+  });
+
+  return Object.values(byMerchant).sort((a, b) => b.referrals - a.referrals);
+}
+
+function renderReferrals(data) {
+  if (!referralBody) return;
+  const summary = buildReferralSummary(data);
+  referralBody.innerHTML = '';
+
+  if (summary.length === 0) {
+    setVisible(referralLoading, false);
+    setVisible(referralTable,   false);
+    setVisible(referralEmpty,   true);
+    return;
+  }
+
+  summary.forEach((row) => {
+    const conversionPct = pct(row.completed, row.referrals);
+    const cls = pctClass(conversionPct);
+    const status = row.pending > 0 ? 'Pending' : 'Completed';
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <th scope="row">${escHtml(row.merchant)}</th>
+      <td>${escHtml(row.code)}</td>
+      <td>${row.referrals.toLocaleString()}</td>
+      <td>${row.completed.toLocaleString()}</td>
+      <td>${row.pending.toLocaleString()}</td>
+      <td><span class="pct-pill ${cls}">${fmtPct(conversionPct)}</span></td>
+      <td>${escHtml(status)}</td>`;
+    referralBody.appendChild(tr);
+  });
+
+  setVisible(referralLoading, false);
+  setVisible(referralTable,   true);
+  setVisible(referralEmpty,   false);
+}
+
 // ── CSV export ─────────────────────────────────────────────────────────────
 
 function csvEscape(value) {
@@ -250,9 +339,26 @@ function buildFunnelCsv(data) {
   return lines.join('\n');
 }
 
+function buildReferralCsv(data) {
+  const summary = buildReferralSummary(data);
+  const lines = [['Referring Merchant', 'Referral Code', 'Referrals', 'Completed', 'Pending', 'Conversion Rate (%)', 'Status'].join(',')];
+  summary.forEach((row) => {
+    lines.push([
+      csvEscape(row.merchant),
+      csvEscape(row.code),
+      row.referrals,
+      row.completed,
+      row.pending,
+      pct(row.completed, row.referrals).toFixed(1),
+      row.pending > 0 ? 'Pending' : 'Completed',
+    ].join(','));
+  });
+  return lines.join('\n');
+}
+
 function exportFunnelCsv() {
   if (!currentData) return;
-  const csv = buildFunnelCsv(currentData);
+  const csv = buildFunnelCsv(currentData) + '\n\n' + buildReferralCsv(currentData);
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -388,6 +494,11 @@ async function render(fromMs, toMs) {
   walletLoading.textContent = 'Loading…';
   setVisible(walletLoading, true);
   setVisible(walletTable,   false);
+  if (referralLoading) {
+    referralLoading.textContent = 'Loading…';
+    setVisible(referralLoading, true);
+    setVisible(referralTable,   false);
+  }
 
   announce('Loading analytics data…');
 
@@ -400,6 +511,10 @@ async function render(fromMs, toMs) {
     kpiCompleted.textContent  = (data.completed || 0).toLocaleString();
     kpiRate.textContent       = fmtPct(completionRate);
     kpiDuration.textContent   = fmtDuration(data.avg_duration_ms);
+
+    const referralSummary = buildReferralSummary(data);
+    const totalReferrals = referralSummary.reduce((sum, r) => sum + r.referrals, 0);
+    if (kpiReferrals) kpiReferrals.textContent = totalReferrals.toLocaleString();
 
     // Date label
     if (fromMs && toMs) {
@@ -415,6 +530,7 @@ async function render(fromMs, toMs) {
     renderActivationFunnel(data.stepCounts);
     renderSteps(data.stepCounts);
     renderWallet(data.walletProviders);
+    renderReferrals(data);
 
     lastRefreshEl.textContent = 'Updated ' + new Date().toLocaleTimeString();
     announce('Analytics data updated at ' + new Date().toLocaleTimeString());
@@ -423,6 +539,7 @@ async function render(fromMs, toMs) {
     funnelLoading.textContent = 'Failed to load data.';
     stepsLoading.textContent  = 'Failed to load data.';
     walletLoading.textContent = 'Failed to load data.';
+    if (referralLoading) referralLoading.textContent = 'Failed to load data.';
     announce('Failed to load analytics data. Please try refreshing.');
   }
 }

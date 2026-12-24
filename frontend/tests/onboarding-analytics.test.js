@@ -220,3 +220,100 @@ test('funnel: invalid payloads are dropped and counted', () => {
   assert.equal(seen.length, 3);
   assert.equal(A.droppedCount(), 1);
 });
+
+test('referral: valid referral codes are normalized (trimmed, uppercased)', () => {
+  const A = freshModule();
+  assert.equal(A.normalizeReferralCode('  abc123  '), 'ABC123');
+  assert.equal(A.normalizeReferralCode('Merchant-01'), 'MERCHANT-01');
+  assert.equal(A.normalizeReferralCode(''), '');
+  assert.equal(A.normalizeReferralCode(null), '');
+  assert.equal(A.normalizeReferralCode(undefined), '');
+});
+
+test('referral: referral code validation accepts well-formed codes', () => {
+  const A = freshModule();
+  assert.equal(A.isValidReferralCode('ABC123'), true);
+  assert.equal(A.isValidReferralCode('merchant-01'), true);
+  assert.equal(A.isValidReferralCode('  ABC123  '), true);
+});
+
+test('referral: referral code validation rejects empty and malformed codes', () => {
+  const A = freshModule();
+  assert.equal(A.isValidReferralCode(''), false);
+  assert.equal(A.isValidReferralCode('   '), false);
+  assert.equal(A.isValidReferralCode(null), false);
+  assert.equal(A.isValidReferralCode(undefined), false);
+  assert.equal(A.isValidReferralCode('a'), false); // too short
+  assert.equal(A.isValidReferralCode('A'.repeat(33)), false); // too long
+  assert.equal(A.isValidReferralCode('bad code!'), false); // illegal chars
+  assert.equal(A.isValidReferralCode('merchant@example.com'), false);
+});
+
+test('referral: referral_applied event reaches the sink with a well-formed envelope', () => {
+  const A = freshModule();
+  const seen = [];
+  A.configure((e) => seen.push(e));
+  const ok = A.track('referral_applied', {
+    referral_code: '  abc123 ',
+    is_demo: false,
+  });
+  assert.equal(ok, true);
+  assert.equal(seen.length, 1);
+  const ev = seen[0];
+  assert.equal(ev.event, 'referral_applied');
+  assert.equal(ev.schema_version, 1);
+  assert.equal(ev.props.referral_code, 'ABC123');
+  assert.equal(ev.props.is_demo, false);
+  assert.match(ev.ts, /^\d{4}-\d{2}-\d{2}T/);
+  assert.ok(typeof ev.funnel_id === 'string' && ev.funnel_id.length > 0);
+  assert.ok(Number.isInteger(ev.t_since_start_s) && ev.t_since_start_s >= 0);
+});
+
+test('referral: invalid or empty referral codes are stripped, event still sent', () => {
+  const A = freshModule();
+  const seen = [];
+  A.configure((e) => seen.push(e));
+
+  A.track('referral_applied', { referral_code: '', is_demo: false });
+  assert.equal(seen.length, 1);
+  assert.equal('referral_code' in seen[0].props, false);
+  assert.equal(seen[0].props.is_demo, false);
+
+  A.track('referral_applied', { referral_code: 'bad code!', is_demo: false });
+  assert.equal(seen.length, 2);
+  assert.equal('referral_code' in seen[1].props, false);
+
+  A.track('referral_applied', { is_demo: false });
+  assert.equal(seen.length, 3);
+  assert.equal('referral_code' in seen[2].props, false);
+});
+
+test('referral: PII-shaped props are stripped from referral events', () => {
+  const A = freshModule();
+  let ev = null;
+  A.configure((e) => { ev = e; });
+  A.track('referral_applied', {
+    referral_code: 'ABC123',
+    is_demo: false,
+    wallet_address: 'GABC...SECRET',
+    email: 'merchant@example.com',
+  });
+  assert.ok(ev);
+  assert.equal(ev.props.referral_code, 'ABC123');
+  assert.equal('wallet_address' in ev.props, false);
+  assert.equal('email' in ev.props, false);
+  assert.equal(JSON.stringify(ev).includes('SECRET'), false);
+  assert.equal(JSON.stringify(ev).includes('merchant@example.com'), false);
+});
+
+test('referral: referral events share the funnel_id with the rest of the funnel', () => {
+  const A = freshModule();
+  const seen = [];
+  A.configure((e) => seen.push(e));
+  A.start();
+  A.track('referral_applied', { referral_code: 'ABC123', is_demo: false });
+  A.track('merchant_registered', { is_demo: false });
+
+  const ids = new Set(seen.map((e) => e.funnel_id));
+  assert.equal(ids.size, 1);
+});
