@@ -22,6 +22,22 @@
   let sortAsc = false;
   let filtered = [...MOCK_PAYMENTS];
 
+  // ── Virtual scrolling state ────────────────────────────────────────────────
+  // Only the rows/cards intersecting the viewport (plus a small overscan
+  // buffer) are mounted in the DOM, so node count stays constant regardless
+  // of how many payments are in the list.
+  const VIRTUAL_ROW_HEIGHT = 48;
+  const VIRTUAL_CARD_HEIGHT = 148;
+  const VIRTUAL_OVERSCAN = 5;
+  const VIRTUAL_THRESHOLD = 50;
+
+  let sortedRecords = [];
+  let virtualTable = null;
+  let virtualCards = null;
+  let activeRowIndex = -1;
+  let tableScrollHandler = null;
+  let cardsScrollHandler = null;
+
   // ── Cursor-based pagination state ──────────────────────────────────────────
   // cursorStack holds the cursor used to fetch each page. Index 0 is always
   // null (first page). The cursor at index i is the "before" cursor for page i+1.
@@ -173,13 +189,13 @@
   }
 
   function sortAndRender() {
-    const sorted = [...filtered].sort((a, b) => {
+    sortedRecords = [...filtered].sort((a, b) => {
       const av = a[sortField], bv = b[sortField];
       if (av < bv) return sortAsc ? -1 : 1;
       if (av > bv) return sortAsc ? 1 : -1;
       return 0;
     });
-    renderPage(sorted);
+    renderPage(sortedRecords);
   }
 
   // ── Data loading (cursor-based) ────────────────────────────────────────────
@@ -226,14 +242,258 @@
     return span;
   }
 
+  function buildTableRow(p, index) {
+    const tr = document.createElement('tr');
+    tr.dataset.index = String(index);
+    tr.tabIndex = -1;
+
+    const orderTd = document.createElement('td');
+    const orderSpan = document.createElement('span');
+    orderSpan.className = 'order-id';
+    orderSpan.textContent = p.order_id;
+    orderTd.appendChild(orderSpan);
+    tr.appendChild(orderTd);
+
+    const merchantTd = document.createElement('td');
+    merchantTd.textContent = p.merchant_address;
+    tr.appendChild(merchantTd);
+
+    const amountTd = document.createElement('td');
+    amountTd.className = 'amount';
+    amountTd.textContent = `${p.amount.toLocaleString()} XLM`;
+    tr.appendChild(amountTd);
+
+    const statusTd = document.createElement('td');
+    statusTd.appendChild(statusBadge(p.status));
+    tr.appendChild(statusTd);
+
+    const dateTd = document.createElement('td');
+    dateTd.textContent = p.paid_at;
+    tr.appendChild(dateTd);
+
+    return tr;
+  }
+
+  function buildPaymentCard(p, index) {
+    const card = document.createElement('div');
+    card.className = 'payment-card';
+    card.dataset.index = String(index);
+    card.tabIndex = -1;
+
+    const header = document.createElement('div');
+    header.className = 'card-header';
+    const cardOrderId = document.createElement('span');
+    cardOrderId.className = 'card-order-id';
+    cardOrderId.textContent = p.order_id;
+    const cardAmount = document.createElement('span');
+    cardAmount.className = 'card-amount';
+    cardAmount.textContent = `${p.amount.toLocaleString()} XLM`;
+    header.appendChild(cardOrderId);
+    header.appendChild(cardAmount);
+    card.appendChild(header);
+
+    const merchantRow = document.createElement('div');
+    merchantRow.className = 'card-row';
+    const merchantLabel = document.createElement('span');
+    merchantLabel.className = 'card-label';
+    merchantLabel.textContent = 'Merchant';
+    const merchantValue = document.createElement('span');
+    merchantValue.textContent = p.merchant_address;
+    merchantRow.appendChild(merchantLabel);
+    merchantRow.appendChild(merchantValue);
+    card.appendChild(merchantRow);
+
+    const statusRow = document.createElement('div');
+    statusRow.className = 'card-row';
+    const statusLabel = document.createElement('span');
+    statusLabel.className = 'card-label';
+    statusLabel.textContent = 'Status';
+    const statusValue = document.createElement('span');
+    statusValue.appendChild(statusBadge(p.status));
+    statusRow.appendChild(statusLabel);
+    statusRow.appendChild(statusValue);
+    card.appendChild(statusRow);
+
+    const dateRow = document.createElement('div');
+    dateRow.className = 'card-row';
+    const dateLabel = document.createElement('span');
+    dateLabel.className = 'card-label';
+    dateLabel.textContent = 'Date';
+    const dateValue = document.createElement('span');
+    dateValue.textContent = p.paid_at;
+    dateRow.appendChild(dateLabel);
+    dateRow.appendChild(dateValue);
+    card.appendChild(dateRow);
+
+    return card;
+  }
+
+  // ── Virtual list ───────────────────────────────────────────────────────────
+  // Mounts only the rows/cards that intersect the scroll viewport (plus an
+  // overscan buffer). Spacer elements preserve the full scroll height so the
+  // scrollbar reflects the entire dataset.
+  function createVirtualList({ container, content, itemHeight, overscan, buildItem, onKeyDown }) {
+    let items = [];
+    let startIndex = -1;
+    let endIndex = -1;
+    let rafId = null;
+
+    function getViewport() {
+      return container;
+    }
+
+    function getScrollTop() {
+      return container.scrollTop;
+    }
+
+    function getViewportHeight() {
+      return container.clientHeight || 600;
+    }
+
+    function renderRange(force) {
+      const total = items.length;
+      const scrollTop = getScrollTop();
+      const viewportHeight = getViewportHeight();
+      const firstVisible = Math.floor(scrollTop / itemHeight);
+      const visibleCount = Math.ceil(viewportHeight / itemHeight) + 1;
+      const newStart = Math.max(0, firstVisible - overscan);
+      const newEnd = Math.min(total, firstVisible + visibleCount + overscan);
+
+      if (!force && newStart === startIndex && newEnd === endIndex) return;
+      startIndex = newStart;
+      endIndex = newEnd;
+
+      const topSpacer = document.createElement('div');
+      topSpacer.className = 'virtual-spacer';
+      topSpacer.style.height = `${newStart * itemHeight}px`;
+      topSpacer.setAttribute('aria-hidden', 'true');
+
+      const bottomSpacer = document.createElement('div');
+      bottomSpacer.className = 'virtual-spacer';
+      bottomSpacer.style.height = `${Math.max(0, total - newEnd) * itemHeight}px`;
+      bottomSpacer.setAttribute('aria-hidden', 'true');
+
+      const fragment = document.createDocumentFragment();
+      fragment.appendChild(topSpacer);
+      for (let i = newStart; i < newEnd; i++) {
+        fragment.appendChild(buildItem(items[i], i));
+      }
+      fragment.appendChild(bottomSpacer);
+      content.replaceChildren(fragment);
+    }
+
+    function scheduleRender() {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        renderRange(false);
+      });
+    }
+
+    function setItems(nextItems) {
+      items = nextItems;
+      startIndex = -1;
+      endIndex = -1;
+      renderRange(true);
+    }
+
+    function scrollToIndex(index) {
+      const total = items.length;
+      if (total === 0) return;
+      const clamped = Math.max(0, Math.min(total - 1, index));
+      const itemTop = clamped * itemHeight;
+      const itemBottom = itemTop + itemHeight;
+      const scrollTop = getScrollTop();
+      const viewportHeight = getViewportHeight();
+      if (itemTop < scrollTop) {
+        container.scrollTop = itemTop;
+      } else if (itemBottom > scrollTop + viewportHeight) {
+        container.scrollTop = itemBottom - viewportHeight;
+      }
+      renderRange(true);
+    }
+
+    function focusIndex(index) {
+      const total = items.length;
+      if (total === 0) return;
+      const clamped = Math.max(0, Math.min(total - 1, index));
+      scrollToIndex(clamped);
+      const el = content.querySelector(`[data-index="${clamped}"]`);
+      if (el) {
+        el.focus({ preventScroll: true });
+      }
+    }
+
+    function handleKeyDown(e) {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      const total = items.length;
+      if (total === 0) return;
+      e.preventDefault();
+      const current = activeRowIndex >= 0 ? activeRowIndex : 0;
+      const next = e.key === 'ArrowDown'
+        ? Math.min(total - 1, current + 1)
+        : Math.max(0, current - 1);
+      activeRowIndex = next;
+      focusIndex(next);
+    }
+
+    container.addEventListener('scroll', scheduleRender, { passive: true });
+    container.addEventListener('keydown', handleKeyDown);
+    if (onKeyDown) container.addEventListener('keydown', onKeyDown);
+
+    return {
+      setItems,
+      renderRange,
+      scrollToIndex,
+      focusIndex,
+      getStartIndex: () => startIndex,
+      getEndIndex: () => endIndex,
+      destroy() {
+        container.removeEventListener('scroll', scheduleRender);
+        container.removeEventListener('keydown', handleKeyDown);
+        if (onKeyDown) container.removeEventListener('keydown', onKeyDown);
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+      },
+    };
+  }
+
+  function ensureVirtualLists() {
+    if (virtualTable) return;
+    const tableWrapper = document.getElementById('table-wrapper');
+    const tbody = document.getElementById('table-body');
+    const cardsList = document.getElementById('cards-list');
+
+    if (tableWrapper && tbody) {
+      virtualTable = createVirtualList({
+        container: tableWrapper,
+        content: tbody,
+        itemHeight: VIRTUAL_ROW_HEIGHT,
+        overscan: VIRTUAL_OVERSCAN,
+        buildItem: buildTableRow,
+      });
+    }
+    if (cardsList) {
+      virtualCards = createVirtualList({
+        container: cardsList,
+        content: cardsList,
+        itemHeight: VIRTUAL_CARD_HEIGHT,
+        overscan: VIRTUAL_OVERSCAN,
+        buildItem: buildPaymentCard,
+      });
+    }
+  }
+
   function renderPage(page) {
-    // Table rows
+    ensureVirtualLists();
     const tbody = document.getElementById('table-body');
     const cardsList = document.getElementById('cards-list');
     tbody.setAttribute('aria-busy', 'false');
     cardsList.setAttribute('aria-busy', 'false');
-    tbody.replaceChildren();
+
+    activeRowIndex = -1;
+
     if (page.length === 0) {
+      tbody.replaceChildren();
       const tr = document.createElement('tr');
       const td = document.createElement('td');
       td.colSpan = 5;
@@ -241,101 +501,25 @@
       td.textContent = 'No payments found.';
       tr.appendChild(td);
       tbody.appendChild(tr);
-    } else {
-      page.forEach(p => {
-        const tr = document.createElement('tr');
 
-        const orderTd = document.createElement('td');
-        const orderSpan = document.createElement('span');
-        orderSpan.className = 'order-id';
-        orderSpan.textContent = p.order_id;
-        orderTd.appendChild(orderSpan);
-        tr.appendChild(orderTd);
-
-        const merchantTd = document.createElement('td');
-        merchantTd.textContent = p.merchant_address;
-        tr.appendChild(merchantTd);
-
-        const amountTd = document.createElement('td');
-        amountTd.className = 'amount';
-        amountTd.textContent = `${p.amount.toLocaleString()} XLM`;
-        tr.appendChild(amountTd);
-
-        const statusTd = document.createElement('td');
-        statusTd.appendChild(statusBadge(p.status));
-        tr.appendChild(statusTd);
-
-        const dateTd = document.createElement('td');
-        dateTd.textContent = p.paid_at;
-        tr.appendChild(dateTd);
-
-        tbody.appendChild(tr);
-      });
-    }
-
-    // Cards
-    cardsList.replaceChildren();
-    if (page.length === 0) {
+      cardsList.replaceChildren();
       const empty = document.createElement('div');
       empty.className = 'empty';
       empty.textContent = 'No payments found.';
       cardsList.appendChild(empty);
+    } else if (page.length > VIRTUAL_THRESHOLD && virtualTable && virtualCards) {
+      virtualTable.setItems(page);
+      virtualCards.setItems(page);
     } else {
-      page.forEach(p => {
-        const card = document.createElement('div');
-        card.className = 'payment-card';
-
-        const header = document.createElement('div');
-        header.className = 'card-header';
-        const cardOrderId = document.createElement('span');
-        cardOrderId.className = 'card-order-id';
-        cardOrderId.textContent = p.order_id;
-        const cardAmount = document.createElement('span');
-        cardAmount.className = 'card-amount';
-        cardAmount.textContent = `${p.amount.toLocaleString()} XLM`;
-        header.appendChild(cardOrderId);
-        header.appendChild(cardAmount);
-        card.appendChild(header);
-
-        const merchantRow = document.createElement('div');
-        merchantRow.className = 'card-row';
-        const merchantLabel = document.createElement('span');
-        merchantLabel.className = 'card-label';
-        merchantLabel.textContent = 'Merchant';
-        const merchantValue = document.createElement('span');
-        merchantValue.textContent = p.merchant_address;
-        merchantRow.appendChild(merchantLabel);
-        merchantRow.appendChild(merchantValue);
-        card.appendChild(merchantRow);
-
-        const statusRow = document.createElement('div');
-        statusRow.className = 'card-row';
-        const statusLabel = document.createElement('span');
-        statusLabel.className = 'card-label';
-        statusLabel.textContent = 'Status';
-        const statusValue = document.createElement('span');
-        statusValue.appendChild(statusBadge(p.status));
-        statusRow.appendChild(statusLabel);
-        statusRow.appendChild(statusValue);
-        card.appendChild(statusRow);
-
-        const dateRow = document.createElement('div');
-        dateRow.className = 'card-row';
-        const dateLabel = document.createElement('span');
-        dateLabel.className = 'card-label';
-        dateLabel.textContent = 'Date';
-        const dateValue = document.createElement('span');
-        dateValue.textContent = p.paid_at;
-        dateRow.appendChild(dateLabel);
-        dateRow.appendChild(dateValue);
-        card.appendChild(dateRow);
-
-        cardsList.appendChild(card);
-      });
+      // Small lists: render directly, no virtualization overhead.
+      tbody.replaceChildren();
+      page.forEach((p, i) => tbody.appendChild(buildTableRow(p, i)));
+      cardsList.replaceChildren();
+      page.forEach((p, i) => cardsList.appendChild(buildPaymentCard(p, i)));
     }
 
     // Empty state
-    toggleEmptyState(sorted.length === 0);
+    toggleEmptyState(sortedRecords.length === 0);
 
     // Pagination controls
     const pageInfo = document.getElementById('page-info');
@@ -397,6 +581,7 @@
 
   // ── Init ───────────────────────────────────────────────────────────────────
   function init() {
+    ensureVirtualLists();
     const initialCursor = readUrlState();
     syncSortIndicators();
     filterByStatus(document.getElementById('status-filter').value);
@@ -423,5 +608,18 @@
     }
     loadPage(cursor);
   });
+
+  // Expose a small API for tests / debugging (e.g. Playwright scroll checks).
+  window.paymentHistory = {
+    scrollToRecord(index) {
+      if (virtualTable) virtualTable.scrollToIndex(index);
+    },
+    getMountedRowCount() {
+      return document.querySelectorAll('#table-body tr').length;
+    },
+    getRecordCount() {
+      return sortedRecords.length;
+    },
+  };
 
   init();

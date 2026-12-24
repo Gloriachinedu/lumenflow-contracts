@@ -5,6 +5,8 @@ use crate::types::{
     AdminAuditEntry, DisputeRecord, EscrowRecord, GlobalStats, Merchant, MerchantStats,
     MultisigPayment, MerchantCommitment, PaymentOrder, PaymentRequest, PayerPaymentSummary,
     RefundRecord, Subscription, SubscriptionPlan, EscrowHold,
+    MultisigPayment, MerchantCommitment, PaymentOrder, PaymentRequest, RefundRecord, Subscription,
+    SubscriptionPlan, EscrowHold, UpgradeProposal,
 };
 
 // ── TTL / limit constants ─────────────────────────────────────────────────────
@@ -201,6 +203,9 @@ pub enum DataKey {
     LPT,
     /// Replaced verbose `AllowedToken` — short code `AT`.
     AT(Address),
+    /// Ordered index of allowed token addresses (short code `ATL`) used by
+    /// `get_allowed_tokens` pagination.
+    ATL,
     /// Replaced verbose `MultisigExpiryDuration` — short code `MED`.
     MED,
     /// Replaced verbose `MinRefundAmount` — short code `MRA`.
@@ -279,6 +284,41 @@ pub enum DataKey {
     /// Secondary index mapping a normalized (lowercase, trimmed) merchant name
     /// to the merchant's address (issue #1732).
     MerchantNameIndex(String),
+    /// Index of all dispute IDs, used for admin review-queue enumeration.
+    DisputeIds,
+    /// Global emergency flag suspending all merchant activity (issue #1674).
+    AllMerchantsSuspended,
+    /// Global index of all multisig payment IDs, used for pending-signature queries.
+    MultisigIndex,
+    /// Pending admin key rotation awaiting multisig quorum approval (issue #1681).
+    PendingAdminRotation,
+    /// Configurable multisig quorum required to approve an admin key rotation.
+    AdminRotationQuorum,
+    /// Secondary index mapping (merchant, external_id) → LumenFlow order_id
+    /// for external order management system integration (issue #1694).
+    ExternalIdIndex(Address, String),
+    /// Last self-service merchant category change timestamp (issue #1663).
+    MerchantCategoryUpdatedAt(Address),
+    /// Self-service merchant deactivation flag (issue #1676).
+    MerchantDeactivated(Address),
+    /// Pending contract upgrade proposal (Issue #1611).
+    UpgradeProposal,
+    /// Tracks which admin address has approved the pending upgrade (Issue #1611).
+    UpgradeApprovals(Address),
+    /// Count of approvals collected for the pending upgrade (Issue #1611).
+    UpgradeApprovalCount,
+    /// Per-payer rate limit counter: (payer, window_start_ledger) → count (Issue #1613).
+    PayerRateLimitCounter(Address, u32),
+    /// Configured per-payer rate limit max (payments per window). Default 50 (Issue #1613).
+    PayerRateLimitMax,
+    /// Per-payer window length in ledgers. Default = ~24h (Issue #1613).
+    PayerRateLimitWindow,
+    /// Signature expiry window in seconds (Issue #1350). Short code `SEW`.
+    SEW,
+    /// Maximum active payment requests per merchant.
+    MaxActivePaymentRequests,
+    /// Count of active (non-expired) payment requests per merchant.
+    MerchantActiveRequests(Address),
 }
 =======
 
@@ -291,6 +331,15 @@ pub enum DataKey {
 /// payment amount.  This is a purely additive variant, so existing entries are
 /// unaffected and no data migration is required.
 pub const CURRENT_STORAGE_VERSION: u32 = 2;
+
+/// Timelock in ledgers before an upgrade can be executed (~24 h at 5-second ledgers).
+pub const UPGRADE_TIMELOCK_LEDGERS: u32 = 17_280;
+/// Minimum approvals required to execute an upgrade (multisig threshold).
+pub const UPGRADE_REQUIRED_APPROVALS: u32 = 2;
+
+/// Approximate serialised size of `GlobalStats` in bytes (2×u32 + 3×i128 = 56).
+/// Soroban host limit is 65,536 bytes. Update this comment when fields are added.
+pub const GLOBAL_STATS_APPROX_BYTES: usize = 56;
 
 // ── Admin ─────────────────────────────────────────────────────────────────────
 
@@ -313,6 +362,25 @@ pub fn get_paused(env: &Env) -> bool {
 
 pub fn set_paused(env: &Env, paused: bool) {
     env.storage().instance().set(&DataKey::Paused, &paused);
+}
+
+// ── Global merchant suspension (issue #1674) ──────────────────────────────────
+
+/// Returns `true` if all merchant activity has been globally suspended.
+/// Defaults to `false` when the flag has never been set.
+pub fn get_all_merchants_suspended(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::AllMerchantsSuspended)
+        .unwrap_or(false)
+}
+
+/// Set or clear the global merchant suspension flag and extend the instance TTL.
+pub fn set_all_merchants_suspended(env: &Env, suspended: bool) {
+    env.storage()
+        .instance()
+        .set(&DataKey::AllMerchantsSuspended, &suspended);
+    extend_instance_ttl(env);
 }
 
 // ── Cleanup period ────────────────────────────────────────────────────────────
@@ -541,6 +609,35 @@ pub fn set_merchant(env: &Env, merchant: &Merchant) {
         .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
 }
 
+/// Return the merchant's configured payout address override, if any.
+///
+/// When `Some`, payment token transfers should be sent to this address instead
+/// of the merchant's registered wallet address (issue #1698).
+pub fn get_merchant_payout_address(env: &Env, address: &Address) -> Option<Address> {
+    get_merchant(env, address).and_then(|m| m.payout_address)
+}
+
+/// Persist a payout address override on the merchant profile.
+///
+/// Returns `PaymentError::MerchantNotFound` if the merchant is not registered.
+/// The caller is responsible for authorization (merchant only).
+pub fn set_merchant_payout_address(
+    env: &Env,
+    address: &Address,
+    payout_address: Option<Address>,
+) -> Result<(), PaymentError> {
+    let mut merchant = get_merchant(env, address).ok_or(PaymentError::MerchantNotFound)?;
+    merchant.payout_address = payout_address;
+    set_merchant(env, &merchant);
+    Ok(())
+}
+
+/// Resolve the effective payout destination for `merchant`: the configured
+/// `payout_address` override when set, otherwise the merchant's own address.
+pub fn get_effective_payout_address(env: &Env, merchant: &Address) -> Address {
+    get_merchant_payout_address(env, merchant).unwrap_or_else(|| merchant.clone())
+}
+
 /// Extend the TTL of an existing merchant profile without rewriting it.
 /// Called on merchant activity (e.g. new payments) so an active merchant's
 /// profile never archives between explicit profile updates.
@@ -551,6 +648,66 @@ pub fn extend_merchant_ttl(env: &Env, address: &Address) {
             .persistent()
             .extend_ttl(&key, MERCHANT_TTL_LEDGERS, MERCHANT_TTL_LEDGERS);
     }
+}
+
+/// Returns `true` if the merchant account has been deactivated via the
+/// self-service deactivation flow (issue #1676).
+///
+/// The flag is stored in instance storage alongside the other merchant
+/// configuration singletons so it is cheap to read on every payment path.
+pub fn is_merchant_deactivated(env: &Env, address: &Address) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::MerchantDeactivated(address.clone()))
+        .unwrap_or(false)
+}
+
+/// Persist the merchant deactivation flag.  Callers are responsible for
+/// authorization and for validating that no pending payments or locked
+/// escrows remain before setting this to `true`.
+pub fn set_merchant_deactivated(env: &Env, address: &Address, deactivated: bool) {
+    if deactivated {
+        env.storage()
+            .instance()
+            .set(&DataKey::MerchantDeactivated(address.clone()), &true);
+    } else {
+        env.storage()
+            .instance()
+            .remove(&DataKey::MerchantDeactivated(address.clone()));
+    }
+}
+
+/// Returns `true` if the merchant has any payment in `Pending` state.
+///
+/// Iterates the merchant's payment index (`MP(Address)`) and inspects each
+/// referenced payment record.  Missing records (e.g. archived) are skipped.
+pub fn merchant_has_pending_payments(env: &Env, merchant: &Address) -> bool {
+    let ids = get_merchant_payment_ids(env, merchant);
+    for id in ids.iter() {
+        if let Some(payment) = get_payment(env, &id) {
+            if payment.status == crate::types::PaymentStatus::Pending {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` if the merchant has any escrow in `Locked` state.
+///
+/// Iterates the merchant's payment index (`MP(Address)`) and looks up the
+/// escrow record (`Escrow(String)`) keyed by the same order id.  Missing
+/// escrow records are skipped.
+pub fn merchant_has_locked_escrows(env: &Env, merchant: &Address) -> bool {
+    let ids = get_merchant_payment_ids(env, merchant);
+    for id in ids.iter() {
+        if let Some(escrow) = get_escrow(env, &id) {
+            if escrow.status == crate::types::EscrowStatus::Locked {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn get_merchant_list(env: &Env) -> Vec<Address> {
@@ -678,6 +835,46 @@ pub fn remove_payment(env: &Env, order_id: &String) {
     env.storage()
         .persistent()
         .remove(&DataKey::Payment(order_id.clone()));
+}
+
+// ── External ID secondary index (issue #1694) ─────────────────────────────────
+
+/// Look up the LumenFlow `order_id` previously indexed for
+/// `(merchant, external_id)`, if any.
+pub fn get_external_id_index(
+    env: &Env,
+    merchant: &Address,
+    external_id: &String,
+) -> Option<String> {
+    let key = DataKey::ExternalIdIndex(merchant.clone(), external_id.clone());
+    let value = env.storage().persistent().get(&key);
+    if value.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+    }
+    value
+}
+
+/// Persist the `(merchant, external_id) → order_id` mapping.
+pub fn set_external_id_index(
+    env: &Env,
+    merchant: &Address,
+    external_id: &String,
+    order_id: &String,
+) {
+    let key = DataKey::ExternalIdIndex(merchant.clone(), external_id.clone());
+    env.storage().persistent().set(&key, order_id);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, PAYMENT_INDEX_TTL_LEDGERS, PAYMENT_INDEX_TTL_LEDGERS);
+}
+
+/// Remove the `(merchant, external_id)` index entry, if present.
+pub fn remove_external_id_index(env: &Env, merchant: &Address, external_id: &String) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::ExternalIdIndex(merchant.clone(), external_id.clone()));
 }
 
 pub fn get_merchant_payment_ids(env: &Env, merchant: &Address) -> Vec<String> {
@@ -815,6 +1012,37 @@ pub fn extend_refund_ttl(env: &Env, refund_id: &String) {
     }
 }
 
+/// Append a status transition entry to the refund's `status_history` vec and
+/// persist the updated record (issue #1701).
+///
+/// Returns `PaymentError::RefundNotFound` if the refund does not exist.
+/// The refund record's TTL is extended on write, matching [`set_refund`].
+pub fn append_refund_status_history(
+    env: &Env,
+    refund_id: &String,
+    entry: &crate::types::RefundStatusHistoryEntry,
+) -> Result<(), PaymentError> {
+    let mut refund = get_refund(env, refund_id).ok_or(PaymentError::RefundNotFound)?;
+    refund.status_history.push_back(entry.clone());
+    set_refund(env, &refund);
+    Ok(())
+}
+
+/// Return the recorded status-transition history for `refund_id`.
+///
+/// Legacy refund records written before issue #1701 have no history and
+/// return an empty `Vec`.  Extends the refund record's TTL on read, matching
+/// [`get_refund`].
+pub fn get_refund_status_history(
+    env: &Env,
+    refund_id: &String,
+) -> Vec<crate::types::RefundStatusHistoryEntry> {
+    match get_refund(env, refund_id) {
+        Some(refund) => refund.status_history,
+        None => Vec::new(env),
+    }
+}
+
 pub fn get_order_refund_ids(env: &Env, order_id: &String) -> Vec<String> {
     let key = DataKey::OR(order_id.clone());
     let value = env.storage().persistent().get(&key);
@@ -852,9 +1080,25 @@ pub fn get_dispute(env: &Env, dispute_id: &String) -> Option<DisputeRecord> {
     if value.is_some() {
         env.storage()
             .persistent()
-            .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+            .extend_ttl(&key, DISPUTE_TTL_LEDGERS, DISPUTE_TTL_LEDGERS);
     }
     value
+}
+
+/// Look up a dispute by ID, returning `PaymentError::DisputeNotFound` when the
+/// record does not exist.  TTL extension matches [`get_dispute`].
+pub fn get_dispute_or_err(env: &Env, dispute_id: &String) -> Result<DisputeRecord, PaymentError> {
+    get_dispute(env, dispute_id).ok_or(PaymentError::DisputeNotFound)
+}
+
+/// Resolve the payment associated with a dispute's `order_id`, returning
+/// `PaymentError::PaymentNotFound` when the payment record is missing.
+/// TTL extension matches [`get_payment`].
+pub fn get_dispute_payment(
+    env: &Env,
+    dispute: &DisputeRecord,
+) -> Result<PaymentOrder, PaymentError> {
+    get_payment(env, &dispute.order_id).ok_or(PaymentError::PaymentNotFound)
 }
 
 pub fn set_dispute(env: &Env, dispute: &DisputeRecord) {
@@ -864,6 +1108,47 @@ pub fn set_dispute(env: &Env, dispute: &DisputeRecord) {
     env.storage()
         .persistent()
         .extend_ttl(&key, DISPUTE_TTL_LEDGERS, DISPUTE_TTL_LEDGERS);
+
+    // Maintain the dispute ID index so admins can enumerate disputes.
+    // Push only on first insert to avoid duplicates.
+    let mut ids = get_dispute_ids(env);
+    if !ids.contains(&dispute.dispute_id) {
+        if ids.len() < MAX_PAYMENT_IDS_PER_ACCOUNT {
+            ids.push_back(dispute.dispute_id.clone());
+            let index_key = DataKey::DisputeIds;
+            env.storage().persistent().set(&index_key, &ids);
+            env.storage().persistent().extend_ttl(
+                &index_key,
+                DISPUTE_TTL_LEDGERS,
+                DISPUTE_TTL_LEDGERS,
+            );
+        }
+    }
+}
+
+/// Return the list of all dispute IDs recorded in the dispute index.
+pub fn get_dispute_ids(env: &Env) -> Vec<String> {
+    let key = DataKey::DisputeIds;
+    let value = env.storage().persistent().get(&key);
+    if value.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+    }
+    value.unwrap_or(Vec::new(env))
+}
+
+/// Return all dispute records referenced by the dispute index, in index order.
+/// Each record is read via [`get_dispute`], which also extends its TTL.
+pub fn get_all_disputes(env: &Env) -> Vec<DisputeRecord> {
+    let ids = get_dispute_ids(env);
+    let mut disputes = Vec::new(env);
+    for id in ids.iter() {
+        if let Some(dispute) = get_dispute(env, &id) {
+            disputes.push_back(dispute);
+        }
+    }
+    disputes
 }
 
 pub fn remove_refund(env: &Env, refund_id: &String) {
@@ -946,6 +1231,7 @@ pub fn set_multisig(env: &Env, ms: &MultisigPayment) {
     env.storage()
         .persistent()
         .extend_ttl(&key, MULTISIG_TTL_LEDGERS, MULTISIG_TTL_LEDGERS);
+    add_multisig_id(env, &ms.payment_id);
 }
 
 /// Extend the TTL of an existing multisig payment without rewriting it.
@@ -964,6 +1250,132 @@ pub fn remove_multisig(env: &Env, payment_id: &String) {
     env.storage()
         .persistent()
         .remove(&DataKey::Multisig(payment_id.clone()));
+    remove_multisig_id(env, payment_id);
+}
+
+/// Return the IDs of all multisig payments currently tracked in the index.
+pub fn get_all_multisig_ids(env: &Env) -> Vec<String> {
+    let key = DataKey::MultisigIndex;
+    let value = env.storage().persistent().get(&key);
+    if value.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
+    }
+    value.unwrap_or(Vec::new(env))
+}
+
+/// Record a multisig payment ID in the global multisig index (idempotent).
+pub fn add_multisig_id(env: &Env, payment_id: &String) {
+    let mut ids = get_all_multisig_ids(env);
+    if !ids.contains(payment_id) {
+        ids.push_back(payment_id.clone());
+        let key = DataKey::MultisigIndex;
+        env.storage().persistent().set(&key, &ids);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, MULTISIG_TTL_LEDGERS, MULTISIG_TTL_LEDGERS);
+    }
+}
+
+/// Remove a multisig payment ID from the global multisig index.
+pub fn remove_multisig_id(env: &Env, payment_id: &String) {
+    let ids = get_all_multisig_ids(env);
+    if ids.contains(payment_id) {
+        let mut kept = Vec::new(env);
+        for id in ids.iter() {
+            if &id != payment_id {
+                kept.push_back(id);
+            }
+        }
+        let key = DataKey::MultisigIndex;
+        env.storage().persistent().set(&key, &kept);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, MULTISIG_TTL_LEDGERS, MULTISIG_TTL_LEDGERS);
+    }
+}
+
+/// Iterate over all stored multisig payments, invoking `f` for each record
+/// that still exists in storage.  Stops early if `f` returns `false`.
+pub fn iter_multisig_payments<F>(env: &Env, mut f: F)
+where
+    F: FnMut(&String, &MultisigPayment) -> bool,
+{
+    let ids = get_all_multisig_ids(env);
+    for id in ids.iter() {
+        if let Some(ms) = get_multisig(env, &id) {
+            if !f(&id, &ms) {
+                break;
+            }
+        }
+    }
+}
+
+/// Result of a cursor-based pending-multisig query.
+pub struct PendingMultisigPage {
+    /// Matching payments for this page (up to `limit`).
+    pub items: Vec<MultisigPayment>,
+    /// Cursor to pass to the next call, or `None` when no more pages remain.
+    pub next_cursor: Option<u32>,
+    /// Total number of payments matching the filter across all pages.
+    pub total_matching: u32,
+}
+
+/// Return a page of multisig payments awaiting `signer`'s approval.
+///
+/// A payment matches when `signer` is in its `signers` list and is not yet in
+/// its `collected` list.  Payments that are executed, cancelled, or expired
+/// (per `get_multisig_expiry_duration`) are skipped.
+///
+/// `cursor` is the index into the multisig ID index at which to resume;
+/// `limit` caps the number of returned items (0 is treated as 1).
+pub fn get_pending_multisig_payments_page(
+    env: &Env,
+    signer: &Address,
+    cursor: u32,
+    limit: u32,
+) -> PendingMultisigPage {
+    let limit = if limit == 0 { 1 } else { limit };
+    let ids = get_all_multisig_ids(env);
+    let expiry_duration = get_multisig_expiry_duration(env);
+    let now = env.ledger().timestamp();
+
+    let mut items = Vec::new(env);
+    let mut total_matching: u32 = 0;
+    let mut next_cursor: Option<u32> = None;
+
+    let len = ids.len();
+    let mut i = cursor;
+    while i < len {
+        let id = ids.get(i).unwrap();
+        i += 1;
+
+        if let Some(ms) = get_multisig(env, &id) {
+            let is_terminal = ms.executed || ms.cancelled;
+            let is_expired = expiry_duration > 0
+                && ms.created_at > 0
+                && now > ms.created_at.saturating_add(expiry_duration);
+            if is_terminal || is_expired {
+                continue;
+            }
+            if !ms.signers.contains(signer) || ms.collected.contains(signer) {
+                continue;
+            }
+            total_matching = total_matching.saturating_add(1);
+            if items.len() < limit {
+                items.push_back(ms);
+            } else if next_cursor.is_none() {
+                next_cursor = Some(i);
+            }
+        }
+    }
+
+    PendingMultisigPage {
+        items,
+        next_cursor,
+        total_matching,
+    }
 }
 
 // ── Payment Request ───────────────────────────────────────────────────────────
@@ -1138,6 +1550,10 @@ pub fn decrement_merchant_active_requests(env: &Env, merchant: &Address) {
 
 // ── Allowed Tokens ────────────────────────────────────────────────────────────
 
+/// Maximum number of allowed-token addresses returned by a single
+/// `get_allowed_tokens` page. Larger `limit` values are clamped to this cap.
+pub const MAX_ALLOWED_TOKENS_PAGE_LIMIT: u32 = 100;
+
 pub fn is_token_allowed(env: &Env, token: &Address) -> bool {
     env.storage().instance().has(&DataKey::AT(token.clone()))
 }
@@ -1150,6 +1566,63 @@ pub fn set_token_allowed(env: &Env, token: &Address, allowed: bool) {
     } else {
         env.storage().instance().remove(&DataKey::AT(token.clone()));
     }
+}
+
+/// Return the full list of allowed token addresses in insertion order.
+///
+/// The allowlist is maintained as a `Vec<Address>` under `DataKey::ATL` so it
+/// can be paginated without scanning raw storage.  Entries written by older
+/// deployments via `set_token_allowed` (which only set the per-token `AT` key)
+/// are not represented here; `set_token_allowed` keeps both in sync.
+pub fn get_allowed_token_list(env: &Env) -> Vec<Address> {
+    env.storage()
+        .instance()
+        .get(&DataKey::ATL)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+/// Persist the allowlist index.  Callers are responsible for authorization.
+pub fn set_allowed_token_list(env: &Env, list: &Vec<Address>) {
+    env.storage().instance().set(&DataKey::ATL, list);
+}
+
+/// Return a page of allowed token addresses.
+///
+/// `page` is zero-based and `limit` is the maximum number of addresses to
+/// return; `limit` is clamped to [`MAX_ALLOWED_TOKENS_PAGE_LIMIT`].  A `limit`
+/// of 0, or a `page` beyond the end of the list, yields an empty vector.
+///
+/// No authorization is required — the allowlist is public information.
+pub fn get_allowed_tokens(env: &Env, page: u32, limit: u32) -> Vec<Address> {
+    let mut result = Vec::new(env);
+    let effective_limit = if limit > MAX_ALLOWED_TOKENS_PAGE_LIMIT {
+        MAX_ALLOWED_TOKENS_PAGE_LIMIT
+    } else {
+        limit
+    };
+    if effective_limit == 0 {
+        return result;
+    }
+
+    let list = get_allowed_token_list(env);
+    let total = list.len();
+    let start = match page.checked_mul(effective_limit) {
+        Some(v) => v,
+        None => return result,
+    };
+    if start >= total {
+        return result;
+    }
+
+    let end = start.saturating_add(effective_limit).min(total);
+    let mut i = start;
+    while i < end {
+        if let Some(token) = list.get(i) {
+            result.push_back(token);
+        }
+        i += 1;
+    }
+    result
 }
 
 // ── Multisig Expiry ───────────────────────────────────────────────────────────
@@ -2138,4 +2611,207 @@ pub fn clear_merchant_limit_usage(env: &Env, merchant: &Address) {
         .persistent()
         .remove(&DataKey::MLRD(merchant.clone()));
 }
+// ── Admin key rotation (Issue #1681) ─────────────────────────────────────────
+
+/// Default lifetime of a pending admin key rotation: 48 hours in seconds.
+/// If the multisig quorum is not reached within this window the pending
+/// rotation expires and must be re-initiated.
+pub const ADMIN_ROTATION_EXPIRY_SECS: u64 = 48 * 3600;
+
+/// Default admin rotation quorum: 2-of-3 signers.
+pub const DEFAULT_ADMIN_ROTATION_QUORUM: u32 = 2;
+
+/// Default number of admin signers participating in a rotation quorum.
+pub const DEFAULT_ADMIN_ROTATION_SIGNERS: u32 = 3;
+
+/// Return the pending admin rotation, if any.
+pub fn get_pending_admin_rotation(env: &Env) -> Option<crate::types::PendingAdminRotation> {
+    env.storage().instance().get(&DataKey::PendingAdminRotation)
+}
+
+/// Persist a pending admin rotation awaiting multisig quorum approval.
+pub fn set_pending_admin_rotation(env: &Env, rotation: &crate::types::PendingAdminRotation) {
+    env.storage()
+        .instance()
+        .set(&DataKey::PendingAdminRotation, rotation);
+}
+
+/// Clear the pending admin rotation (after execution, cancellation, or expiry).
+pub fn clear_pending_admin_rotation(env: &Env) {
+    env.storage().instance().remove(&DataKey::PendingAdminRotation);
+}
+
+/// Return the configured admin rotation quorum (default 2-of-3).
+pub fn get_admin_rotation_quorum(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::AdminRotationQuorum)
+        .unwrap_or(DEFAULT_ADMIN_ROTATION_QUORUM)
+}
+
+/// Persist the admin rotation quorum. Admin-only; caller is responsible for
+/// authorization and validation before invoking.
+pub fn set_admin_rotation_quorum(env: &Env, quorum: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::AdminRotationQuorum, &quorum);
+}
+
+/// Record an admin key rotation event in the admin audit log (Issue #1681).
+///
+/// `action` should be a short, stable identifier such as `"rotate_admin_init"`,
+/// `"rotate_admin_approve"`, `"rotate_admin_execute"`, or
+/// `"cancel_admin_rotation"`; `details` carries the new admin address and
+/// approval count so the change can be reconstructed from the audit trail.
+pub fn log_admin_rotation_audit(
+    env: &Env,
+    admin: &Address,
+    action: &String,
+    details: &String,
+) {
+    let index = get_admin_audit_count(env);
+    let entry = AdminAuditEntry {
+        index,
+        admin: admin.clone(),
+        action: action.clone(),
+        details: details.clone(),
+        ledger_sequence: env.ledger().sequence(),
+    };
+    append_admin_audit_entry(env, &entry);
+
+// ── Merchant category self-service rate limit (Issue #1663) ───────────────────
+
+pub fn get_merchant_category_updated_at(env: &Env, merchant: &Address) -> Option<u64> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MerchantCategoryUpdatedAt(merchant.clone()))
+}
+
+pub fn set_merchant_category_updated_at(env: &Env, merchant: &Address, ts: u64) {
+    let key = DataKey::MerchantCategoryUpdatedAt(merchant.clone());
+    env.storage().persistent().set(&key, &ts);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, MERCHANT_TTL_LEDGERS, MERCHANT_TTL_LEDGERS);
 =======
+// ── Upgrade proposal (Issue #1611) ───────────────────────────────────────────
+
+pub fn get_upgrade_proposal(env: &Env) -> Option<UpgradeProposal> {
+    env.storage().instance().get(&DataKey::UpgradeProposal)
+}
+
+pub fn set_upgrade_proposal(env: &Env, proposal: &UpgradeProposal) {
+    env.storage().instance().set(&DataKey::UpgradeProposal, proposal);
+}
+
+pub fn remove_upgrade_proposal(env: &Env) {
+    env.storage().instance().remove(&DataKey::UpgradeProposal);
+}
+
+pub fn get_upgrade_approval(env: &Env, admin: &Address) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::UpgradeApprovals(admin.clone()))
+        .unwrap_or(false)
+}
+
+pub fn set_upgrade_approval(env: &Env, admin: &Address, approved: bool) {
+    env.storage()
+        .instance()
+        .set(&DataKey::UpgradeApprovals(admin.clone()), &approved);
+}
+
+pub fn remove_upgrade_approval(env: &Env, admin: &Address) {
+    env.storage()
+        .instance()
+        .remove(&DataKey::UpgradeApprovals(admin.clone()));
+}
+
+pub fn get_upgrade_approval_count(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::UpgradeApprovalCount)
+        .unwrap_or(0)
+}
+
+pub fn set_upgrade_approval_count(env: &Env, count: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::UpgradeApprovalCount, &count);
+}
+
+pub fn reset_upgrade_approval_count(env: &Env) {
+    env.storage().instance().remove(&DataKey::UpgradeApprovalCount);
+}
+
+// ── Per-payer rate limiting (Issue #1613) ─────────────────────────────────────
+
+/// Default per-payer max payments per window (50).
+pub const DEFAULT_PAYER_RATE_LIMIT: u32 = 50;
+/// Default per-payer rate-limit window in ledgers (~24 h at 5-second ledgers).
+pub const DEFAULT_PAYER_RATE_LIMIT_WINDOW: u32 = 17_280;
+
+pub fn get_payer_rate_limit_max(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::PayerRateLimitMax)
+        .unwrap_or(DEFAULT_PAYER_RATE_LIMIT)
+}
+
+pub fn set_payer_rate_limit_max(env: &Env, max: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::PayerRateLimitMax, &max);
+}
+
+pub fn get_payer_rate_limit_window(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::PayerRateLimitWindow)
+        .unwrap_or(DEFAULT_PAYER_RATE_LIMIT_WINDOW)
+}
+
+pub fn set_payer_rate_limit_window(env: &Env, window: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::PayerRateLimitWindow, &window);
+}
+
+pub fn get_payer_rate_limit_counter(env: &Env, payer: &Address, window_start: u32) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::PayerRateLimitCounter(payer.clone(), window_start))
+        .unwrap_or(0)
+}
+
+pub fn increment_payer_rate_limit_counter(env: &Env, payer: &Address, window_start: u32) {
+    let count = get_payer_rate_limit_counter(env, payer, window_start) + 1;
+    env.storage()
+        .instance()
+        .set(&DataKey::PayerRateLimitCounter(payer.clone(), window_start), &count);
+}
+
+pub fn reset_payer_rate_limit(env: &Env, payer: &Address, window_start: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::PayerRateLimitCounter(payer.clone(), window_start), &0u32);
+}
+
+/// Helper to append an audit log entry — convenience wrapper for lib.rs callers.
+pub fn append_admin_audit_log(
+    env: &Env,
+    action: crate::types::AdminActionType,
+    caller: &Address,
+    params: &soroban_sdk::String,
+) {
+    let index = get_admin_audit_count(env);
+    let entry = crate::types::AdminAuditEntry {
+        index,
+        action,
+        caller: caller.clone(),
+        params: params.clone(),
+        timestamp: env.ledger().timestamp(),
+        ledger_sequence: env.ledger().sequence(),
+    };
+    append_admin_audit_entry(env, &entry);
+}

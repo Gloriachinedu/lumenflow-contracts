@@ -217,6 +217,139 @@ describe('Client', () => {
     });
   });
 
+  describe('getDispute', () => {
+  describe('listDisputes', () => {
+    const baseConfig: ClientConfig = {
+      rpcUrl: 'https://soroban-testnet.stellar.org',
+      contractId: 'test-contract-id',
+    };
+
+    afterEach(() => {
+      jest.clearAllMocks();
+    });
+
+    it('should return the full dispute record for an authorized party', async () => {
+      const client = new Client(baseConfig);
+      const disputeRecord = {
+        dispute_id: 'd-1',
+        payment_id: 'p-1',
+        status: 'Open',
+        reason: 'Service not rendered',
+        evidence: ['evidence-hash-1'],
+        outcome: null,
+        created_at: 1700000000,
+      jest.restoreAllMocks();
+    });
+
+    it('should invoke list_disputes with admin, status filter, page and limit', async () => {
+      const client = new Client(baseConfig);
+      const page = {
+        disputes: [
+          {
+            id: 'd-1',
+            payment_id: 'p-1',
+            status: 'Open',
+            opened_at: 100,
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 20,
+      };
+
+      const invokeSpy = jest
+        .spyOn(client as any, 'executeInvoke')
+        .mockResolvedValue(disputeRecord);
+
+      const result = await client.getDispute('d-1');
+
+      expect(result).toEqual(disputeRecord);
+      expect(invokeSpy).toHaveBeenCalledWith(
+        'get_dispute',
+        expect.arrayContaining(['d-1']),
+        expect.anything()
+      );
+    });
+
+    it('should propagate DisputeNotFound errors', async () => {
+        .mockResolvedValue(page);
+
+      const result = await client.listDisputes(
+        'GADMINADDRESS',
+        'Open',
+        1,
+        20,
+      );
+
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+      const [method, args] = invokeSpy.mock.calls[0];
+      expect(method).toBe('list_disputes');
+      expect(args).toEqual(['GADMINADDRESS', 'Open', 1, 20]);
+      expect(result).toEqual(page);
+    });
+
+    it('should pass null status filter when omitted', async () => {
+      const client = new Client(baseConfig);
+      const page = { disputes: [], total: 0, page: 1, limit: 10 };
+
+      const invokeSpy = jest
+        .spyOn(client as any, 'executeInvoke')
+        .mockResolvedValue(page);
+
+      const result = await client.listDisputes('GADMINADDRESS', undefined, 1, 10);
+
+      const [method, args] = invokeSpy.mock.calls[0];
+      expect(method).toBe('list_disputes');
+      expect(args).toEqual(['GADMINADDRESS', null, 1, 10]);
+      expect(result).toEqual(page);
+    });
+
+    it('should surface LumenFlowError (Unauthorized) to the caller', async () => {
+      const client = new Client(baseConfig);
+
+      jest
+        .spyOn(client as any, 'executeInvoke')
+        .mockRejectedValue(new LumenFlowError(60)); // DisputeNotFound
+
+      await expect(client.getDispute('missing-id')).rejects.toThrow(LumenFlowError);
+    });
+
+    it('should handle public outcome-only responses without sensitive fields', async () => {
+      const client = new Client(baseConfig);
+      const publicOutcome = {
+        dispute_id: 'd-2',
+        payment_id: 'p-2',
+        status: 'Resolved',
+        outcome: 'Refunded',
+      };
+
+      jest
+        .spyOn(client as any, 'executeInvoke')
+        .mockResolvedValue(publicOutcome);
+
+      const result = await client.getDispute('d-2');
+
+      expect(result).toEqual(publicOutcome);
+      expect(result).not.toHaveProperty('evidence');
+      expect(result).not.toHaveProperty('reason');
+    });
+
+    it('should propagate unauthorized access errors', async () => {
+      const client = new Client(baseConfig);
+
+      jest
+        .spyOn(client as any, 'executeInvoke')
+        .mockRejectedValue(new LumenFlowError(3)); // Unauthorized
+
+      await expect(client.getDispute('d-3')).rejects.toThrow(LumenFlowError);
+        .mockRejectedValue(new LumenFlowError(1)); // Unauthorized
+
+      await expect(
+        client.listDisputes('GNOTADMIN', 'Open', 1, 20),
+      ).rejects.toThrow(LumenFlowError);
+    });
+  });
+
   describe('configuration', () => {
     it('should use default retry config when not provided', () => {
       const config: ClientConfig = {

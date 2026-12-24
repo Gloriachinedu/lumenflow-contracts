@@ -15,6 +15,19 @@ pub enum MerchantCategory {
     Custom(String),
 }
 
+/// Lifecycle status of a merchant account.
+///
+/// `Deactivated` is set when a merchant self-deactivates via
+/// `deactivate_merchant` (issue #1676). It is distinct from the `active`
+/// flag: a deactivated merchant cannot accept new payments and must be
+/// explicitly reactivated by an admin.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MerchantStatus {
+    Active,
+    Deactivated,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Merchant {
@@ -32,6 +45,13 @@ pub struct Merchant {
     /// Optional maximum payment amount this merchant will accept. `None` means
     /// no limit is enforced (issue #1592).
     pub max_payment_amount: Option<i128>,
+    /// Optional separate settlement (payout) address. When set, all token
+    /// transfers on payment go to this address instead of `address`
+    /// (issue #1698).
+    pub payout_address: Option<Address>,
+    /// Account lifecycle status. `Deactivated` blocks new payments and is set
+    /// by merchant self-service deactivation (issue #1676).
+    pub status: MerchantStatus,
 }
 
 /// Per-merchant profile settings that can be configured by the merchant.
@@ -46,6 +66,10 @@ pub struct MerchantProfile {
     /// Merchant-specific refund window in seconds. When `None`, the global
     /// default refund window applies.
     pub refund_window_secs: Option<u64>,
+    /// Optional separate settlement (payout) address for this merchant. When
+    /// set, payment transfers are sent here instead of the merchant's
+    /// registered wallet address (issue #1698).
+    pub payout_address: Option<Address>,
 }
 
 /// Summary entry returned by `get_referral_stats`. Contains the referring
@@ -196,6 +220,10 @@ pub struct PaymentOrder {
     pub memo: String,
     pub tags: Option<Vec<String>>,
     pub platform_fee: i128,
+    /// Optional merchant-supplied external order ID (e.g. Shopify/SAP order
+    /// number) used for lookups via `get_payment_by_external_id`
+    /// (issue #1694).
+    pub external_id: Option<String>,
 }
 
 /// Public, unauthenticated read-only summary of a payment.
@@ -253,6 +281,16 @@ pub enum RefundStatus {
     Completed,
 }
 
+/// A single recorded refund status transition, used for auditing.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RefundStatusHistoryEntry {
+    pub from_status: RefundStatus,
+    pub to_status: RefundStatus,
+    pub timestamp: u64,
+    pub actor: Address,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RefundRecord {
@@ -267,6 +305,9 @@ pub struct RefundRecord {
     /// backwards compatibility with refund records serialized before this
     /// field existed (issue #1640).
     pub payment_created_at: Option<u64>,
+    /// Ordered list of status transitions for this refund. Legacy records
+    /// deserialized without this field default to an empty vector.
+    pub status_history: Vec<RefundStatusHistoryEntry>,
 }
 
 // ── Multisig ──────────────────────────────────────────────────────────────────
@@ -354,6 +395,15 @@ pub struct PaymentPage {
     pub total_matching: u32,
 }
 
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MultisigPaymentPage {
+    pub payments: Vec<MultisigPayment>,
+    pub next_cursor: Option<String>,
+    /// Total number of records matching the query before page limit is applied.
+    pub total_matching: u32,
+}
+
 // ── Merchant registration commitment (commit-reveal, issue #614) ─────────────
 
 /// A pending commitment created by `commit_merchant_registration`.
@@ -411,6 +461,12 @@ pub struct MerchantCommitment {
 
 // ── Stats ─────────────────────────────────────────────────────────────────────
 
+/// Aggregate contract-wide statistics returned by `get_global_stats`.
+///
+/// **Size note (Issue #1612):** This struct serialises to approximately 56 bytes
+/// of XDR (2 × u32 + 3 × i128). The Soroban host's value-size limit is 64 KiB,
+/// so sharding is not required at current field counts. This note must be
+/// updated if new fields are added.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GlobalStats {
@@ -649,7 +705,44 @@ pub struct DisputeRecord {
     pub outcome: Option<DisputeOutcome>,
     /// Optional resolution or escalation notes written by the admin.
     pub resolution: Option<String>,
+    /// Unix timestamp when the dispute was opened. This is the field referred
+    /// to as `opened_at` in the issue text; `list_disputes` sorts by this
+    /// value ascending (oldest first).
     pub created_at: u64,
+}
+
+/// Public, unauthenticated read-only projection of a dispute's status.
+///
+/// Returned by `get_dispute` when the caller is not an authorized party
+/// (payer, merchant, or admin). Deliberately omits sensitive fields such as
+/// `reason`, `resolution`, `initiator`, and `refund_id`; authorized callers
+/// receive the full `DisputeRecord` instead.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DisputeStatusView {
+    /// Unique identifier for this dispute.
+    pub dispute_id: String,
+    /// The order being disputed.
+    pub order_id: String,
+    pub status: DisputeStatus,
+    /// Set when the dispute is resolved.
+    pub outcome: Option<DisputeOutcome>,
+    pub created_at: u64,
+/// Paginated result returned by `list_disputes`.
+///
+/// Contains the disputes matching the requested optional `DisputeStatus`
+/// filter, sorted by `DisputeRecord::created_at` ascending (oldest first).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DisputePage {
+    /// The disputes on the requested page.
+    pub disputes: Vec<DisputeRecord>,
+    /// Total number of disputes matching the filter before pagination.
+    pub total: u32,
+    /// The 1-based page number that was requested.
+    pub page: u32,
+    /// The maximum number of records per page that was requested.
+    pub limit: u32,
 }
 
 // ── Fee module ────────────────────────────────────────────────────────────────
@@ -1010,7 +1103,30 @@ pub enum AdminActionType {
     EmergencyWithdraw,
     SuspendMerchant,
     UnsuspendMerchant,
+    SuspendAllMerchants,
+    LiftGlobalSuspension,
+    RotateAdmin,
+    CancelAdminRotation,
+    UpdateMerchantCategory,
     Other,
+}
+
+// ── Upgrade proposal (Issue #1611) ───────────────────────────────────────────
+
+/// A pending contract upgrade proposal created by `propose_upgrade`.
+/// Advances through propose → (optional approvals) → execute or cancel.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpgradeProposal {
+    pub new_wasm_hash: soroban_sdk::BytesN<32>,
+    /// Ledger sequence at which the proposal was submitted.
+    pub proposed_at_ledger: u32,
+    /// Admin address that submitted the proposal.
+    pub proposed_by: Address,
+    /// True once `execute_upgrade` succeeds.
+    pub executed: bool,
+    /// True once `cancel_upgrade` is called.
+    pub cancelled: bool,
 }
 
 /// A single immutable entry in the admin audit log.
@@ -1029,4 +1145,90 @@ pub struct AdminAuditEntry {
     pub timestamp: u64,
     /// Ledger sequence number at the time of the action.
     pub ledger_sequence: u32,
+}
+
+// ── Global suspension ─────────────────────────────────────────────────────────
+
+/// Data payload for `lumenflow/global_suspension`.
+///
+/// Emitted when an admin suspends or lifts the global suspension of all
+/// merchant activity (issue #1674).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GlobalSuspensionEvent {
+    /// Unix timestamp of the ledger at the time of the action.
+    pub timestamp: u64,
+    /// The admin address that performed the action.
+    pub admin: Address,
+// ── Admin key rotation (multisig quorum, issue #1681) ─────────────────────────
+
+/// Default number of signer approvals required to execute an admin rotation.
+pub const DEFAULT_ADMIN_ROTATION_QUORUM: u32 = 2;
+/// Default number of signers in the admin multisig set (2-of-3 by default).
+pub const DEFAULT_ADMIN_ROTATION_SIGNERS: u32 = 3;
+/// Default lifetime of a pending admin rotation (48 hours, in seconds).
+pub const ADMIN_ROTATION_TIMEOUT_SECS: u64 = 48 * 60 * 60;
+
+/// A pending admin key rotation awaiting multisig quorum approval.
+///
+/// Created by `rotate_admin` (or its proposal entrypoint) and executed once
+/// `approvals.len() >= required_signatures` before `expires_at`. If the quorum
+/// is not reached before `expires_at` the proposal times out and can no longer
+/// be executed.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingAdminRotation {
+    /// The proposed new admin address.
+    pub new_admin: Address,
+    /// The current admin signer that proposed the rotation.
+    pub proposer: Address,
+    /// Current admin signers that have approved the rotation so far.
+    pub approvals: Vec<Address>,
+    /// Number of approvals required for the rotation to execute.
+    pub required_signatures: u32,
+    /// Unix timestamp at which the rotation was proposed.
+    pub created_at: u64,
+    /// Unix timestamp after which the rotation can no longer be executed.
+    pub expires_at: u64,
+    /// Set to `true` once the rotation has been executed.
+    pub executed: bool,
+    /// Set to `true` if the rotation was cancelled by an admin signer.
+    pub cancelled: bool,
+}
+
+/// Data payload for `lumenflow/admin_rotation_proposed`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminRotationProposedEvent {
+    pub new_admin: Address,
+    pub proposer: Address,
+    pub required_signatures: u32,
+    pub expires_at: u64,
+}
+
+/// Data payload for `lumenflow/admin_rotation_approved`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminRotationApprovedEvent {
+    pub new_admin: Address,
+    pub signer: Address,
+    pub approvals: u32,
+    pub required_signatures: u32,
+}
+
+/// Data payload for `lumenflow/admin_rotation_executed`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminRotationExecutedEvent {
+    pub previous_admin: Address,
+    pub new_admin: Address,
+    pub approvals: u32,
+}
+
+/// Data payload for `lumenflow/admin_rotation_cancelled`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminRotationCancelledEvent {
+    pub new_admin: Address,
+    pub cancelled_by: Address,
 }

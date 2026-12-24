@@ -27,6 +27,10 @@ pub enum PaymentError {
     MerchantInactive = 12,
     /// The maximum number of registered merchants has been reached. Remediation: An admin can raise the cap via `set_merchant_cap`.
     MerchantLimitExceeded = 13,
+    /// The merchant cannot be deactivated because pending payments or locked escrows still exist.
+    /// Remediation: Settle or complete all `Pending` payments and release or cancel all `Locked`
+    /// escrows before calling `deactivate_merchant` again.
+    MerchantDeactivationBlocked = 14,
 
     // Payment
     /// The specified payment was not found. Remediation: Verify the payment ID or order ID.
@@ -92,6 +96,13 @@ pub enum PaymentError {
     MultisigCancelled = 45,
     /// The multi-signature payment has expired. Remediation: Create a new multisig payment.
     MultisigExpired = 46,
+    /// The pagination cursor supplied to a pending-multisig query is malformed or out of range.
+    /// Remediation: Omit the cursor to start from the beginning, or pass a cursor returned by a
+    /// previous `get_pending_multisig_payments` call.
+    InvalidMultisigCursor = 48,
+    /// The pagination limit supplied to a pending-multisig query is invalid (e.g. zero).
+    /// Remediation: Provide a limit between 1 and the maximum allowed (100).
+    InvalidMultisigLimit = 49,
 
     // Merchant limits
     /// The payment amount exceeds the merchant's configured `max_payment_amount`.
@@ -124,6 +135,9 @@ pub enum PaymentError {
     CommitmentNotFound = 85,
     CommitmentExpired = 86,
     CommitmentHashMismatch = 87,
+    /// All merchant activity is halted due to a global emergency suspension.
+    /// Remediation: An admin must call `lift_global_suspension` to resume merchant operations.
+    GlobalSuspension = 88,
     Reentrancy = 90,
     Overflow = 91,
 
@@ -132,6 +146,9 @@ pub enum PaymentError {
     InvalidInput = 50,
     /// The requested limit for pagination exceeds the maximum allowed (100). Remediation: Use a limit of 100 or less.
     PaginationLimitExceeded = 51,
+    /// The pagination arguments are invalid (e.g. `page` is zero or `limit` is zero or out of range).
+    /// Remediation: Provide a `page` of at least 1 and a `limit` between 1 and 100.
+    InvalidPage = 57,
     /// The batch operation exceeds the maximum allowed items. Remediation: Reduce the number of items in the batch.
     BatchSizeExceeded = 52,
     /// Two or more items within a single batch_payment call share the same order_id. Remediation: Ensure every order_id in the batch is unique.
@@ -149,6 +166,10 @@ pub enum PaymentError {
     /// The referral address is invalid: either it does not belong to a registered merchant or
     /// the caller attempted to refer themselves. Remediation: Provide a valid, distinct referrer address.
     InvalidReferral = 83,
+
+    /// Merchant attempted to change category again before the 30-day cooldown elapsed.
+    /// Remediation: Wait until 30 days after the last category change, or ask an admin to update it.
+    CategoryUpdateTooSoon = 118,
 
     // Subscriptions
     /// A subscription plan with the given ID already exists. Remediation: Use a unique plan ID.
@@ -171,6 +192,8 @@ pub enum PaymentError {
     // Rate limiting
     /// The merchant has exceeded the payment rate limit for the current ledger window. Remediation: Wait for the next rate-limit window (~25 minutes) before submitting more payments.
     RateLimitExceeded = 90,
+    /// The payer has exceeded their per-payer submission rate limit. Remediation: Wait for the next rate-limit window before submitting more payments.
+    PayerRateLimitExceeded = 91,
 
     // Escrow
     /// The requested escrow record was not found. Remediation: Verify the order ID.
@@ -196,8 +219,19 @@ pub enum PaymentError {
     /// An escrow with the given ID already exists but with different parameters. Remediation: Use a unique escrow ID, or resubmit with identical parameters to retrieve the existing record.
     ConflictingEscrowId = 116,
 
+    // External ID lookup
+    /// No payment was found for the given merchant and external order ID.
+    /// Remediation: Verify the merchant address and external ID, or look up the payment by its
+    /// LumenFlow order ID instead.
+    ExternalIdNotFound = 120,
+    /// The provided payout address is invalid. Remediation: Provide a valid Stellar address
+    /// distinct from the zero/invalid placeholder values.
+    InvalidPayoutAddress = 121,
+
     // Disputes
-    /// The requested dispute was not found. Remediation: Verify the dispute ID.
+    /// The requested dispute was not found. Remediation: Verify the dispute ID (e.g. via
+    /// `get_dispute` or by listing disputes for the payment) and ensure the dispute has been
+    /// raised before querying its status.
     DisputeNotFound = 110,
     /// A dispute with the given ID already exists. Remediation: Use a unique dispute ID.
     DisputeAlreadyExists = 111,
@@ -221,4 +255,35 @@ pub enum PaymentError {
     /// The sum of the split recipient amounts does not equal the payment total.
     /// Remediation: Ensure the recipient amounts sum exactly to the payment total (after any platform fee).
     SplitAmountMismatch = 121,
+    // Admin key rotation
+    /// No pending admin key rotation request exists. Remediation: Initiate a rotation via
+    /// `rotate_admin` before approving, cancelling, or finalizing it.
+    AdminRotationNotFound = 120,
+    /// The pending admin key rotation request has expired (48-hour timeout elapsed without
+    /// reaching quorum). Remediation: Start a new rotation request via `rotate_admin`.
+    AdminRotationExpired = 121,
+    /// The caller has already approved this admin key rotation request. Remediation: Wait for
+    /// other admin signers to approve.
+    AdminRotationAlreadyApproved = 122,
+    /// The admin key rotation request lacks the required number of signer approvals to finalize.
+    /// Remediation: Collect approvals from the required quorum of admin signers.
+    InsufficientAdminRotationApprovals = 123,
+    /// The supplied rotation quorum configuration is invalid (e.g. zero threshold, threshold
+    /// greater than the number of signers, or too many signers). Remediation: Provide a valid
+    /// quorum configuration such as the default 2-of-3.
+    InvalidRotationQuorum = 124,
+
+    // Upgrade proposal (Issue #1611)
+    /// An upgrade is already proposed and pending. Cancel it first.
+    UpgradeAlreadyProposed = 120,
+    /// No upgrade is currently proposed.
+    NoUpgradeProposed = 121,
+    /// The upgrade timelock has not yet elapsed.
+    UpgradeTimelockActive = 122,
+    /// The upgrade proposal has already been executed or cancelled.
+    UpgradeAlreadyFinalised = 123,
+    /// Not enough admin approvals to execute the upgrade.
+    InsufficientUpgradeApprovals = 124,
+    /// This admin has already approved the pending upgrade.
+    UpgradeAlreadyApproved = 125,
 }

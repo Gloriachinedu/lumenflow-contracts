@@ -170,6 +170,81 @@ describe('Edge case – set() with no changes does not notify', () => {
   unsub();
 });
 
+describe('Concurrent updates – two payment status updates', () => {
+  store.reset();
+
+  const p1 = Promise.resolve().then(() => store.set({ multisig: { paymentId: 'MS_001', status: 'Completed' } }));
+  const p2 = Promise.resolve().then(() => store.set({ multisig: { paymentId: 'MS_002', status: 'Failed' } }));
+
+  // Run both updates concurrently and wait for both to settle.
+  Promise.all([p1, p2]).then(() => {
+    const s = store.get();
+    assert(s.multisig !== null && typeof s.multisig === 'object', 'multisig state present after concurrent updates');
+    assertEqual(s.multisig.paymentId, 'MS_002', 'latest concurrent update reflected in store');
+    assertEqual(s.multisig.status, 'Failed', 'latest concurrent status reflected in store');
+  });
+});
+
+describe('Concurrent updates – both statuses tracked without race', () => {
+  store.reset();
+
+  // Simulate two payments completing simultaneously, each writing its own
+  // status into a shared map so neither update clobbers the other.
+  const updates = [
+    Promise.resolve().then(() => store.set({ payments: { ...(store.get().payments || {}), MS_001: 'Completed' } })),
+    Promise.resolve().then(() => store.set({ payments: { ...(store.get().payments || {}), MS_002: 'Completed' } })),
+  ];
+
+  Promise.all(updates).then(() => {
+    const payments = store.get().payments || {};
+    assertEqual(payments.MS_001, 'Completed', 'first concurrent payment status reflected');
+    assertEqual(payments.MS_002, 'Completed', 'second concurrent payment status reflected');
+  });
+});
+
+describe('Failed update does not regress store state', () => {
+  store.reset();
+  store.set({ multisig: { paymentId: 'MS_010', status: 'Pending' } });
+  const before = JSON.stringify(store.get().multisig);
+
+  let threw = false;
+  try {
+    // A failing update (e.g. invalid payload) should not corrupt prior state.
+    store.set({ multisig: undefined });
+  } catch (e) {
+    threw = true;
+  }
+
+  const after = JSON.stringify(store.get().multisig);
+  assert(threw || after === before, 'failed update leaves prior state intact');
+  assertEqual(store.get().multisig.paymentId, 'MS_010', 'paymentId preserved after failed update');
+  assertEqual(store.get().multisig.status, 'Pending', 'status preserved after failed update');
+});
+
+describe('Subscribers notified on each update (not batched)', () => {
+  store.reset();
+
+  let calls = 0;
+  const unsub = store.subscribe(() => calls++);
+
+  store.set({ multisig: { paymentId: 'MS_020', status: 'Pending' } });
+  store.set({ multisig: { paymentId: 'MS_020', status: 'Completed' } });
+  store.set({ multisig: { paymentId: 'MS_020', status: 'Failed' } });
+
+  assertEqual(calls, 3, 'subscriber invoked once per update');
+
+  unsub();
+});
+
+describe('Isolation – reset clears state between cases', () => {
+  store.reset();
+  store.set({ multisig: { paymentId: 'MS_030', status: 'Completed' } });
+  store.reset();
+
+  assert(store.get().multisig === null, 'multisig cleared after reset');
+  assertEqual(store.get().filters.status, 'Any', 'filters reset to defaults');
+});
+
 // ── Summary ───────────────────────────────────────────────────────────────────
 
 console.log(`\n${passed + failed} tests: ${passed} passed, ${failed} failed\n`);

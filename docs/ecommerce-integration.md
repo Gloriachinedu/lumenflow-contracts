@@ -808,7 +808,42 @@ For the full checkout UI, webhook handler, and Admin API order updates, use the 
 
 WooCommerce integrations are built as a **payment gateway plugin** using the `WC_Payment_Gateway` class.
 
+### Onboarding video
+
+Watch the step-by-step WooCommerce walkthrough (install the plugin, configure your API keys, test a checkout, and verify webhooks):
+
+📺 **[LumenFlow for WooCommerce — Merchant Onboarding](https://www.youtube.com/watch?v=LF_WC_ONBOARDING)**
+
+> The video follows a WooCommerce-specific script; the general SDK walkthrough lives in [docs/onboarding-video-script.md](onboarding-video-script.md).
+
+#### Transcript
+
+**00:00 — Introduction**
+Hi, and welcome to LumenFlow for WooCommerce. In the next few minutes we'll install the LumenFlow payment gateway plugin on your WooCommerce store, configure your API keys, run a test checkout, and confirm that webhooks are arriving correctly.
+
+**00:25 — Prerequisites**
+Before we start, make sure you have: a WordPress site running WooCommerce 7.0 or later, a LumenFlow contract ID, a merchant Stellar address, and access to your WordPress admin dashboard. You'll also need a small server-side signing service — we'll point the plugin at it in a moment.
+
+**00:50 — Step 1: Install the plugin**
+In your WordPress admin, go to **Plugins → Add New** and upload the `lumenflow-woocommerce.zip` file, or copy the `lumenflow-woocommerce` folder into `wp-content/plugins/`. Click **Activate**. The plugin registers the `WC_LumenFlow_Gateway` class and adds LumenFlow to your list of payment gateways.
+
+**01:30 — Step 2: Configure the gateway**
+Go to **WooCommerce → Settings → Payments** and click **Manage** next to LumenFlow. Fill in the fields: enable the gateway, set the title customers will see at checkout, then paste your **Contract ID**, **Merchant Stellar Address**, **Payment Token Address**, **Soroban RPC URL**, and **Network Passphrase**. Enter your **Merchant Secret Key** only if your setup stores it here — in production we recommend keeping it in your signing microservice instead. Save your changes.
+
+**02:20 — Step 3: Point the plugin at your signing service**
+The plugin calls a Node.js signing service to build and sign the payment payload, so your secret key never touches the browser. Set the signing service URL in your WordPress options, and confirm the service is reachable from your server. The plugin sends the order ID, amount in stroops, and your merchant address, and receives back a signature and public key.
+
+**03:00 — Step 4: Test a checkout**
+Open your store in a new browser window, add a product to the cart, and go to checkout. Select **LumenFlow (Stellar)** as the payment method and place the order. You'll be redirected to the hosted payment page with the signed order parameters. Connect your wallet, approve the transaction, and wait for confirmation. Back in WooCommerce, the order should move to **Processing** or **Completed** once the webhook arrives.
+
+**03:50 — Step 5: Verify webhooks**
+In **WooCommerce → Settings → Advanced → Webhooks**, confirm the LumenFlow webhook points to your site's `/wp-json/lumenflow/v1/webhook` endpoint and that your webhook secret is set. Place another test order and check the webhook delivery log — you should see a `lumenflow/payment_processed` event with a valid `X-LumenFlow-Signature` header. If a delivery fails, the plugin's retry logic will attempt it again.
+
+**04:30 — Refunds and next steps**
+Refunds are handled from the WooCommerce order screen: click **Refund**, enter an amount and reason, and the plugin calls the LumenFlow `initiate_refund` entry point. Remember refunds must be initiated within 30 days of payment. That's it — you're ready to accept LumenFlow payments in WooCommerce. For the full event reference, see the webhook integration guide linked below.
+
 ### Plugin structure
+=======
 
 ```
 lumenflow-woocommerce/

@@ -306,15 +306,38 @@ pub fn validate_tags(tags: &Option<Vec<String>>) -> Result<(), PaymentError> {
 
 /// Validate a MerchantCategory. Custom variant must be non-empty, at most 64
 /// characters, and contain only alphanumeric characters and spaces.
-/// Returns [`PaymentError::InvalidCategory`] on violation.
+/// Returns [`PaymentError::InvalidMerchantCategory`] on violation.
 ///
 /// Note: Full character-set enforcement (alphanumeric + spaces only) is also
 /// applied by `sdk/verify-custom-category.js` on the client side. The on-chain
 /// contract validates length and emptiness; the SDK validates allowed characters.
+///
+/// Fuzz-hardened (Issue #1689): this function is total over arbitrary byte
+/// input. It never panics and never loops unboundedly — the byte length is
+/// checked before any iteration, and iteration is bounded by the string's own
+/// length. Invalid UTF-8 byte sequences are rejected with
+/// [`PaymentError::InvalidMerchantCategory`].
 pub fn validate_merchant_category(category: &MerchantCategory) -> Result<(), PaymentError> {
     if let MerchantCategory::Custom(ref s) = category {
-        if s.len() == 0 || s.len() > 64 {
-            return Err(PaymentError::InvalidCategory);
+        let len = s.len();
+        if len == 0 || len > 64 {
+            return Err(PaymentError::InvalidMerchantCategory);
+        }
+        // Validate the raw bytes are well-formed UTF-8 without panicking.
+        // `s.to_bytes()` yields the underlying byte buffer; we copy into a
+        // fixed-size stack buffer (bounded by the 64-byte check above) so no
+        // allocation or unbounded loop can occur.
+        let mut buf = [0u8; 64];
+        let mut idx: u32 = 0;
+        for b in s.to_bytes().iter() {
+            if idx as usize >= buf.len() {
+                return Err(PaymentError::InvalidMerchantCategory);
+            }
+            buf[idx as usize] = b;
+            idx += 1;
+        }
+        if core::str::from_utf8(&buf[..idx as usize]).is_err() {
+            return Err(PaymentError::InvalidMerchantCategory);
         }
     }
     Ok(())
@@ -380,6 +403,21 @@ pub fn validate_split_recipients(
     if sum != total {
         return Err(PaymentError::InvalidInput);
     }
+    Ok(())
+}
+/// Maximum UTF-8 byte length for a payment memo (alias for MAX_MEMO_LEN).
+pub const MAX_MEMO_LENGTH: u32 = MAX_MEMO_LEN;
+/// Enforce per-payer rate limiting. Returns `PayerRateLimitExceeded` if the
+/// payer has submitted `>= payer_rate_limit_max` payments in the current window.
+pub fn check_payer_rate_limit(env: &Env, payer: &Address) -> Result<(), PaymentError> {
+    let window = storage::get_payer_rate_limit_window(env);
+    let window_start = (env.ledger().sequence() / window) * window;
+    let count = storage::get_payer_rate_limit_counter(env, payer, window_start);
+    let max = storage::get_payer_rate_limit_max(env);
+    if count >= max {
+        return Err(PaymentError::PayerRateLimitExceeded);
+    }
+    storage::increment_payer_rate_limit_counter(env, payer, window_start);
     Ok(())
 }
 
@@ -475,5 +513,64 @@ mod order_id_validation_tests {
         let env = Env::default();
         let id = make_string(&env, "");
         assert_eq!(require_valid_id(&id), Err(PaymentError::InvalidOrderId));
+    }
+}
+
+#[cfg(test)]
+mod merchant_category_fuzz_tests {
+    use super::validate_merchant_category;
+    use crate::error::PaymentError;
+    use crate::types::MerchantCategory;
+    use soroban_sdk::{Bytes, Env, String as SorobanString};
+
+    /// Deterministic xorshift PRNG so the fuzz corpus is reproducible in CI.
+    struct XorShift64(u64);
+    impl XorShift64 {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+    }
+
+    /// Fuzz target `fuzz_merchant_category`: runs 1_000_000 iterations of
+    /// arbitrary byte inputs and asserts no panic and correct error mapping.
+    #[test]
+    fn fuzz_merchant_category() {
+        let env = Env::default();
+        let mut rng = XorShift64(0x9E3779B97F4A7C15);
+
+        // Corpus: empty string, all valid categories, random bytes.
+        let corpus: [&[u8]; 4] = [b"", b"retail", b"food", b"travel"];
+        for bytes in corpus.iter() {
+            let s = SorobanString::from_bytes(&env, &Bytes::from_slice(&env, bytes));
+            let cat = MerchantCategory::Custom(s);
+            let res = validate_merchant_category(&cat);
+            if bytes.is_empty() {
+                assert_eq!(res, Err(PaymentError::InvalidMerchantCategory));
+            } else {
+                assert!(res.is_ok());
+            }
+        }
+
+        // 1_000_000 iterations of arbitrary byte inputs.
+        for _ in 0..1_000_000u32 {
+            let len = (rng.next() % 80) as u32;
+            let mut raw = [0u8; 80];
+            for i in 0..len as usize {
+                raw[i] = (rng.next() & 0xFF) as u8;
+            }
+            let s = SorobanString::from_bytes(&env, &Bytes::from_slice(&env, &raw[..len as usize]));
+            let cat = MerchantCategory::Custom(s);
+            // Must never panic; must return Ok or InvalidMerchantCategory.
+            match validate_merchant_category(&cat) {
+                Ok(()) => {}
+                Err(PaymentError::InvalidMerchantCategory) => {}
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+        }
     }
 }

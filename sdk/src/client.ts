@@ -7,6 +7,9 @@ feat/sdk-rpc-retry-integration
 import { LumenFlowError } from './errors';
 import { withRetry, RetryConfig, DEFAULT_RETRY_CONFIG } from './retry';
 import { WebhookStatusTracker } from './webhookStatus';
+import { Address } from '@stellar/stellar-sdk';
+import { DisputeStatus, DisputePage } from './types';
+import { PaymentSummaryCache } from './paymentSummaryCache';
 
 /**
  * Delivery status of a webhook event, as returned by
@@ -95,6 +98,49 @@ export class Client {
    */
   getRetryConfig(): RetryConfig {
     return { ...this.retryConfig };
+  }
+
+  /**
+   * List disputes for the admin review queue.
+   *
+   * Admin-only: the contract enforces `require_auth` on `admin`, so the
+   * supplied address must be the contract administrator and must sign the
+   * transaction.
+   *
+   * Results are sorted by `opened_at` ascending (oldest disputes first) so
+   * that the review queue surfaces the longest-waiting cases at the top.
+   *
+   * @param admin - Stellar address of the contract administrator.
+   * @param statusFilter - Optional {@link DisputeStatus} to filter by; pass
+   *   `null` to return disputes in every status.
+   * @param page - Zero-based page index to fetch.
+   * @param limit - Maximum number of {@link DisputeRecord} entries per page.
+   * @returns A Promise resolving to a paginated {@link DisputePage}.
+   * @throws {LumenFlowError} if the caller is not the contract admin.
+   *
+   * @example
+   * const page = await client.listDisputes(
+   *   "GADMIN...",
+   *   DisputeStatus.Open,
+   *   0,
+   *   20,
+   * );
+   * for (const dispute of page.records) {
+   *   console.log(dispute.id, dispute.openedAt);
+   * }
+   */
+  async listDisputes(
+    admin: string,
+    statusFilter: DisputeStatus | null,
+    page: number,
+    limit: number
+  ): Promise<DisputePage> {
+    return await this.invoke("list_disputes", [
+      new Address(admin),
+      statusFilter,
+      page,
+      limit,
+    ]);
   }
 
   /**
@@ -203,6 +249,7 @@ import {
   DisputeOutcome,
   DisputeRecord,
   MultisigPayment,
+  MultisigPaymentPage,
   SortField,
   SortOrder,
   StatusFilter,
@@ -212,11 +259,19 @@ import {
   SubscriptionPlan,
   Subscription,
   FeeConfig,
+  NetTermEscrow,
+  CreateNetTermEscrowArgs,
 } from "./types";
 import { LumenFlowError, PaymentErrorCode } from "./errors";
 import { withIdempotency, IdempotentResult } from "./idempotency";
 import { withRetry, RetryConfig, DEFAULT_RETRY_CONFIG } from "./retry";
 import { validateClientConfig } from "./config";
+import {
+  OffChainPayerStore,
+  ErasureRequest,
+  requestErasure,
+  executeErasure,
+} from "./security/dataDeletion";
 
 /**
  * A function that signs a Stellar transaction.
@@ -394,6 +449,20 @@ export interface ClientConfig {
    * on-chain.
    */
   turretEndpoint?: string;
+   * Cache `getPaymentSummary` lookups in memory for a short window
+   * (30 seconds, max 500 entries). Cached entries are invalidated when the
+   * client submits a refund or a status change for the order.
+   * Defaults to `true`; pass `false` to disable the cache.
+   */
+  cacheEnabled?: boolean;
+   * Optional off-chain payer data store used by
+   * {@link LumenFlowClient.deactivateMerchantSelf} to trigger the GDPR
+   * erasure workflow after a merchant successfully deactivates their account.
+   *
+   * When omitted, self-service deactivation still settles on-chain but no
+   * off-chain data deletion is performed.
+   */
+  offChainPayerStore?: OffChainPayerStore;
 }
 
 /**
@@ -430,6 +499,8 @@ export class LumenFlowClient {
   private destroyed = false;
   private readonly subscriptionStops = new Set<() => void>();
   private turretEndpoint?: string;
+  private paymentSummaryCache?: PaymentSummaryCache;
+  private offChainPayerStore?: OffChainPayerStore;
 
   /**
    * Creates a new {@link LumenFlowClient}.
@@ -456,6 +527,9 @@ export class LumenFlowClient {
     this.strictVersionCheck = config.strictVersionCheck ?? false;
     this.retryConfig = { ...DEFAULT_RETRY_CONFIG, ...config.retryConfig };
     this.turretEndpoint = config.turretEndpoint;
+    this.paymentSummaryCache =
+      config.cacheEnabled === false ? undefined : new PaymentSummaryCache();
+    this.offChainPayerStore = config.offChainPayerStore;
   }
 
   /**
@@ -625,6 +699,27 @@ export class LumenFlowClient {
     return await this.call("get_contract_version", []);
   }
 
+  /**
+   * Returns a paginated list of token addresses currently on the allowlist.
+   *
+   * This is a read-only entrypoint: no signer or authentication is required.
+   *
+   * @param page - Zero-based page index (the first page is `0`).
+   * @param limit - Maximum number of token addresses to return per page.
+   *   Values are clamped to a sane range before being sent to the contract.
+   * @returns A Promise resolving to the decoded list of allowed token addresses.
+   *
+   * @example
+   * const tokens = await client.getAllowedTokens(0, 20);
+   * console.log(tokens);
+   */
+  async getAllowedTokens(page: number, limit: number): Promise<string[]> {
+    const safePage = Math.max(0, Math.floor(page));
+    const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
+    const result = await this.call("get_allowed_tokens", [safePage, safeLimit]);
+    return Array.isArray(result) ? result : [];
+  }
+
   async setAdmin(admin: string): Promise<void> {
     await this.invoke("set_admin", [new Address(admin)]);
   }
@@ -788,8 +883,32 @@ export class LumenFlowClient {
   }
 
   /**
+   * Update a merchant's category (self-service, rate-limited to once per 30 days).
+   * Admins may call this for any merchant at any time.
+   *
+   * @param caller - Merchant (self) or admin address (must sign).
+   * @param merchantAddress - Merchant whose category will change.
+   * @param category - New category.
+   */
+  async updateMerchantCategory(
+    caller: string,
+    merchantAddress: string,
+    category: MerchantCategory
+  ): Promise<void> {
+    await this.invoke("update_merchant_category", [
+      new Address(caller),
+      new Address(merchantAddress),
+      serializeMerchantCategory(category),
+    ]);
+  }
+
+  /**
    * Deactivates a merchant, preventing them from receiving payments.
    * Only an admin can deactivate a merchant.
+   *
+   * This is the **admin-initiated** path. For merchant self-service
+   * deactivation (which also triggers off-chain data deletion), use
+   * {@link deactivateMerchantSelf} instead.
    *
    * @param admin - Stellar address of the administrator (must sign).
    * @param merchantAddress - Stellar address of the merchant to deactivate.
@@ -802,6 +921,53 @@ export class LumenFlowClient {
       new Address(admin),
       new Address(merchantAddress),
     ]);
+  }
+
+  /**
+   * Deactivates the calling merchant's own account (self-service).
+   *
+   * Unlike the admin-initiated {@link deactivateMerchant}, this helper invokes
+   * the `deactivate_merchant` contract entrypoint with **only** the merchant
+   * address; the contract authenticates the merchant and rejects the call if
+   * any payments are still `Pending` or any escrows are still `Locked`.
+   *
+   * On success the merchant's status becomes `Deactivated`, which prevents new
+   * payments from being processed. The SDK then triggers the off-chain GDPR
+   * erasure workflow (see `security/dataDeletion.ts`) against the configured
+   * {@link ClientConfig.offChainPayerStore}, if one was supplied:
+   *
+   * 1. `requestErasure` records the erasure request for the merchant.
+   * 2. `executeErasure` performs the actual deletion of off-chain payer data.
+   *
+   * If no `offChainPayerStore` is configured, the on-chain deactivation still
+   * completes and the returned {@link ErasureRequest} is `null`.
+   *
+   * @param merchantAddress - Stellar address of the merchant deactivating
+   *   their own account (must sign).
+   * @returns A Promise resolving to the {@link ErasureRequest} created for the
+   *   off-chain deletion, or `null` when no off-chain store is configured.
+   * @throws {@link LumenFlowError} if the merchant is not found, is not
+   *   authorised, or still has pending payments / locked escrows.
+   *
+   * @example
+   * const erasure = await client.deactivateMerchantSelf("GMERCHANT...");
+   * console.log("Off-chain erasure request:", erasure?.id);
+   */
+  async deactivateMerchantSelf(
+    merchantAddress: string
+  ): Promise<ErasureRequest | null> {
+    await this.invoke("deactivate_merchant", [new Address(merchantAddress)]);
+
+    if (!this.offChainPayerStore) {
+      return null;
+    }
+
+    const request = await requestErasure(
+      this.offChainPayerStore,
+      merchantAddress
+    );
+    await executeErasure(this.offChainPayerStore, request);
+    return request;
   }
 
   /**
@@ -862,6 +1028,41 @@ export class LumenFlowClient {
    */
   async isRegistered(merchantAddress: string): Promise<boolean> {
     return await this.call("is_registered", [new Address(merchantAddress)]);
+  }
+
+  /**
+   * Sets or clears the merchant's dedicated payout (settlement) address.
+   *
+   * When a payout address is configured, all token transfers resulting from
+   * payments to this merchant are sent to the payout address instead of the
+   * merchant's registered wallet address. This allows larger merchants to
+   * route settlement funds to a separate cold-storage treasury account.
+   *
+   * Pass `null` to clear the override and resume settling to the merchant's
+   * registered wallet address.
+   *
+   * @param merchant - Stellar address of the merchant (must sign).
+   * @param payoutAddress - Stellar address that should receive settlements, or
+   *   `null` to remove the override.
+   * @returns A Promise that resolves when the payout address has been updated.
+   * @throws {@link LumenFlowError} with `PaymentErrorCode.MerchantNotFound` if the merchant is not registered.
+   * @throws {@link LumenFlowError} with `PaymentErrorCode.Unauthorized` if the caller is not the merchant.
+   *
+   * @example
+   * // Route settlements to a cold-storage treasury address
+   * await client.setPayoutAddress("GMERCHANT...", "GTREASURY...");
+   *
+   * // Revert to the merchant's registered wallet address
+   * await client.setPayoutAddress("GMERCHANT...", null);
+   */
+  async setPayoutAddress(
+    merchant: string,
+    payoutAddress: string | null
+  ): Promise<void> {
+    await this.invoke("set_payout_address", [
+      new Address(merchant),
+      payoutAddress === null ? null : new Address(payoutAddress),
+    ]);
   }
 
   // ── Payment processing ────────────────────────────────────────────────────
@@ -964,7 +1165,8 @@ export class LumenFlowClient {
     amount: bigint,
     memo: string,
     tags: string[] | null,
-    nonce: bigint
+    nonce: bigint,
+    externalId?: string | null
   ): Promise<void> {
     await this.invoke("process_payment_with_nonce", [
       new Address(payer),
@@ -975,6 +1177,7 @@ export class LumenFlowClient {
       memo,
       tags,
       nonce,
+      externalId ?? null,
     ]);
   }
 
@@ -996,6 +1199,11 @@ export class LumenFlowClient {
    * @param nonce           - Replay-prevention nonce (fetch current and increment by 1).
    * @param idempotencyKey  - Optional caller-supplied key.  Identical keys within
    *                          the 5-minute TTL return the cached result without a new call.
+   * @param externalId      - Optional merchant-side external order ID (e.g. a
+   *                          Shopify or SAP order number). When supplied, the
+   *                          contract indexes the payment under
+   *                          `(merchantAddress, externalId)` so it can later be
+   *                          looked up via {@link getPaymentByExternalId}.
    *
    * @example
    * ```typescript
@@ -1014,9 +1222,10 @@ export class LumenFlowClient {
     memo: string,
     tags: string[] | null,
     nonce: bigint,
-    idempotencyKey?: string
+    idempotencyKey?: string,
+    externalId?: string | null
   ): Promise<void> {
-    return withIdempotency(idempotencyKey, () =>
+    await withIdempotency(idempotencyKey, () =>
       this.processPaymentWithNonce(
         payer,
         orderId,
@@ -1025,9 +1234,11 @@ export class LumenFlowClient {
         amount,
         memo,
         tags,
-        nonce
+        nonce,
+        externalId
       )
     );
+    this.paymentSummaryCache?.invalidate(orderId);
   }
 
   async batchPayment(
@@ -1126,6 +1337,35 @@ export class LumenFlowClient {
   }
 
   /**
+   * Retrieves a {@link PaymentOrder} using the merchant's own external order ID
+   * (e.g. a Shopify or SAP order number) rather than the LumenFlow order ID.
+   *
+   * The contract maintains a secondary index keyed by
+   * `(merchant, external_id)` → `order_id`, populated when a payment is
+   * processed with an `externalId`.
+   *
+   * @param merchant - Stellar address of the merchant that owns the payment.
+   * @param externalId - The merchant-side external order identifier supplied
+   *   when the payment was processed.
+   * @returns A Promise resolving to the full {@link PaymentOrder} record.
+   * @throws {@link LumenFlowError} with `PaymentErrorCode.PaymentNotFound` if no
+   *   payment is indexed under `(merchant, externalId)`.
+   *
+   * @example
+   * const order = await client.getPaymentByExternalId("GMERCHANT...", "SHOPIFY-1001");
+   * console.log(order.orderId, order.amount, order.status);
+   */
+  async getPaymentByExternalId(
+    merchant: string,
+    externalId: string
+  ): Promise<PaymentOrder> {
+    return await this.call("get_payment_by_external_id", [
+      new Address(merchant),
+      externalId,
+    ]);
+  }
+
+  /**
    * Appends a freeform note to an existing payment record.
    * Only the merchant associated with the payment may add notes.
    *
@@ -1156,7 +1396,14 @@ export class LumenFlowClient {
    * @throws {@link LumenFlowError} with `PaymentErrorCode.PaymentNotFound` if the order does not exist.
    */
   async getPaymentSummary(orderId: string): Promise<PaymentSummary> {
-    return await this.call("get_payment_summary", [orderId]);
+    const cached = this.paymentSummaryCache?.get(orderId);
+    if (cached) return cached;
+
+    const summary: PaymentSummary = await this.call("get_payment_summary", [
+      orderId,
+    ]);
+    this.paymentSummaryCache?.set(orderId, summary);
+    return summary;
   }
 
   /**
@@ -1180,6 +1427,7 @@ export class LumenFlowClient {
       orderId,
       refundedAmount,
     ]);
+    this.paymentSummaryCache?.invalidate(orderId);
   }
 
   /**
@@ -1374,6 +1622,7 @@ export class LumenFlowClient {
       amount,
       reason,
     ]);
+    this.paymentSummaryCache?.invalidate(orderId);
   }
 
   /**
@@ -1430,6 +1679,44 @@ export class LumenFlowClient {
    */
   async getRefund(refundId: string): Promise<RefundRecord> {
     return await this.call("get_refund", [refundId]);
+  }
+
+  /**
+   * Fetches the status of a specific dispute by its ID.
+   *
+   * Calls the read-only `get_dispute` contract entrypoint. No signer is
+   * required. When `caller` is supplied, the contract verifies that the
+   * caller is the payer of the underlying payment, the merchant, or the
+   * contract admin, and returns the full {@link DisputeRecord}. When
+   * `caller` is omitted, only the public-safe dispute status (outcome) is
+   * returned, with sensitive fields gated.
+   *
+   * @param disputeId - Unique identifier of the dispute to query.
+   * @param caller - Optional Stellar address of the requesting party (payer,
+   *   merchant, or admin). Omit to retrieve the public-safe status projection.
+   * @returns A Promise resolving to the {@link DisputeRecord} (or public-safe
+   *   status projection when `caller` is omitted).
+   * @throws {@link LumenFlowError} with `PaymentErrorCode.DisputeNotFound` if
+   *   no dispute exists for `disputeId`.
+   * @throws {@link LumenFlowError} with `PaymentErrorCode.Unauthorized` if
+   *   `caller` is not the payer, merchant, or admin.
+   *
+   * @example
+   * // Full record for an involved party
+   * const dispute = await client.getDispute("refund-001", "GPAYER...");
+   *
+   * // Public-safe status only (no caller)
+   * const status = await client.getDispute("refund-001");
+   */
+  async getDispute(
+    disputeId: string,
+    caller?: string
+  ): Promise<DisputeRecord> {
+    const args: any[] = [disputeId];
+    if (caller !== undefined) {
+      args.push(new Address(caller));
+    }
+    return await this.call("get_dispute", args);
   }
 
   /**
@@ -1641,6 +1928,39 @@ export class LumenFlowClient {
     await this.invoke("execute_multisig_payment", [
       new Address(payer),
       paymentId,
+    ]);
+  }
+
+  /**
+   * Returns a paginated list of multisig payments that are still awaiting the
+   * given signer's approval.
+   *
+   * Only payments where `signer` appears in the required signers list **and**
+   * has not yet signed are included. The contract enforces `require_auth` on
+   * `signer`, so the signer's authorisation is required.
+   *
+   * @param signer - Stellar address of the signer whose pending payments to list.
+   * @param cursor - Opaque pagination cursor from a previous response, or `null` to start from the beginning.
+   * @param limit - Maximum number of records per page (1–100). Defaults to `20`.
+   * @returns A Promise resolving to a {@link MultisigPaymentPage} containing the
+   *   pending {@link MultisigPayment} records and the next cursor.
+   * @throws {@link LumenFlowError} if the caller is not authorised.
+   *
+   * @example
+   * const page = await client.getPendingMultisigPayments("GSIGNER...", null, 20);
+   * for (const payment of page.records) {
+   *   console.log(payment.paymentId, payment.amount);
+   * }
+   */
+  async getPendingMultisigPayments(
+    signer: string,
+    cursor: string | null = null,
+    limit: number = 20
+  ): Promise<MultisigPaymentPage> {
+    return await this.call("get_pending_multisig_payments", [
+      new Address(signer),
+      cursor,
+      limit,
     ]);
   }
 
@@ -1857,6 +2177,63 @@ export class LumenFlowClient {
       new Address(caller),
       requestId,
     ]);
+  }
+
+  // ── Net-term (B2B / Net-30) escrows ───────────────────────────────────────
+
+  /**
+   * Creates a net-term escrow for B2B / Net-30 payment terms.
+   *
+   * Funds are committed at order time and released either after `net_days`
+   * days or upon delivery confirmation. The escrow's `unlock_at` timestamp is
+   * computed as `created_at + (net_days * 86400)`.
+   *
+   * @param merchant - Stellar address of the merchant receiving the funds.
+   * @param amount - Escrow amount in the token's smallest unit (e.g. stroops).
+   * @param netDays - Number of days until the escrow unlocks (e.g. `30` for Net-30).
+   * @returns A Promise resolving to the created {@link NetTermEscrow}.
+   *
+   * @example
+   * const escrow = await client.createNetTermEscrow("GMERCHANT...", 1_000_000_000n, 30);
+   * console.log(escrow.unlockAt);
+   */
+  async createNetTermEscrow(
+    merchant: string,
+    amount: bigint,
+    netDays: number
+  ): Promise<NetTermEscrow> {
+    if (!Number.isInteger(netDays) || netDays <= 0) {
+      throw new Error(
+        `createNetTermEscrow: netDays must be a positive integer (got ${netDays}).`
+      );
+    }
+
+    const created_at = BigInt(Math.floor(Date.now() / 1000));
+    const unlock_at = created_at + BigInt(netDays) * 86400n;
+
+    const args: CreateNetTermEscrowArgs = {
+      merchant,
+      amount,
+      netDays,
+      createdAt: created_at,
+      unlockAt: unlock_at,
+    };
+
+    const result = await this.invoke("create_net_term_escrow", [
+      new Address(args.merchant),
+      args.amount,
+      args.netDays,
+      args.unlockAt,
+    ]);
+
+    return {
+      merchant: args.merchant,
+      amount: args.amount,
+      netDays: args.netDays,
+      createdAt: args.createdAt,
+      unlockAt: args.unlockAt,
+      ...(result && typeof result === "object" ? result : {}),
+    } as NetTermEscrow;
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────

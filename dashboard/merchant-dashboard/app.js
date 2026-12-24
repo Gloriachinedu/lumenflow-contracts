@@ -165,6 +165,230 @@ const accountEl  = document.getElementById('account');
 const tableBody  = document.querySelector('#refundsTable tbody');
 const emptyEl    = document.getElementById('empty');
 
+// ── Net-term escrow helpers ───────────────────────────────────────────────────
+
+/**
+ * Returns true when an escrow record represents a net-term (B2B) escrow,
+ * i.e. one created with `create_net_term_escrow` and carrying a net-days term.
+ *
+ * @param {object} escrow
+ * @returns {boolean}
+ */
+function isNetTermEscrow(escrow) {
+  if (!escrow) return false;
+  if (escrow.netDays != null || escrow.net_days != null) return true;
+  return String(escrow.escrowType || escrow.escrow_type || '').toLowerCase() === 'net_term';
+}
+
+/**
+ * Splits a list of escrows into standard and net-term buckets.
+ *
+ * @param {object[]} escrows
+ * @returns {{standard: object[], netTerm: object[]}}
+ */
+function partitionEscrows(escrows) {
+  const standard = [];
+  const netTerm  = [];
+  for (const e of escrows || []) {
+    if (isNetTermEscrow(e)) netTerm.push(e);
+    else standard.push(e);
+  }
+  return { standard, netTerm };
+}
+
+/**
+ * Normalises a raw escrow record (camelCase or snake_case) into the shape
+ * used by the dashboard renderers.
+ *
+ * @param {object} e
+ * @returns {object}
+ */
+function normalizeEscrow(e) {
+  const netDays = e.netDays != null ? Number(e.netDays)
+    : (e.net_days != null ? Number(e.net_days) : null);
+  return {
+    id:        e.id || e.escrowId || e.escrow_id || '',
+    orderId:   e.orderId || e.order_id || '',
+    merchant:  e.merchant || '',
+    amount:    Number(e.amount || 0),
+    token:     e.token || 'native',
+    status:    e.status || '',
+    createdAt: e.createdAt != null ? Number(e.createdAt)
+      : (e.created_at != null ? Number(e.created_at) : null),
+    unlockAt:  e.unlockAt != null ? Number(e.unlockAt)
+      : (e.unlock_at != null ? Number(e.unlock_at) : null),
+    netDays,
+    isNetTerm: isNetTermEscrow(e),
+  };
+}
+
+/**
+ * Formats a Unix timestamp (seconds) as a local date-time string, or '—'.
+ * @param {number|null} ts
+ * @returns {string}
+ */
+function formatUnixTs(ts) {
+  if (ts == null || isNaN(ts)) return '—';
+  return new Date(ts * 1000).toLocaleString();
+}
+
+/**
+ * Renders the standard escrow list into #standardEscrowsTable.
+ * @param {object[]} escrows - normalised escrow records
+ */
+function renderStandardEscrows(escrows) {
+  const bodyEl  = document.querySelector('#standardEscrowsTable tbody');
+  const emptyEl2 = document.getElementById('standardEscrowsEmpty');
+  if (!bodyEl) return;
+
+  bodyEl.innerHTML = '';
+  if (!escrows.length) {
+    if (emptyEl2) emptyEl2.style.display = 'block';
+    return;
+  }
+  if (emptyEl2) emptyEl2.style.display = 'none';
+
+  escrows.forEach(e => {
+    const tr = document.createElement('tr');
+    tr.dataset.escrowType = 'standard';
+    tr.innerHTML = `
+      <td>${e.id}</td>
+      <td>${e.orderId}</td>
+      <td>${formatAmount(e.amount, e.token)}</td>
+      <td>${e.status}</td>
+      <td>${formatUnixTs(e.createdAt)}</td>
+    `;
+    bodyEl.appendChild(tr);
+  });
+}
+
+/**
+ * Renders the net-term (B2B) escrow list into #netTermEscrowsTable, showing
+ * the net days and the scheduled unlock_at timestamp.
+ * @param {object[]} escrows - normalised escrow records
+ */
+function renderNetTermEscrows(escrows) {
+  const bodyEl  = document.querySelector('#netTermEscrowsTable tbody');
+  const emptyEl2 = document.getElementById('netTermEscrowsEmpty');
+  if (!bodyEl) return;
+
+  bodyEl.innerHTML = '';
+  if (!escrows.length) {
+    if (emptyEl2) emptyEl2.style.display = 'block';
+    return;
+  }
+  if (emptyEl2) emptyEl2.style.display = 'none';
+
+  escrows.forEach(e => {
+    const tr = document.createElement('tr');
+    tr.dataset.escrowType = 'net_term';
+    tr.innerHTML = `
+      <td>${e.id}</td>
+      <td>${e.orderId}</td>
+      <td>${formatAmount(e.amount, e.token)}</td>
+      <td>${e.netDays != null ? `Net-${e.netDays}` : '—'}</td>
+      <td>${formatUnixTs(e.unlockAt)}</td>
+      <td>${e.status}</td>
+    `;
+    bodyEl.appendChild(tr);
+  });
+}
+
+/**
+ * Fetches escrows for the connected merchant and renders standard and
+ * net-term escrows in their separate dashboard sections.
+ */
+async function fetchEscrows() {
+  const standardBody = document.querySelector('#standardEscrowsTable tbody');
+  const netTermBody  = document.querySelector('#netTermEscrowsTable tbody');
+  if (!standardBody && !netTermBody) return;
+
+  if (DEMO_MODE || !state.client) {
+    const mock = buildMockEscrows().map(normalizeEscrow);
+    const { standard, netTerm } = partitionEscrows(mock);
+    renderStandardEscrows(standard);
+    renderNetTermEscrows(netTerm);
+    return;
+  }
+
+  if (!state.wallet) {
+    renderStandardEscrows([]);
+    renderNetTermEscrows([]);
+    return;
+  }
+
+  const merchant = state.wallet.account;
+  if (!getApiKey()) {
+    // API key error is already surfaced by fetchRefunds; just render empty.
+    renderStandardEscrows([]);
+    renderNetTermEscrows([]);
+    return;
+  }
+
+  try {
+    const res = await apiFetch(
+      `/dashboard/merchants/${encodeURIComponent(merchant)}/escrows?limit=50`
+    );
+    if (!res.ok) throw new Error(`Failed to load escrows (${res.status})`);
+    const body = await res.json();
+    const raw = Array.isArray(body) ? body : (body.escrows || []);
+    const escrows = raw.map(normalizeEscrow);
+    const { standard, netTerm } = partitionEscrows(escrows);
+    renderStandardEscrows(standard);
+    renderNetTermEscrows(netTerm);
+  } catch (err) {
+    if (err && (err.status === 401 || err.status === 429)) return; // already surfaced
+    showError(friendlyError(err));
+  }
+}
+
+/** Mock escrow data for demo mode, including net-term escrows. */
+function buildMockEscrows() {
+  const now = Math.floor(Date.now() / 1000);
+  return [
+    {
+      id: 'esc_001',
+      orderId: 'ORDER_001',
+      merchant: 'demo-merchant',
+      amount: 10_0000000,
+      token: 'native',
+      status: 'locked',
+      createdAt: now - 86_400,
+    },
+    {
+      id: 'esc_002',
+      orderId: 'ORDER_002',
+      merchant: 'demo-merchant',
+      amount: 5_0000000,
+      token: 'native',
+      status: 'released',
+      createdAt: now - 3 * 86_400,
+    },
+    {
+      id: 'esc_net_001',
+      orderId: 'ORDER_B2B_001',
+      merchant: 'demo-merchant',
+      amount: 50_0000000,
+      token: 'USDC',
+      status: 'locked',
+      createdAt: now - 2 * 86_400,
+      netDays: 30,
+      unlockAt: now - 2 * 86_400 + 30 * 86_400,
+    },
+    {
+      id: 'esc_net_002',
+      orderId: 'ORDER_B2B_002',
+      merchant: 'demo-merchant',
+      amount: 25_0000000,
+      token: 'USDC',
+      status: 'locked',
+      createdAt: now - 86_400,
+      netDays: 30,
+      unlockAt: now - 86_400 + 30 * 86_400,
+    },
+  ];
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //  PAYMENT LINK GENERATOR
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -827,6 +1051,14 @@ function renderSettlementReport(report) {
   const bodyEl    = document.querySelector('#settlementTable tbody');
   const emptyEl2  = document.getElementById('settlementEmpty');
   if (!summaryEl || !bodyEl) return;
+  // Ensure the selection column header exists when the table is rendered.
+  const thead = document.querySelector('#settlementTable thead tr');
+  if (thead && !thead.querySelector('.invoice-select-header')) {
+    const th = document.createElement('th');
+    th.className = 'invoice-select-header';
+    th.textContent = '';
+    thead.insertBefore(th, thead.firstChild);
+  }
 
   const t = report.totals;
   summaryEl.innerHTML = `
@@ -843,16 +1075,28 @@ function renderSettlementReport(report) {
     return;
   }
   if (emptyEl2) emptyEl2.style.display = 'none';
+  // Clear selections that are no longer present in the report.
+  const present = new Set(report.items.map(it => it.orderId));
+  for (const key of Array.from(selectedPayments.keys())) {
+    if (!present.has(key)) selectedPayments.delete(key);
+  }
+  updateInvoiceButtonState();
 
   report.items.forEach(it => {
     const tr = document.createElement('tr');
+    const checked = selectedPayments.has(it.orderId) ? 'checked' : '';
     tr.innerHTML = `
+      <td><input type="checkbox" class="invoice-select" data-order-id="${it.orderId}" ${checked} aria-label="Select payment ${it.orderId} for invoice"></td>
       <td>${it.orderId}</td>
       <td>${formatAmount(it.amount, it.token)}</td>
       <td>${formatAmount(it.fee, it.token)}</td>
       <td>${formatAmount(it.net, it.token)}</td>
       <td>${new Date(it.timestamp).toLocaleString()}</td>
     `;
+    const cb = tr.querySelector('.invoice-select');
+    if (cb) {
+      cb.addEventListener('change', () => togglePaymentSelection(it, cb.checked));
+    }
     bodyEl.appendChild(tr);
   });
 }
@@ -929,6 +1173,270 @@ function exportSettlementJson() {
   if (refreshBtn) refreshBtn.addEventListener('click', refreshSettlementReport);
   if (csvBtn)     csvBtn.addEventListener('click', exportSettlementCsv);
   if (jsonBtn)    jsonBtn.addEventListener('click', exportSettlementJson);
+})();
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  INVOICE GENERATION (client-side PDF)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/** localStorage keys for merchant dashboard invoice settings. */
+const INVOICE_LOGO_STORAGE   = 'lumenflow_merchant_logo';
+const INVOICE_LOCALE_STORAGE = 'lumenflow_merchant_locale';
+const INVOICE_NAME_STORAGE   = 'lumenflow_merchant_name';
+
+/** CDN URL for jsPDF (loaded lazily on first invoice generation). */
+const JSPDF_CDN_URL = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js';
+
+/** Selected payment records (keyed by orderId) for invoice generation. */
+const selectedPayments = new Map();
+
+/** Cached jsPDF constructor once loaded. */
+let jsPdfCtor = null;
+
+/** Returns the configured merchant locale (falls back to the browser locale). */
+function getMerchantLocale() {
+  try {
+    return localStorage.getItem(INVOICE_LOCALE_STORAGE) || navigator.language || 'en-US';
+  } catch {
+    return 'en-US';
+  }
+}
+
+/** Persists the merchant locale. */
+function setMerchantLocale(locale) {
+  try {
+    if (locale) localStorage.setItem(INVOICE_LOCALE_STORAGE, locale);
+    else localStorage.removeItem(INVOICE_LOCALE_STORAGE);
+  } catch { /* ignore storage errors */ }
+}
+
+/** Returns the configured merchant display name. */
+function getMerchantName() {
+  try {
+    return localStorage.getItem(INVOICE_NAME_STORAGE) || '';
+  } catch {
+    return '';
+  }
+}
+
+/** Persists the merchant display name. */
+function setMerchantName(name) {
+  try {
+    if (name) localStorage.setItem(INVOICE_NAME_STORAGE, name);
+    else localStorage.removeItem(INVOICE_NAME_STORAGE);
+  } catch { /* ignore storage errors */ }
+}
+
+/** Returns the stored merchant logo data URL, if any. */
+function getMerchantLogo() {
+  try {
+    return localStorage.getItem(INVOICE_LOGO_STORAGE) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Persists (or clears) the merchant logo data URL. */
+function setMerchantLogo(dataUrl) {
+  try {
+    if (dataUrl) localStorage.setItem(INVOICE_LOGO_STORAGE, dataUrl);
+    else localStorage.removeItem(INVOICE_LOGO_STORAGE);
+  } catch { /* ignore storage errors */ }
+}
+
+/** Formats a raw token amount using the merchant locale. */
+function formatInvoiceAmount(amount, token, locale) {
+  const { symbol, decimals } = resolveTokenMetadata(token || 'native');
+  const value = Number(amount || 0) / Math.pow(10, decimals);
+  const num = new Intl.NumberFormat(locale, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: decimals,
+  }).format(value);
+  return `${num} ${symbol}`;
+}
+
+/** Formats a timestamp using the merchant locale. */
+function formatInvoiceDate(ts, locale) {
+  const ms = toMs(ts);
+  if (isNaN(ms)) return '—';
+  return new Intl.DateTimeFormat(locale, {
+    year: 'numeric', month: 'short', day: '2-digit',
+    hour: '2-digit', minute: '2-digit',
+  }).format(new Date(ms));
+}
+
+/** Lazily loads jsPDF from CDN and resolves with the constructor. */
+function loadJsPdf() {
+  if (jsPdfCtor) return Promise.resolve(jsPdfCtor);
+  if (typeof window !== 'undefined' && window.jspdf && window.jspdf.jsPDF) {
+    jsPdfCtor = window.jspdf.jsPDF;
+    return Promise.resolve(jsPdfCtor);
+  }
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = JSPDF_CDN_URL;
+    script.async = true;
+    script.onload = () => {
+      if (window.jspdf && window.jspdf.jsPDF) {
+        jsPdfCtor = window.jspdf.jsPDF;
+        resolve(jsPdfCtor);
+      } else {
+        reject(new Error('jsPDF failed to initialise.'));
+      }
+    };
+    script.onerror = () => reject(new Error('Could not load the PDF library. Check your connection.'));
+    document.head.appendChild(script);
+  });
+}
+
+/** Toggles selection of a payment record for invoice generation. */
+function togglePaymentSelection(item, checked) {
+  if (checked) selectedPayments.set(item.orderId, item);
+  else selectedPayments.delete(item.orderId);
+  updateInvoiceButtonState();
+}
+
+/** Enables/disables the generate-invoice button based on selection. */
+function updateInvoiceButtonState() {
+  const btn = document.getElementById('generateInvoiceBtn');
+  if (!btn) return;
+  const count = selectedPayments.size;
+  btn.disabled = count === 0;
+  btn.textContent = count
+    ? `🧾 Generate Invoice (${count})`
+    : '🧾 Generate Invoice';
+}
+
+/**
+ * Builds and downloads a PDF invoice for the currently selected payments.
+ * All rendering happens client-side; no server round-trip is performed.
+ */
+async function generateInvoicePdf() {
+  const items = Array.from(selectedPayments.values());
+  if (!items.length) {
+    showError('Select at least one payment to generate an invoice.');
+    return;
+  }
+
+  let JsPDF;
+  try {
+    JsPDF = await loadJsPdf();
+  } catch (err) {
+    showError(err.message || 'PDF library unavailable.');
+    return;
+  }
+
+  const locale = getMerchantLocale();
+  const merchantName = getMerchantName() || (state.wallet ? shorten(state.wallet.account) : 'Merchant');
+  const logo = getMerchantLogo();
+
+  const doc = new JsPDF({ unit: 'pt', format: 'a4' });
+  const pageWidth  = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 40;
+  let y = margin;
+
+  // Header: logo + merchant name
+  if (logo) {
+    try {
+      doc.addImage(logo, 'PNG', margin, y, 60, 60);
+    } catch { /* ignore invalid image */ }
+  }
+  const headerX = logo ? margin + 72 : margin;
+  doc.setFontSize(18);
+  doc.text('INVOICE', headerX, y + 18);
+  doc.setFontSize(11);
+  doc.text(merchantName, headerX, y + 36);
+  if (state.wallet && state.wallet.account) {
+    doc.setFontSize(8);
+    doc.text(state.wallet.account, headerX, y + 50);
+  }
+  y += 80;
+
+  // Table header
+  doc.setFontSize(9);
+  const cols = [
+    { label: 'Date',           x: margin },
+    { label: 'Transaction ID', x: margin + 110 },
+    { label: 'Payer',          x: margin + 230 },
+    { label: 'Amount',         x: margin + 330 },
+    { label: 'Fee',            x: margin + 410 },
+    { label: 'Net',            x: margin + 470 },
+  ];
+  cols.forEach(c => doc.text(c.label, c.x, y));
+  y += 12;
+  doc.setLineWidth(0.5);
+  doc.line(margin, y, pageWidth - margin, y);
+  y += 14;
+
+  // Rows
+  doc.setFontSize(8);
+  for (const it of items) {
+    if (y > pageHeight - margin - 40) {
+      doc.addPage();
+      y = margin;
+    }
+    const dateStr = formatInvoiceDate(it.timestamp, locale);
+    const payer   = it.payer || it.customer || '—';
+    const txId    = it.txId || it.transactionId || it.orderId || '—';
+    doc.text(String(dateStr), cols[0].x, y);
+    doc.text(String(txId).slice(0, 18), cols[1].x, y);
+    doc.text(String(payer).slice(0, 16), cols[2].x, y);
+    doc.text(formatInvoiceAmount(it.amount, it.token, locale), cols[3].x, y);
+    doc.text(formatInvoiceAmount(it.fee, it.token, locale), cols[4].x, y);
+    doc.text(formatInvoiceAmount(it.net, it.token, locale), cols[5].x, y);
+    y += 14;
+  }
+
+  // Totals
+  y += 10;
+  doc.setLineWidth(0.5);
+  doc.line(margin, y, pageWidth - margin, y);
+  y += 16;
+  const totals = aggregateTotals(items);
+  doc.setFontSize(10);
+  doc.text(`Total gross: ${formatInvoiceAmount(totals.grossVolume, 'native', locale)}`, margin, y);
+  y += 14;
+  doc.text(`Total fees: ${formatInvoiceAmount(totals.totalFees, 'native', locale)}`, margin, y);
+  y += 14;
+  doc.text(`Total net: ${formatInvoiceAmount(totals.netVolume, 'native', locale)}`, margin, y);
+
+  const filename = `lumenflow-invoice-${new Date().toISOString().slice(0, 10)}.pdf`;
+  doc.save(filename);
+  announce('Invoice PDF downloaded');
+}
+
+/** Wires up invoice settings + selection UI (guarded — elements may be absent). */
+(function initInvoiceUi() {
+  const logoInput   = document.getElementById('merchantLogoInput');
+  const localeInput = document.getElementById('merchantLocaleInput');
+  const nameInput   = document.getElementById('merchantNameInput');
+  const genBtn      = document.getElementById('generateInvoiceBtn');
+
+  if (localeInput) {
+    localeInput.value = getMerchantLocale();
+    localeInput.addEventListener('change', () => setMerchantLocale(localeInput.value.trim()));
+  }
+  if (nameInput) {
+    nameInput.value = getMerchantName();
+    nameInput.addEventListener('change', () => setMerchantName(nameInput.value.trim()));
+  }
+  if (logoInput) {
+    logoInput.addEventListener('change', () => {
+      const file = logoInput.files && logoInput.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        setMerchantLogo(reader.result);
+        announce('Merchant logo saved');
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  if (genBtn) {
+    genBtn.addEventListener('click', generateInvoicePdf);
+    updateInvoiceButtonState();
+  }
 })();
 
 // ── Formatting ────────────────────────────────────────────────────────────────
@@ -1352,6 +1860,19 @@ document.getElementById('albedo').addEventListener('click', async () => {
 
 function shorten(a) { return a ? a.slice(0, 6) + '…' + a.slice(-4) : '—'; }
 
+// ── Invoice selection helpers ─────────────────────────────────────────────────
+// Expose selection helpers for external callers / tests.
+window.LumenFlowInvoice = {
+  togglePaymentSelection,
+  generateInvoicePdf,
+  getMerchantLocale,
+  setMerchantLocale,
+  getMerchantLogo,
+  setMerchantLogo,
+  getMerchantName,
+  setMerchantName,
+};
+
 // ── Refund tabs ───────────────────────────────────────────────────────────────
 
 document.querySelectorAll('.tabs .tab').forEach(btn =>
@@ -1572,6 +2093,7 @@ function applyWallet(info) {
 
   // Refresh data for the newly connected wallet
   fetchRefunds();
+  fetchEscrows();
   loadMerchantTier(info.account);
   loadMerchantLimits(info.account);
   refreshSettlementReport();
@@ -1695,7 +2217,9 @@ function exportToCsv() {
 
 // Poll every 10s
 fetchRefunds();
+fetchEscrows();
 setInterval(fetchRefunds, 10000);
+setInterval(fetchEscrows, 10000);
 
 // ── Restore wallet from localStorage ─────────────────────────────────────────
 
@@ -1908,7 +2432,9 @@ if (savedWallet) {
 
 // Initial fetch + poll every 30 s
 fetchRefunds();
+fetchEscrows();
 setInterval(fetchRefunds, 30_000);
+setInterval(fetchEscrows, 30_000);
 
 // Initial referral summary load for the restored wallet (if any)
 loadReferralSummary(state.wallet ? state.wallet.account : null);
@@ -2065,6 +2591,7 @@ async function loadReferralSummary(merchant) {
         statusEl.textContent = `✔ API key ${created.id} created for ${shorten(created.merchant || merchant)}.`;
       }
       fetchRefunds();
+      fetchEscrows();
     } catch (err) {
       showError(err.message || 'Failed to generate API key.');
     }

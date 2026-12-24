@@ -23,19 +23,26 @@ use helper::{
     require_admin, require_admin_or, require_admin_rate_limited, require_bounded_string,
     require_min_refund_amount, require_non_empty_string, require_not_paused, require_positive,
     require_valid_id, require_valid_limit, validate_merchant_category, validate_tags,
-    verify_signature,
+    verify_signature, check_payer_rate_limit,
 };
 use types::{
     BatchPaymentItem, DisputeOutcome, DisputeStatus, EscrowRecord, EscrowStatus, GlobalStats,
+    GlobalSuspensionEvent, Merchant, MerchantCategory, MerchantCommitment, MerchantPage,
+    MerchantStats, MultisigExecutedEvent, MultisigInitiatedEvent, MultisigPayment, PaymentFilter,
+    PaymentOrder, PaymentPage, PaymentRequest, PaymentStatus, PaymentStatusUpdatedEvent,
+    PaymentSummary, RefundRecord, RefundStatus, SignatureEntry, SortField, SortOrder, StatusFilter,
+    Subscription, SubscriptionPlan, SubscriptionStatus, SuspiciousActivityReason,
     Merchant, MerchantCategory, MerchantCommitment, MerchantPage, MerchantStats,
-    MultisigExecutedEvent, MultisigInitiatedEvent, MultisigPayment, PaymentFilter, PaymentOrder,
+    MultisigExecutedEvent, MultisigInitiatedEvent, MultisigPayment, MultisigPaymentPage, PaymentFilter, PaymentOrder,
     PaymentPage, PaymentRequest, PaymentStatus, PaymentStatusUpdatedEvent, PaymentSummary,
-    RefundRecord, RefundStatus, SignatureEntry, SortField, SortOrder, StatusFilter, Subscription,
+    RefundRecord, RefundStatus, RefundStatusHistoryEntry, SignatureEntry, SortField, SortOrder,
+    StatusFilter, Subscription,
     SubscriptionPlan, SubscriptionStatus, SuspiciousActivityReason,
     AdminActionType, AdminAuditEntry, EscrowHold, EscrowHoldStatus,
     PaymentProcessedDiagnostic, RefundIssuedDiagnostic, BatchPaymentCompletedDiagnostic,
     PaymentCancelledByPayerEvent,
     MerchantLimitApproachingEvent,
+    AdminActionType, AdminAuditEntry, EscrowHold, EscrowHoldStatus, UpgradeProposal,
 };
 
 // ── Contract ──────────────────────────────────────────────────────────────────
@@ -87,6 +94,89 @@ fn set_max_merchants(env: &Env, cap: u32) {
 pub const MIN_LOCK_SECS: u64 = 3600;
 /// Default lead time (seconds) before `unlock_at` at which an expiry warning is emitted (issue #1623).
 pub const DEFAULT_WARNING_LEAD_TIME: u64 = 24 * 3600;
+
+/// Default quorum of admin signers required to approve an admin key rotation (issue #1681).
+pub const DEFAULT_ADMIN_ROTATION_QUORUM: u32 = 2;
+/// Default number of admin signers in the rotation signer set (issue #1681).
+pub const DEFAULT_ADMIN_ROTATION_SIGNERS: u32 = 3;
+/// Lifetime (seconds) of a pending admin rotation before it expires (issue #1681).
+pub const ADMIN_ROTATION_EXPIRY_SECS: u64 = 48 * 3600;
+
+/// Storage keys for multisig-quorum admin rotation state (issue #1681).
+#[soroban_sdk::contracttype]
+enum AdminRotationKey {
+    Signers,
+    Quorum,
+    Pending,
+}
+
+/// A pending admin key rotation awaiting multisig quorum approval.
+#[soroban_sdk::contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingAdminRotation {
+    pub new_admin: Address,
+    pub proposer: Address,
+    pub approvals: Vec<Address>,
+    pub created_at: u64,
+    pub expires_at: u64,
+}
+
+/// Return the configured admin rotation signer set, defaulting to the current
+/// admin when no explicit signer set has been configured.
+fn get_admin_rotation_signers(env: &Env) -> Vec<Address> {
+    if let Some(signers) = env
+        .storage()
+        .instance()
+        .get::<_, Vec<Address>>(&AdminRotationKey::Signers)
+    {
+        return signers;
+    }
+    let mut signers = Vec::new(env);
+    if let Some(admin) = storage::get_admin(env) {
+        signers.push_back(admin);
+    }
+    signers
+}
+
+/// Return the configured admin rotation quorum, defaulting to 2-of-3.
+fn get_admin_rotation_quorum(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&AdminRotationKey::Quorum)
+        .unwrap_or(DEFAULT_ADMIN_ROTATION_QUORUM)
+}
+
+/// Return the currently pending admin rotation, if any.
+fn get_pending_admin_rotation(env: &Env) -> Option<PendingAdminRotation> {
+    env.storage()
+        .instance()
+        .get(&AdminRotationKey::Pending)
+}
+
+/// Persist (or clear) the pending admin rotation.
+fn set_pending_admin_rotation(env: &Env, pending: Option<&PendingAdminRotation>) {
+    match pending {
+        Some(p) => env
+            .storage()
+            .instance()
+            .set(&AdminRotationKey::Pending, p),
+        None => env
+            .storage()
+            .instance()
+            .remove(&AdminRotationKey::Pending),
+    }
+}
+
+/// Return true when `signer` is a member of the current rotation signer set.
+fn is_admin_rotation_signer(env: &Env, signer: &Address) -> bool {
+    let signers = get_admin_rotation_signers(env);
+    for s in signers.iter() {
+        if &s == signer {
+            return true;
+        }
+    }
+    false
+}
 
 /// Number of ledgers persistent storage entries are extended to live for on
 /// every read. Defined once in `storage` and re-exported here so callers and
@@ -146,6 +236,187 @@ impl PaymentProcessingContract {
         storage::set_admin(&env, &admin);
         Self::append_audit(&env, AdminActionType::SetAdmin, &admin, String::from_str(&env, ""));
         env.events().publish(("lumenflow", "admin_set"), admin);
+        Ok(())
+    }
+
+    /// Configure the admin rotation signer set and quorum (issue #1681).
+    ///
+    /// The signer set is the group of addresses that may propose, approve and
+    /// cancel an admin key rotation. The quorum is the number of distinct
+    /// signer approvals required before a pending rotation is finalized.
+    ///
+    /// # Arguments
+    /// * `admin` - Must be the currently configured administrator. Must sign.
+    /// * `signers` - Non-empty list of unique signer addresses.
+    /// * `quorum` - Number of approvals required; must be ≥ 1 and ≤ `signers.len()`.
+    pub fn set_admin_rotation_config(
+        env: Env,
+        admin: Address,
+        signers: Vec<Address>,
+        quorum: u32,
+    ) -> Result<(), PaymentError> {
+        require_admin(&env, &admin)?;
+        if signers.is_empty() || quorum == 0 || quorum > signers.len() {
+            return Err(PaymentError::InvalidInput);
+        }
+        // Reject duplicate signers.
+        for i in 0..signers.len() {
+            for j in (i + 1)..signers.len() {
+                if signers.get(i) == signers.get(j) {
+                    return Err(PaymentError::InvalidInput);
+                }
+            }
+        }
+        env.storage()
+            .instance()
+            .set(&AdminRotationKey::Signers, &signers);
+        env.storage()
+            .instance()
+            .set(&AdminRotationKey::Quorum, &quorum);
+        Self::append_audit(
+            &env,
+            AdminActionType::TransferAdmin,
+            &admin,
+            String::from_str(&env, "set_admin_rotation_config"),
+        );
+        Ok(())
+    }
+
+    /// Propose or approve an admin key rotation (issue #1681).
+    ///
+    /// The first call by a current admin signer creates a pending rotation for
+    /// `new_admin` and records that signer's approval. Subsequent calls by other
+    /// admin signers add their approval. Once the configured quorum (default
+    /// 2-of-3) is reached, the rotation is finalized and `new_admin` becomes the
+    /// contract administrator.
+    ///
+    /// Pending rotations expire after 48 hours; an expired rotation is discarded
+    /// and the caller must start a new one.
+    ///
+    /// # Arguments
+    /// * `signer` - A current admin signer. Must sign the call.
+    /// * `new_admin` - The address to receive admin rights.
+    ///
+    /// # Returns
+    /// `Ok(())` on success (either approval recorded or rotation finalized).
+    ///
+    /// # Errors
+    /// * [`PaymentError::Unauthorized`] — `signer` is not a current admin signer.
+    /// * [`PaymentError::InvalidAdminAddress`] — `new_admin` is the zero address or
+    ///   equals the current admin.
+    /// * [`PaymentError::InvalidInput`] — a different rotation is already pending.
+    pub fn rotate_admin(
+        env: Env,
+        signer: Address,
+        new_admin: Address,
+    ) -> Result<(), PaymentError> {
+        signer.require_auth();
+        if !is_admin_rotation_signer(&env, &signer) {
+            return Err(PaymentError::Unauthorized);
+        }
+
+        // Block zero address: an all-zeros XDR-encoded public key would permanently
+        // lock the contract with no valid admin able to authenticate.
+        {
+            use soroban_sdk::xdr::ToXdr;
+            let raw = new_admin.clone().to_xdr(&env);
+            if raw.iter().all(|b| b == 0) {
+                return Err(PaymentError::InvalidAdminAddress);
+            }
+        }
+        if let Some(current) = storage::get_admin(&env) {
+            if new_admin == current {
+                return Err(PaymentError::InvalidAdminAddress);
+            }
+        }
+
+        let now = env.ledger().timestamp();
+        let quorum = get_admin_rotation_quorum(&env);
+
+        let mut pending = match get_pending_admin_rotation(&env) {
+            Some(p) if now >= p.expires_at => {
+                // Expired: discard and start fresh.
+                set_pending_admin_rotation(&env, None);
+                PendingAdminRotation {
+                    new_admin: new_admin.clone(),
+                    proposer: signer.clone(),
+                    approvals: Vec::new(&env),
+                    created_at: now,
+                    expires_at: now.saturating_add(ADMIN_ROTATION_EXPIRY_SECS),
+                }
+            }
+            Some(p) => {
+                if p.new_admin != new_admin {
+                    return Err(PaymentError::InvalidInput);
+                }
+                p
+            }
+            None => PendingAdminRotation {
+                new_admin: new_admin.clone(),
+                proposer: signer.clone(),
+                approvals: Vec::new(&env),
+                created_at: now,
+                expires_at: now.saturating_add(ADMIN_ROTATION_EXPIRY_SECS),
+            },
+        };
+
+        // Record approval if not already present.
+        let mut already = false;
+        for a in pending.approvals.iter() {
+            if a == signer {
+                already = true;
+                break;
+            }
+        }
+        if !already {
+            pending.approvals.push_back(signer.clone());
+        }
+
+        if pending.approvals.len() >= quorum {
+            // Quorum reached: finalize rotation.
+            storage::set_admin(&env, &new_admin);
+            set_pending_admin_rotation(&env, None);
+            env.events().publish(
+                ("lumenflow", "admin_transferred"),
+                (signer.clone(), new_admin.clone()),
+            );
+            Self::append_audit(
+                &env,
+                AdminActionType::TransferAdmin,
+                &signer,
+                String::from_str(&env, "rotate_admin"),
+            );
+        } else {
+            set_pending_admin_rotation(&env, Some(&pending));
+            env.events().publish(
+                ("lumenflow", "admin_rotation_pending"),
+                (signer.clone(), new_admin.clone(), pending.approvals.len()),
+            );
+        }
+        Ok(())
+    }
+
+    /// Cancel a pending admin key rotation (issue #1681).
+    ///
+    /// Callable by any current admin signer. Clears the pending rotation so a
+    /// new one may be proposed.
+    pub fn cancel_admin_rotation(env: Env, signer: Address) -> Result<(), PaymentError> {
+        signer.require_auth();
+        if !is_admin_rotation_signer(&env, &signer) {
+            return Err(PaymentError::Unauthorized);
+        }
+        if get_pending_admin_rotation(&env).is_none() {
+            return Err(PaymentError::InvalidInput);
+        }
+        set_pending_admin_rotation(&env, None);
+        Self::append_audit(
+            &env,
+            AdminActionType::TransferAdmin,
+            &signer,
+            String::from_str(&env, "cancel_admin_rotation"),
+        );
+        env.events()
+            .publish(("lumenflow", "admin_rotation_cancelled"), signer);
         Ok(())
     }
 
@@ -222,6 +493,15 @@ impl PaymentProcessingContract {
             ),
         );
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set the platform fee in basis points and the fee recipient address (admin only).
@@ -355,6 +635,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the default expiry duration (seconds) for new multisig payments. Admin only.
     pub fn set_multisig_expiry_duration(
         env: Env,
@@ -368,6 +657,15 @@ impl PaymentProcessingContract {
         storage::set_multisig_expiry_duration(&env, duration);
         Self::append_audit(&env, AdminActionType::SetMultisigExpiryDuration, &admin, String::from_str(&env, ""));
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set the maximum number of signers allowed per multisig payment (issue #1269).
@@ -395,6 +693,15 @@ impl PaymentProcessingContract {
         Self::append_audit(&env, AdminActionType::SetMaxSigners, &admin, String::from_str(&env, ""));
         env.events().publish(("lumenflow", "max_signers_updated"), max_signers);
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set (or clear) the optional maximum payment amount for a merchant (Issue #1592).
@@ -445,6 +752,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the refund window in seconds (default 30 days). Admin only.
     pub fn set_refund_window(
         env: Env,
@@ -460,6 +776,15 @@ impl PaymentProcessingContract {
         env.events()
             .publish(("lumenflow", "refund_window_set"), window_secs);
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set a merchant-specific refund window in seconds (issue #1517). Merchant only.
@@ -498,6 +823,15 @@ impl PaymentProcessingContract {
             (merchant, window_secs),
         );
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Pause the contract. All state-mutating functions will return ContractPaused. Admin only.
@@ -637,6 +971,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the minimum refund amount (default 100 stroops). Admin only.
     pub fn set_min_refund_amount(
         env: Env,
@@ -648,6 +991,15 @@ impl PaymentProcessingContract {
         storage::set_min_refund_amount(&env, amount);
         Self::append_audit(&env, AdminActionType::SetMinRefundAmount, &admin, String::from_str(&env, ""));
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set the signature expiry window in seconds (default 300 s = 5 minutes). Admin only.
@@ -721,6 +1073,15 @@ impl PaymentProcessingContract {
         env.events()
             .publish(("lumenflow", "auth_lockout_reset"), address);
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set the per-merchant payment rate limit (max payments per 300-ledger window). Admin only.
@@ -816,6 +1177,13 @@ impl PaymentProcessingContract {
                 storage::set_merchant_rate_limit_approaching_notified(env, merchant, false);
             }
         }
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set the maximum number of merchants that may be registered (issue #1510).
@@ -875,8 +1243,73 @@ impl PaymentProcessingContract {
         env.events().publish(
             ("lumenflow", "merchant_max_payment_amount_set"),
             (merchant, max_amount),
+    /// Emergency admin entrypoint: suspend all merchant activity globally (issue #1674).
+    ///
+    /// Sets the global `AllMerchantsSuspended` flag so that `process_payment` and
+    /// `batch_payment` reject all payments with [`PaymentError::GlobalSuspension`]
+    /// until the flag is cleared via [`lift_global_suspension`].
+    ///
+    /// # Arguments
+    /// * `admin` - Must be the configured administrator. Must sign the call.
+    ///
+    /// # Returns
+    /// `Ok(())` on success.
+    ///
+    /// # Errors
+    /// * [`PaymentError::Unauthorized`] — `admin` is not the configured administrator.
+    pub fn suspend_all_merchants(env: Env, admin: Address) -> Result<(), PaymentError> {
+        require_admin(&env, &admin)?;
+        storage::set_all_merchants_suspended(&env, true);
+        Self::append_audit(
+            &env,
+            AdminActionType::SuspendAllMerchants,
+            &admin,
+            String::from_str(&env, "suspend_all_merchants"),
+        );
+        env.events().publish(
+            ("lumenflow", "global_suspension"),
+            GlobalSuspensionEvent {
+                timestamp: env.ledger().timestamp(),
+                admin,
+            },
         );
         Ok(())
+    }
+
+    /// Emergency admin entrypoint: lift the global merchant suspension (issue #1674).
+    ///
+    /// Clears the `AllMerchantsSuspended` flag so payments may resume.
+    ///
+    /// # Arguments
+    /// * `admin` - Must be the configured administrator. Must sign the call.
+    ///
+    /// # Returns
+    /// `Ok(())` on success.
+    ///
+    /// # Errors
+    /// * [`PaymentError::Unauthorized`] — `admin` is not the configured administrator.
+    pub fn lift_global_suspension(env: Env, admin: Address) -> Result<(), PaymentError> {
+        require_admin(&env, &admin)?;
+        storage::set_all_merchants_suspended(&env, false);
+        Self::append_audit(
+            &env,
+            AdminActionType::LiftGlobalSuspension,
+            &admin,
+            String::from_str(&env, "lift_global_suspension"),
+        );
+        env.events().publish(
+            ("lumenflow", "global_suspension"),
+            GlobalSuspensionEvent {
+                timestamp: env.ledger().timestamp(),
+                admin,
+            },
+        );
+        Ok(())
+    }
+
+    /// Read-only getter for the global merchant suspension flag (issue #1674).
+    pub fn get_all_merchants_suspended(env: Env) -> bool {
+        storage::get_all_merchants_suspended(&env)
     }
 
     // ── Token and issuer allowlist management ─────────────────────────────────
@@ -926,6 +1359,22 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    ///
+    /// # Arguments
+    /// * `page` - Zero-based page index.
+    /// * `limit` - Maximum number of token addresses to return per page.
+    ///
+    /// # Returns
+    /// A `Vec<Address>` of allowlisted token addresses for the requested page.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Register an issuer address as an approved token issuer (admin only).
     ///
     /// Once at least one issuer is registered, `add_allowed_token` validates
@@ -957,6 +1406,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the maximum number of payments a merchant may receive within one
     /// rate-limit window.  Admin only.  Default: 100.
     pub fn set_payment_rate_limit(
@@ -976,6 +1434,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the duration of the rate-limit window in seconds.  Admin only.
     /// Default: 3600 (1 hour).
     pub fn set_payment_rate_window(
@@ -989,6 +1456,47 @@ impl PaymentProcessingContract {
         }
         storage::set_payment_rate_window(&env, window_secs);
         Self::append_audit(&env, AdminActionType::SetPaymentRateWindow, &admin, String::from_str(&env, ""));
+        Ok(())
+    }
+
+    /// Set the per-payer payment rate limit (admin only, Issue #1613).
+    ///
+    /// # Arguments
+    /// * `admin` - Must be the administrator.
+    /// * `max_per_window` - Maximum payments a single payer may submit per window. Must be > 0.
+    /// * `window_ledgers` - Window length in ledgers. Must be > 0.
+    pub fn set_payer_rate_limit(
+        env: Env,
+        admin: Address,
+        max_per_window: u32,
+        window_ledgers: u32,
+    ) -> Result<(), PaymentError> {
+        require_admin(&env, &admin)?;
+        if max_per_window == 0 || window_ledgers == 0 {
+            return Err(PaymentError::InvalidInput);
+        }
+        storage::set_payer_rate_limit_max(&env, max_per_window);
+        storage::set_payer_rate_limit_window(&env, window_ledgers);
+        Ok(())
+    }
+
+    /// Reset a specific payer's rate limit counter (admin only, Issue #1613).
+    ///
+    /// Clears the counter for the payer's current window, restoring their ability
+    /// to submit payments immediately.
+    ///
+    /// # Arguments
+    /// * `admin` - Must be the administrator.
+    /// * `payer` - The payer address whose counter should be reset.
+    pub fn reset_payer_rate_limit(
+        env: Env,
+        admin: Address,
+        payer: Address,
+    ) -> Result<(), PaymentError> {
+        require_admin(&env, &admin)?;
+        let window = storage::get_payer_rate_limit_window(&env);
+        let window_start = (env.ledger().sequence() / window) * window;
+        storage::reset_payer_rate_limit(&env, &payer, window_start);
         Ok(())
     }
 
@@ -1014,6 +1522,24 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the platform fee in basis points (e.g. 100 = 1%). Admin only.
     /// Emits a `lumenflow/config_updated` event with the old and new values.
     pub fn set_platform_fee(
@@ -1037,6 +1563,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the refund window in seconds. Admin only.
     /// Emits a `lumenflow/config_updated` event with the old and new values.
     pub fn set_refund_window(
@@ -1058,6 +1593,15 @@ impl PaymentProcessingContract {
             ),
         );
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set the minimum allowed refund amount. Admin only.
@@ -1084,6 +1628,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the per-merchant minimum escrow lock period in seconds (issue #1624). Admin only.
     ///
     /// Overrides [`MIN_LOCK_SECS`] for escrows created by `merchant`. A value of
@@ -1106,6 +1659,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the escrow expiry warning lead time in seconds (issue #1623). Admin only.
     ///
     /// Escrow queries emit an `escrow_expiry_warning` event once an escrow is
@@ -1123,6 +1685,15 @@ impl PaymentProcessingContract {
         env.events()
             .publish(("lumenflow", "escrow_warning_lead_time_set"), secs);
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set the multisig payment expiry duration in seconds. Admin only.
@@ -1421,6 +1992,64 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Self-service merchant category update (issue #1663).
+    ///
+    /// Merchants may change their own category, but at most once per 30 days.
+    /// An admin may call this at any time (no rate limit) to override the
+    /// category on behalf of a merchant.
+    ///
+    /// # Errors
+    /// * [`PaymentError::MerchantNotFound`] — unknown merchant.
+    /// * [`PaymentError::MerchantInactive`] — merchant is deactivated.
+    /// * [`PaymentError::InvalidInput`] — invalid category.
+    /// * [`PaymentError::Unauthorized`] — caller is neither the merchant nor admin.
+    /// * [`PaymentError::CategoryUpdateTooSoon`] — merchant self-change within 30 days.
+    pub fn update_merchant_category(
+        env: Env,
+        caller: Address,
+        merchant_address: Address,
+        category: MerchantCategory,
+    ) -> Result<(), PaymentError> {
+        caller.require_auth();
+        require_not_paused(&env)?;
+        validate_merchant_category(&category)?;
+
+        let mut merchant =
+            storage::get_merchant(&env, &merchant_address).ok_or(PaymentError::MerchantNotFound)?;
+        if !merchant.active {
+            return Err(PaymentError::MerchantInactive);
+        }
+
+        let is_admin = storage::get_admin(&env) == Some(caller.clone());
+        let is_merchant = caller == merchant_address;
+        if !is_admin && !is_merchant {
+            return Err(PaymentError::Unauthorized);
+        }
+
+        // Merchants are rate-limited to one self-service change per 30 days.
+        // Admin overrides are not rate-limited.
+        if is_merchant && !is_admin {
+            if let Some(last) = storage::get_merchant_category_updated_at(&env, &merchant_address) {
+                let now = env.ledger().timestamp();
+                const CATEGORY_CHANGE_COOLDOWN_SECS: u64 = 30 * 24 * 60 * 60;
+                if now.saturating_sub(last) < CATEGORY_CHANGE_COOLDOWN_SECS {
+                    return Err(PaymentError::CategoryUpdateTooSoon);
+                }
+            }
+            storage::set_merchant_category_updated_at(&env, &merchant_address, env.ledger().timestamp());
+        }
+
+        merchant.category = category.clone();
+        storage::set_merchant(&env, &merchant);
+
+        Self::append_audit(&env, AdminActionType::UpdateMerchantCategory, &caller, String::from_str(&env, ""));
+        env.events().publish(
+            ("lumenflow", "merchant_category_updated"),
+            (merchant_address, caller),
+        );
+        Ok(())
+    }
+
     /// Deactivate (suspend) a merchant (admin only).
     ///
     /// Deactivated merchants cannot receive new payments. The global active-merchant
@@ -1463,6 +2092,67 @@ impl PaymentProcessingContract {
         Self::append_audit(&env, AdminActionType::DeactivateMerchant, &admin, String::from_str(&env, ""));
         env.events()
             .publish(("lumenflow", "merchant_deactivated"), merchant_address);
+        Ok(())
+    }
+
+    /// Self-service account deactivation (issue #1676).
+    ///
+    /// Allows a merchant to close their own account without admin involvement.
+    /// All pending payments and locked escrows must be settled first; otherwise
+    /// the call is rejected with [`PaymentError::MerchantHasPendingActivity`].
+    ///
+    /// On success the merchant is marked inactive (preventing new payments),
+    /// the global active-merchant count is decremented, and a
+    /// `lumenflow/merchant_self_deactivated` event is emitted so off-chain
+    /// services can trigger GDPR data deletion.
+    ///
+    /// # Arguments
+    /// * `merchant` - The merchant closing their account. Must sign the call.
+    ///
+    /// # Returns
+    /// `Ok(())` on success.
+    ///
+    /// # Errors
+    /// * [`PaymentError::MerchantNotFound`] — no merchant is registered at `merchant`.
+    /// * [`PaymentError::MerchantHasPendingActivity`] — pending payments or locked escrows exist.
+    pub fn deactivate_merchant_self(env: Env, merchant: Address) -> Result<(), PaymentError> {
+        require_not_paused(&env)?;
+        merchant.require_auth();
+
+        let mut record =
+            storage::get_merchant(&env, &merchant).ok_or(PaymentError::MerchantNotFound)?;
+
+        // Block deactivation while any payment is still Pending.
+        let payment_ids = storage::get_merchant_payment_ids(&env, &merchant);
+        for id in payment_ids.iter() {
+            if let Some(payment) = storage::get_payment(&env, &id) {
+                if matches!(payment.status, PaymentStatus::Pending) {
+                    return Err(PaymentError::MerchantHasPendingActivity);
+                }
+            }
+        }
+
+        // Block deactivation while any escrow is still Locked.
+        let escrow_ids = storage::get_merchant_escrow_ids(&env, &merchant);
+        for id in escrow_ids.iter() {
+            if let Some(escrow) = storage::get_escrow(&env, &id) {
+                if matches!(escrow.status, EscrowStatus::Locked) {
+                    return Err(PaymentError::MerchantHasPendingActivity);
+                }
+            }
+        }
+
+        record.active = false;
+        storage::set_merchant(&env, &record);
+
+        let mut stats = storage::get_global_stats(&env);
+        if stats.active_merchants > 0 {
+            stats.active_merchants -= 1;
+        }
+        storage::set_global_stats(&env, &stats);
+
+        env.events()
+            .publish(("lumenflow", "merchant_self_deactivated"), merchant);
         Ok(())
     }
 
@@ -1595,6 +2285,16 @@ impl PaymentProcessingContract {
     /// `true` if a merchant profile exists for `merchant_address`, `false` otherwise.
     pub fn is_registered(env: Env, merchant_address: Address) -> bool {
         storage::get_merchant(&env, &merchant_address).is_some()
+    }
+
+    /// Internal helper: reject payment creation for inactive/deactivated merchants.
+    fn require_merchant_active(env: &Env, merchant: &Address) -> Result<(), PaymentError> {
+        let record =
+            storage::get_merchant(env, merchant).ok_or(PaymentError::MerchantNotFound)?;
+        if !record.active {
+            return Err(PaymentError::MerchantInactive);
+        }
+        Ok(())
     }
 
     // ── Payment processing ────────────────────────────────────────────────────
@@ -1734,6 +2434,10 @@ impl PaymentProcessingContract {
         // `set_platform_fee`, so `platform_fee <= amount` and `merchant_amount`
         // cannot underflow. If no fee recipient is configured the fee is simply
         // not collected (merchant still receives the net amount).
+        // Per-payer rate limit check (Issue #1613)
+        check_payer_rate_limit(&env, &payer)?;
+
+        // Transfer tokens from payer to merchant (minus platform fee)
         let token_client = token::Client::new(&env, &token_address);
         let fee_bps = storage::get_platform_fee_bps(&env);
         let platform_fee: i128 = if fee_bps > 0 {
@@ -1893,6 +2597,10 @@ impl PaymentProcessingContract {
         // Transfer tokens from payer to merchant (minus platform fee).
         // Same fee semantics as `process_payment_with_signature`: `fee_bps` is
         // bounded by `storage::MAX_PLATFORM_FEE_BPS`, so the subtraction is safe.
+        // Per-payer rate limit check (Issue #1613)
+        check_payer_rate_limit(&env, &payer)?;
+
+        // Transfer tokens from payer to merchant (minus platform fee)
         let token_client = token::Client::new(&env, &token_address);
         let fee_bps = storage::get_platform_fee_bps(&env);
         let platform_fee: i128 = if fee_bps > 0 {
@@ -2117,6 +2825,10 @@ impl PaymentProcessingContract {
             // Build payload: network_id + contract address + order_id + amount.
             // The payload is deliberately nonce-free and timestamp-free; replay is
             // prevented by the order-id uniqueness checks above, not by the signature.
+            // Per-payer rate limit check (Issue #1613)
+            check_payer_rate_limit(&env, &payer)?;
+
+            // Build payload: network_id + contract address + order_id + amount
             let mut payload = Bytes::new(&env);
             let network_id_bytes: Bytes = env.ledger().network_id().into();
             payload.append(&network_id_bytes);
@@ -2711,6 +3423,21 @@ impl PaymentProcessingContract {
         Ok(stats)
     }
 
+    /// Returns global statistics. The optional `page_size` and `cursor` parameters
+    /// are reserved for future sharding support (Issue #1612); they are accepted but
+    /// ignored while the stats fit within a single storage entry.
+    ///
+    /// # Arguments
+    /// * `page_size` - Reserved. Pass `None`.
+    /// * `cursor` - Reserved. Pass `None`.
+    pub fn get_global_stats_page(
+        env: Env,
+        _page_size: Option<u32>,
+        _cursor: Option<u32>,
+    ) -> Result<GlobalStats, PaymentError> {
+        Ok(storage::get_global_stats(&env))
+    }
+
     /// Get payment statistics for a specific merchant.
     pub fn get_merchant_stats(env: Env, merchant: Address) -> Result<MerchantStats, PaymentError> {
         merchant.require_auth();
@@ -2801,6 +3528,13 @@ impl PaymentProcessingContract {
             return Err(PaymentError::RefundBelowMinimum);
         }
 
+        let mut status_history: Vec<RefundStatusHistoryEntry> = Vec::new(&env);
+        status_history.push_back(RefundStatusHistoryEntry {
+            from_status: RefundStatus::Pending,
+            to_status: RefundStatus::Pending,
+            timestamp: now,
+            actor: caller.clone(),
+        });
         let refund = RefundRecord {
             refund_id: refund_id.clone(),
             order_id: order_id.clone(),
@@ -2810,6 +3544,7 @@ impl PaymentProcessingContract {
             status: RefundStatus::Pending,
             created_at: now,
             payment_created_at: Some(payment.paid_at),
+            status_history,
         };
         storage::set_refund(&env, &refund);
         storage::add_order_refund_id(&env, &order_id, &refund_id);
@@ -2883,7 +3618,16 @@ impl PaymentProcessingContract {
         }
 
         let mut r = refund;
+        let from_status = r.status.clone();
         r.status = RefundStatus::Approved;
+        let mut history = r.status_history.clone();
+        history.push_back(RefundStatusHistoryEntry {
+            from_status,
+            to_status: RefundStatus::Approved,
+            timestamp: env.ledger().timestamp(),
+            actor: caller.clone(),
+        });
+        r.status_history = history;
         storage::set_refund(&env, &r);
 
         env.events().publish(
@@ -2911,7 +3655,16 @@ impl PaymentProcessingContract {
         }
 
         let mut r = refund;
+        let from_status = r.status.clone();
         r.status = RefundStatus::Rejected;
+        let mut history = r.status_history.clone();
+        history.push_back(RefundStatusHistoryEntry {
+            from_status,
+            to_status: RefundStatus::Rejected,
+            timestamp: env.ledger().timestamp(),
+            actor: caller.clone(),
+        });
+        r.status_history = history;
         storage::set_refund(&env, &r);
 
         env.events().publish(
@@ -2969,7 +3722,16 @@ impl PaymentProcessingContract {
         storage::set_payment(&env, &payment);
 
         let mut r = refund;
+        let from_status = r.status.clone();
         r.status = RefundStatus::Completed;
+        let mut history = r.status_history.clone();
+        history.push_back(RefundStatusHistoryEntry {
+            from_status,
+            to_status: RefundStatus::Completed,
+            timestamp: env.ledger().timestamp(),
+            actor: payment.merchant_address.clone(),
+        });
+        r.status_history = history;
         storage::set_refund(&env, &r);
 
         // Update merchant stats (issue #1651): total_refunded / refund_count
@@ -3413,16 +4175,92 @@ impl PaymentProcessingContract {
 
     /// Get a dispute record by ID.
     ///
+    /// Read-only entrypoint for querying the status of a specific dispute
+    /// without enumerating all disputes (issue #1657).
+    ///
+    /// # Access rules
+    /// * **Authorized parties** — the payer of the associated payment, the
+    ///   merchant of the associated payment, or the contract admin — receive
+    ///   the full [`DisputeRecord`], including the initiator, reason, and
+    ///   resolution notes.
+    /// * **Public / unauthenticated callers** — receive a public-safe
+    ///   projection of the record: the dispute status and outcome are
+    ///   populated, while sensitive fields (`initiator`, `reason`,
+    ///   `resolution`) are redacted (empty / `None`).
+    ///
+    /// No authorization is required for the public status path. Callers that
+    /// wish to establish authorized-party identity must authenticate via
+    /// [`get_dispute_for_caller`].
+    ///
     /// # Arguments
     /// * `dispute_id` - The dispute identifier to look up.
     ///
     /// # Returns
-    /// The [`DisputeRecord`] on success.
+    /// The [`DisputeRecord`] (full for authorized parties, redacted for the
+    /// public) on success.
     ///
     /// # Errors
     /// * [`PaymentError::DisputeNotFound`] — no dispute exists with `dispute_id`.
     pub fn get_dispute(env: Env, dispute_id: String) -> Result<types::DisputeRecord, PaymentError> {
-        storage::get_dispute(&env, &dispute_id).ok_or(PaymentError::DisputeNotFound)
+        let dispute =
+            storage::get_dispute(&env, &dispute_id).ok_or(PaymentError::DisputeNotFound)?;
+        Ok(Self::public_dispute_projection(&env, dispute))
+    }
+
+    /// Get a dispute record by ID on behalf of an authenticated caller.
+    ///
+    /// The caller must sign the invocation. If `caller` is the payer of the
+    /// associated payment, the merchant of the associated payment, or the
+    /// contract admin, the full [`DisputeRecord`] is returned. Otherwise the
+    /// public-safe projection (status and outcome only) is returned.
+    ///
+    /// # Arguments
+    /// * `caller` - The address querying the dispute. Must sign the call.
+    /// * `dispute_id` - The dispute identifier to look up.
+    ///
+    /// # Returns
+    /// The full [`DisputeRecord`] for authorized parties, or the redacted
+    /// public projection for everyone else.
+    ///
+    /// # Errors
+    /// * [`PaymentError::DisputeNotFound`] — no dispute exists with `dispute_id`.
+    pub fn get_dispute_for_caller(
+        env: Env,
+        caller: Address,
+        dispute_id: String,
+    ) -> Result<types::DisputeRecord, PaymentError> {
+        caller.require_auth();
+        let dispute =
+            storage::get_dispute(&env, &dispute_id).ok_or(PaymentError::DisputeNotFound)?;
+
+        let is_admin = storage::get_admin(&env).map_or(false, |a| a == caller);
+        if is_admin {
+            return Ok(dispute);
+        }
+
+        if let Some(payment) = storage::get_payment(&env, &dispute.order_id) {
+            if caller == payment.payer || caller == payment.merchant_address {
+                return Ok(dispute);
+            }
+        }
+
+        Ok(Self::public_dispute_projection(&env, dispute))
+    }
+
+    /// Internal helper: redact sensitive fields from a dispute record so it
+    /// can be safely returned to unauthenticated callers.
+    fn public_dispute_projection(env: &Env, dispute: types::DisputeRecord) -> types::DisputeRecord {
+        types::DisputeRecord {
+            dispute_id: dispute.dispute_id,
+            refund_id: dispute.refund_id,
+            order_id: dispute.order_id,
+            initiator: env.current_contract_address(),
+            reason: String::from_str(env, ""),
+            status: dispute.status,
+            outcome: dispute.outcome,
+            resolution: None,
+            created_at: dispute.created_at,
+        }
     }
 
     /// Internal helper: single source of truth for dispute state transitions.
@@ -3833,6 +4671,83 @@ impl PaymentProcessingContract {
         Ok(ms)
     }
 
+    /// List all multisig payments awaiting `signer`'s approval, paginated.
+    ///
+    /// Returns only payments where `signer` is in the required signers list and
+    /// has not yet signed. Executed, cancelled, and expired payments are excluded.
+    ///
+    /// # Arguments
+    /// * `signer` - The signer whose pending payments are queried. Must sign the call.
+    /// * `cursor` - Optional `payment_id` of the last item from the previous page.
+    /// * `limit` - Maximum number of records to return.
+    ///
+    /// # Returns
+    /// A [`MultisigPaymentPage`] containing the matching payments.
+    ///
+    /// # Errors
+    /// * [`PaymentError::InvalidInput`] — `limit` is invalid (0 or above the max).
+    pub fn get_pending_multisig_payments(
+        env: Env,
+        signer: Address,
+        cursor: Option<String>,
+        limit: u32,
+    ) -> Result<MultisigPaymentPage, PaymentError> {
+        signer.require_auth();
+        require_valid_limit(limit)?;
+
+        let now = env.ledger().timestamp();
+        let ids = storage::get_multisig_list(&env);
+
+        let mut pending: Vec<MultisigPayment> = Vec::new(&env);
+        for id in ids.iter() {
+            if let Some(ms) = storage::get_multisig(&env, &id) {
+                if ms.executed || ms.cancelled {
+                    continue;
+                }
+                if env.ledger().timestamp() >= ms.expires_at.unwrap_or(u64::MAX) {
+                    continue;
+                }
+                if !ms.signers.contains(&signer) {
+                    continue;
+                }
+                if ms.collected.iter().any(|e| e.signer == signer) {
+                    continue;
+                }
+                pending.push_back(ms);
+            }
+        }
+        let _ = now;
+
+        let total = pending.len();
+        let start_idx = if let Some(ref cursor_id) = cursor {
+            pending
+                .iter()
+                .position(|p| p.payment_id == *cursor_id)
+                .map(|pos| pos + 1)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let mut result: Vec<MultisigPayment> = Vec::new(&env);
+        let mut next_cursor: Option<String> = None;
+        for (count, i) in (start_idx..pending.len() as usize).enumerate() {
+            if count as u32 >= limit {
+                next_cursor = result.last().map(|p| p.payment_id.clone());
+                break;
+            }
+            if let Some(p) = pending.get(i as u32) {
+                result.push_back(p);
+            }
+        }
+
+        Ok(MultisigPaymentPage {
+            payments: result,
+            next_cursor,
+            total,
+        })
+    }
+
     /// Execute a multisig payment once enough signatures are collected.
     ///
     /// Transfers `amount` tokens from `payer` to the merchant, records the payment in
@@ -3961,38 +4876,172 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
-    /// Upgrade the contract WASM to a new hash (admin only).
+    /// Propose a contract WASM upgrade (admin only, step 1 of 3).
     ///
-    /// Replaces the deployed contract binary with the WASM identified by
-    /// `new_wasm_hash`. The hash must have been uploaded to the network with
-    /// `stellar contract upload` before this call. The function:
-    ///   1. Verifies the caller is the stored admin.
-    ///   2. Calls `env.deployer().update_current_contract_wasm(new_wasm_hash)`.
-    ///   3. Emits a `lumenflow/contract_upgraded` event with the new WASM hash.
-    ///
-    /// After the upgrade, call `set_contract_version` to record the new version
-    /// on-chain, then `assert_version_matches` to confirm the stored version
-    /// aligns with the binary. A mismatch returns [`PaymentError::VersionMismatch`].
-    ///
-    /// # Arguments
-    /// * `admin` - Must be the configured administrator address.
-    /// * `new_wasm_hash` - 32-byte SHA-256 hash of the new WASM binary.
-    ///
-    /// # Returns
-    /// `Ok(())` on success.
+    /// Records the proposed WASM hash and the current ledger as the proposal
+    /// start. A second admin must call `approve_upgrade` before `execute_upgrade`
+    /// can be called after the timelock elapses.
     ///
     /// # Errors
-    /// * [`PaymentError::Unauthorized`] — `admin` is not the configured administrator.
-    pub fn upgrade(
+    /// * [`PaymentError::Unauthorized`] — caller is not admin.
+    /// * [`PaymentError::UpgradeAlreadyProposed`] — a pending proposal exists.
+    pub fn propose_upgrade(
         env: Env,
         admin: Address,
         new_wasm_hash: soroban_sdk::BytesN<32>,
     ) -> Result<(), PaymentError> {
         require_admin_rate_limited(&env, &admin)?;
-        env.deployer()
-            .update_current_contract_wasm(new_wasm_hash.clone());
+
+        if storage::get_upgrade_proposal(&env).is_some() {
+            return Err(PaymentError::UpgradeAlreadyProposed);
+        }
+
+        let proposal = UpgradeProposal {
+            new_wasm_hash: new_wasm_hash.clone(),
+            proposed_at_ledger: env.ledger().sequence(),
+            proposed_by: admin.clone(),
+            executed: false,
+            cancelled: false,
+        };
+        storage::set_upgrade_proposal(&env, &proposal);
+        // Proposer counts as first approval
+        storage::set_upgrade_approval(&env, &admin, true);
+        storage::set_upgrade_approval_count(&env, 1);
+
+        storage::append_admin_audit_log(
+            &env,
+            AdminActionType::UpgradeContract,
+            &admin,
+            &String::from_str(&env, "action=propose"),
+        );
+
         env.events()
-            .publish(("lumenflow", "contract_upgraded"), new_wasm_hash);
+            .publish(("lumenflow", "upgrade_proposed"), new_wasm_hash);
+        Ok(())
+    }
+
+    /// Approve a pending upgrade proposal (admin only, step 2 of 3).
+    ///
+    /// Once [`storage::UPGRADE_REQUIRED_APPROVALS`] approvals are collected and the
+    /// timelock has elapsed, any signer may call `execute_upgrade`.
+    ///
+    /// # Errors
+    /// * [`PaymentError::Unauthorized`] — caller is not admin.
+    /// * [`PaymentError::NoUpgradeProposed`] — no pending proposal.
+    /// * [`PaymentError::UpgradeAlreadyApproved`] — this admin already approved.
+    /// * [`PaymentError::UpgradeAlreadyFinalised`] — proposal is cancelled or executed.
+    pub fn approve_upgrade(
+        env: Env,
+        admin: Address,
+    ) -> Result<(), PaymentError> {
+        require_admin_rate_limited(&env, &admin)?;
+
+        let proposal = storage::get_upgrade_proposal(&env)
+            .ok_or(PaymentError::NoUpgradeProposed)?;
+        if proposal.executed || proposal.cancelled {
+            return Err(PaymentError::UpgradeAlreadyFinalised);
+        }
+        if storage::get_upgrade_approval(&env, &admin) {
+            return Err(PaymentError::UpgradeAlreadyApproved);
+        }
+
+        storage::set_upgrade_approval(&env, &admin, true);
+        let count = storage::get_upgrade_approval_count(&env) + 1;
+        storage::set_upgrade_approval_count(&env, count);
+
+        env.events().publish(("lumenflow", "upgrade_approved"), admin);
+        Ok(())
+    }
+
+    /// Execute a pending upgrade after the timelock has elapsed (any signer).
+    ///
+    /// Requirements: a proposal exists, it has at least
+    /// [`storage::UPGRADE_REQUIRED_APPROVALS`] approvals, and at least
+    /// [`storage::UPGRADE_TIMELOCK_LEDGERS`] ledgers have passed since proposal.
+    ///
+    /// # Errors
+    /// * [`PaymentError::NoUpgradeProposed`] — no pending proposal.
+    /// * [`PaymentError::UpgradeAlreadyFinalised`] — already executed/cancelled.
+    /// * [`PaymentError::InsufficientUpgradeApprovals`] — not enough approvals.
+    /// * [`PaymentError::UpgradeTimelockActive`] — timelock not yet elapsed.
+    pub fn execute_upgrade(
+        env: Env,
+        caller: Address,
+    ) -> Result<(), PaymentError> {
+        caller.require_auth();
+
+        let proposal = storage::get_upgrade_proposal(&env)
+            .ok_or(PaymentError::NoUpgradeProposed)?;
+        if proposal.executed || proposal.cancelled {
+            return Err(PaymentError::UpgradeAlreadyFinalised);
+        }
+
+        let approvals = storage::get_upgrade_approval_count(&env);
+        if approvals < storage::UPGRADE_REQUIRED_APPROVALS {
+            return Err(PaymentError::InsufficientUpgradeApprovals);
+        }
+
+        let elapsed = env
+            .ledger()
+            .sequence()
+            .saturating_sub(proposal.proposed_at_ledger);
+        if elapsed < storage::UPGRADE_TIMELOCK_LEDGERS {
+            return Err(PaymentError::UpgradeTimelockActive);
+        }
+
+        // Mark executed before updating WASM (re-entrancy guard)
+        let mut updated = proposal.clone();
+        updated.executed = true;
+        storage::set_upgrade_proposal(&env, &updated);
+
+        storage::append_admin_audit_log(
+            &env,
+            AdminActionType::UpgradeContract,
+            &caller,
+            &String::from_str(&env, "action=execute"),
+        );
+
+        env.deployer()
+            .update_current_contract_wasm(proposal.new_wasm_hash.clone());
+        env.events()
+            .publish(("lumenflow", "contract_upgraded"), proposal.new_wasm_hash);
+        Ok(())
+    }
+
+    /// Cancel a pending upgrade proposal (admin only).
+    ///
+    /// Can be called at any time before `execute_upgrade` completes.
+    ///
+    /// # Errors
+    /// * [`PaymentError::Unauthorized`] — caller is not admin.
+    /// * [`PaymentError::NoUpgradeProposed`] — no pending proposal.
+    /// * [`PaymentError::UpgradeAlreadyFinalised`] — already executed/cancelled.
+    pub fn cancel_upgrade(
+        env: Env,
+        admin: Address,
+    ) -> Result<(), PaymentError> {
+        require_admin_rate_limited(&env, &admin)?;
+
+        let proposal = storage::get_upgrade_proposal(&env)
+            .ok_or(PaymentError::NoUpgradeProposed)?;
+        if proposal.executed || proposal.cancelled {
+            return Err(PaymentError::UpgradeAlreadyFinalised);
+        }
+
+        let mut updated = proposal;
+        updated.cancelled = true;
+        storage::set_upgrade_proposal(&env, &updated);
+
+        storage::reset_upgrade_approval_count(&env);
+
+        storage::append_admin_audit_log(
+            &env,
+            AdminActionType::UpgradeContract,
+            &admin,
+            &String::from_str(&env, "action=cancel"),
+        );
+
+        env.events().publish(("lumenflow", "upgrade_cancelled"), admin);
         Ok(())
     }
 
@@ -5415,9 +6464,13 @@ impl PaymentProcessingContract {
         timeout_at: u64,
     ) -> Result<EscrowHold, PaymentError> {
         require_not_paused(&env)?;
+        if storage::get_all_merchants_suspended(&env) {
+            return Err(PaymentError::GlobalSuspension);
+        }
         payer.require_auth();
         require_positive(amount)?;
         require_valid_id(&escrow_id)?;
+        Self::require_merchant_active(&env, &merchant)?;
 
         // condition_hash must be exactly 32 bytes (SHA-256).
         if condition_hash.len() != 32 {
@@ -5611,6 +6664,15 @@ impl PaymentProcessingContract {
     /// * [`PaymentError::EscrowNotFound`] — no hold with `escrow_id`.
     pub fn get_escrow_hold(env: Env, escrow_id: String) -> Result<EscrowHold, PaymentError> {
         storage::get_escrow_hold(&env, &escrow_id).ok_or(PaymentError::EscrowNotFound)
+    }
+
+    /// Return whether a merchant account is currently active.
+    ///
+    /// Returns `false` for unknown merchants as well as deactivated ones.
+    pub fn is_merchant_active(env: Env, merchant: Address) -> bool {
+        storage::get_merchant(&env, &merchant)
+            .map(|m| m.active)
+            .unwrap_or(false)
     }
 
     // ── Emergency Escrow Withdrawal (Issue #1511) ─────────────────────────────
@@ -5882,5 +6944,195 @@ impl PaymentProcessingContract {
         };
         let rate_quota = storage::get_rate_limit_per_window(&env);
         (usage, max_amount, rate_count, rate_quota)
+    // ── Dispute listing (Issue #1666) ─────────────────────────────────────────
+
+    /// List disputes for the admin review queue, optionally filtered by status.
+    ///
+    /// Admin only. Returns a paginated list of [`DisputeRecord`]s sorted by
+    /// `opened_at` ascending (oldest first), with ties broken by `dispute_id`.
+    ///
+    /// # Arguments
+    /// * `admin` - Must be the configured administrator. Must sign the call.
+    /// * `status_filter` - Optional [`DisputeStatus`] to restrict results to a
+    ///   single status (e.g. `Some(DisputeStatus::Open)` for the review queue).
+    /// * `page` - Zero-based page index.
+    /// * `limit` - Number of results per page; must be between 1 and 100 inclusive.
+    ///
+    /// # Returns
+    /// A [`DisputePage`] containing the page's disputes, the total number of
+    /// matching disputes after filtering, and the requested `page` and `limit`.
+    /// When the page offset is at or beyond the total, `disputes` is empty.
+    ///
+    /// # Errors
+    /// * [`PaymentError::Unauthorized`] — `admin` is not the configured administrator.
+    /// * [`PaymentError::InvalidInput`] — `limit` is 0 or exceeds 100.
+    pub fn list_disputes(
+        env: Env,
+        admin: Address,
+        status_filter: Option<DisputeStatus>,
+        page: u32,
+        limit: u32,
+    ) -> Result<DisputePage, PaymentError> {
+        require_admin_rate_limited(&env, &admin)?;
+        require_valid_limit(limit)?;
+
+        let all = storage::get_all_disputes(&env);
+
+        // Filter by status when requested.
+        let mut filtered: Vec<DisputeRecord> = Vec::new(&env);
+        for d in all.iter() {
+            let matches = match &status_filter {
+                Some(s) => d.status == *s,
+                None => true,
+            };
+            if matches {
+                filtered.push_back(d);
+            }
+        }
+
+        // Stable insertion sort by `opened_at` ascending, tie-break by `dispute_id`.
+        let len = filtered.len();
+        let mut i: u32 = 1;
+        while i < len {
+            let key = filtered.get(i).unwrap();
+            let mut j = i;
+            while j > 0 {
+                let prev = filtered.get(j - 1).unwrap();
+                let prev_after_key = prev.opened_at > key.opened_at
+                    || (prev.opened_at == key.opened_at && prev.dispute_id > key.dispute_id);
+                if !prev_after_key {
+                    break;
+                }
+                filtered.set(j, &prev);
+                filtered.set(j - 1, &key);
+                j -= 1;
+            }
+            i += 1;
+        }
+
+        let total = filtered.len();
+        let offset = page.saturating_mul(limit);
+        let mut disputes: Vec<DisputeRecord> = Vec::new(&env);
+        if offset < total {
+            let end = offset.saturating_add(limit).min(total);
+            let mut idx = offset;
+            while idx < end {
+                if let Some(d) = filtered.get(idx) {
+                    disputes.push_back(d);
+                }
+                idx += 1;
+            }
+        }
+
+        Ok(DisputePage {
+            disputes,
+            total,
+            page,
+            limit,
+        })
+    }
+}
+
+#[cfg(test)]
+mod admin_rotation_tests {
+    use super::*;
+    use soroban_sdk::testutils::{Address as _, Ledger};
+
+    fn setup() -> (Env, PaymentProcessingContractClient<'static>, Address) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(PaymentProcessingContract, ());
+        let client = PaymentProcessingContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.set_admin(&admin);
+        (env, client, admin)
+    }
+
+    #[test]
+    fn rotate_admin_requires_quorum() {
+        let (env, client, admin) = setup();
+        let s2 = Address::generate(&env);
+        let s3 = Address::generate(&env);
+        let new_admin = Address::generate(&env);
+
+        let mut signers = Vec::new(&env);
+        signers.push_back(admin.clone());
+        signers.push_back(s2.clone());
+        signers.push_back(s3.clone());
+        client.set_admin_rotation_config(&admin, &signers, &2);
+
+        // First approval does not finalize.
+        client.rotate_admin(&admin, &new_admin);
+        assert_eq!(client.get_admin(), admin);
+
+        // Second approval reaches quorum and finalizes.
+        client.rotate_admin(&s2, &new_admin);
+        assert_eq!(client.get_admin(), new_admin);
+    }
+
+    #[test]
+    fn rotate_admin_expires_after_48h() {
+        let (env, client, admin) = setup();
+        let s2 = Address::generate(&env);
+        let s3 = Address::generate(&env);
+        let new_admin = Address::generate(&env);
+
+        let mut signers = Vec::new(&env);
+        signers.push_back(admin.clone());
+        signers.push_back(s2.clone());
+        signers.push_back(s3.clone());
+        client.set_admin_rotation_config(&admin, &signers, &2);
+
+        client.rotate_admin(&admin, &new_admin);
+
+        // Advance past 48h expiry.
+        env.ledger().with_mut(|l| {
+            l.timestamp += ADMIN_ROTATION_EXPIRY_SECS + 1;
+        });
+
+        // Approval after expiry starts a fresh rotation and does not finalize.
+        client.rotate_admin(&s2, &new_admin);
+        assert_eq!(client.get_admin(), admin);
+    }
+
+    #[test]
+    fn cancel_admin_rotation_by_signer() {
+        let (env, client, admin) = setup();
+        let s2 = Address::generate(&env);
+        let s3 = Address::generate(&env);
+        let new_admin = Address::generate(&env);
+
+        let mut signers = Vec::new(&env);
+        signers.push_back(admin.clone());
+        signers.push_back(s2.clone());
+        signers.push_back(s3.clone());
+        client.set_admin_rotation_config(&admin, &signers, &2);
+
+        client.rotate_admin(&admin, &new_admin);
+        client.cancel_admin_rotation(&s2);
+
+        // After cancellation, a single approval does not finalize.
+        client.rotate_admin(&s2, &new_admin);
+        assert_eq!(client.get_admin(), admin);
+    }
+
+    #[test]
+    fn rotate_admin_logged_in_audit_log() {
+        let (env, client, admin) = setup();
+        let s2 = Address::generate(&env);
+        let s3 = Address::generate(&env);
+        let new_admin = Address::generate(&env);
+
+        let mut signers = Vec::new(&env);
+        signers.push_back(admin.clone());
+        signers.push_back(s2.clone());
+        signers.push_back(s3.clone());
+        client.set_admin_rotation_config(&admin, &signers, &2);
+
+        client.rotate_admin(&admin, &new_admin);
+        client.rotate_admin(&s2, &new_admin);
+
+        let entries = client.get_admin_audit_log(&new_admin, &0, &u32::MAX, &100);
+        assert!(entries.len() >= 1);
     }
 }

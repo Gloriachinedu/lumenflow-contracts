@@ -4,6 +4,7 @@ LumenFlow supports trustless conditional payments via two escrow mechanisms:
 
 1. **Time-locked escrow** (`create_escrow` / `release_escrow` / `cancel_escrow_before_lock`) — funds held until a timestamp expires.
 2. **Conditional escrow hold** (`escrow_hold` / `escrow_release` / `escrow_cancel`) — funds locked until an arbiter releases them, with a timeout fallback. *(Issue #1111)*
+3. **Net-term escrow** (`create_net_term_escrow`) — time-locked escrow pre-configured for B2B payment terms such as Net-30. *(Issue #1687)*
 
 ---
 
@@ -414,6 +415,149 @@ A client locks funds for a freelancer with an arbiter (e.g. a project manager or
 
 A buyer pays into time-locked escrow when placing an order. `unlock_at` is set to the expected delivery date plus a buffer. Once the timer expires the merchant calls `release_escrow`. If the buyer wants to cancel before delivery they call `cancel_escrow_before_lock`.
 
+### Shopify B2B / Net-30 payment terms (net-term escrow)
+
+B2B merchants selling through Shopify can offer **Net-30** (or any Net-N) payment
+terms without taking on credit risk. The buyer's funds are committed at order
+time — so the merchant knows the money exists — but they are not released to the
+merchant until the net term elapses or the buyer confirms delivery.
+
+```
+Buyer (Shopify checkout)      Contract                 Merchant
+  │                             │                        │
+  │── create_net_term_escrow ──►│  (funds committed,     │
+  │   net_days = 30             │   unlock_at =          │
+  │                             │   created_at + 30d)    │
+  │                             │                        │
+  │      [ 30 days pass… unlock_at reached ]             │
+  │                             │                        │
+  │                             │◄──── release_escrow ───│
+  │                             │──── transfer funds ───►│
+  │                             │                        │
+  ─── OR (before unlock_at) ─────────────────────────────
+  │── cancel_escrow_before_lock ──►│                     │
+  │◄── refund ──────────────────│                        │
+```
+
+**Flow:**
+
+1. At order time the Shopify integration calls `create_net_term_escrow`, which
+   creates a standard time-locked escrow with
+   `unlock_at = created_at + (net_days * 86400)`.
+2. Funds are held by the contract for the full net term. The merchant can see
+   the committed funds immediately but cannot spend them.
+3. After `unlock_at` the merchant (or anyone) calls `release_escrow` to settle.
+4. If the buyer cancels the order before `unlock_at`, they call
+   `cancel_escrow_before_lock` and are refunded in full.
+
+Because net-term escrows are ordinary time-locked escrows under the hood, all
+existing guarantees apply: the minimum lock period, the expiry warning event,
+and the `EscrowNotUnlocked` / `EscrowLockExpired` error semantics.
+
+#### SDK helper: `create_net_term_escrow`
+
+The SDK wraps `create_escrow` so integrations do not have to compute the unlock
+timestamp themselves:
+
+```ts
+import { create_net_term_escrow } from "@lumenflow/sdk";
+
+const escrow = await create_net_term_escrow({
+  merchant: MERCHANT_ADDR,
+  amount: 500_000_000n, // 50 USDC in stroops
+  net_days: 30,
+  orderId: "SHOPIFY-ORDER-1042",
+  token: TOKEN_ADDR,
+  payer: BUYER_ADDR,
+});
+// escrow.unlock_at === escrow.created_at + 30 * 86400
+```
+
+| Argument | Description |
+|----------|-------------|
+| `merchant` | Registered, active merchant that receives funds on release. |
+| `amount` | Positive amount in stroops. |
+| `net_days` | Number of days until funds unlock. Must be ≥ 1. |
+| `order_id` | Unique, non-empty identifier (max 64 characters). |
+| `token` | Allowed token contract address. |
+| `payer` | Address funding the escrow. Must sign the call. |
+
+The helper computes `unlock_at = created_at + (net_days * 86400)` and delegates
+to `create_escrow`, so it returns the same `EscrowRecord` and surfaces the same
+errors (including `LockPeriodTooShort` if the resulting lock is shorter than
+the merchant's minimum lock period).
+
+#### Dashboard
+
+Net-term escrows are surfaced **separately** from standard escrows in the
+merchant dashboard:
+
+- A dedicated **Net Terms** tab lists escrows created via
+  `create_net_term_escrow`, showing the net term (e.g. `Net-30`), the unlock
+  date, and the days remaining.
+- Standard escrows continue to appear in the **Escrows** tab; net-term escrows
+  are excluded from that list to avoid double counting committed funds.
+- The dashboard summary distinguishes **Committed (Net Terms)** from
+  **Locked (Standard Escrows)** so merchants can see how much revenue is
+  pending settlement versus how much is held in ordinary escrows.
+- Net-term escrows still emit the standard `lumenflow/escrow_created`,
+  `lumenflow/escrow_released`, `lumenflow/escrow_cancelled` and
+  `lumenflow/escrow_expiry_warning` events, so existing webhooks keep working.
+
+---
+
+## ADR: Net-30 Escrow Flow Design (Issue #1687)
+
+**Status:** Accepted
+**Context:** Shopify B2B merchants need to offer Net-30 payment terms.
+
+### Problem
+
+B2B buyers expect to pay on terms (typically Net-30), but merchants do not want
+to ship goods on unsecured credit. Traditional solutions (invoices, factoring,
+credit insurance) add cost and counterparty risk.
+
+### Decision
+
+Model Net-30 terms as a **time-locked escrow** whose `unlock_at` is derived from
+the net term:
+
+```
+unlock_at = created_at + (net_days * 86400)
+```
+
+- Funds are committed at order time, giving the merchant certainty of payment.
+- Funds are released to the merchant only after the net term elapses (via the
+  existing permissionless `release_escrow`), or earlier if the buyer confirms
+  delivery and the merchant releases.
+- The buyer retains the right to `cancel_escrow_before_lock` until `unlock_at`,
+  which covers order cancellations and failed fulfilment.
+
+### Alternatives considered
+
+1. **New contract entry point `create_net_term_escrow`.** Rejected: it would
+   duplicate `create_escrow` validation and state. The SDK helper computes
+   `unlock_at` client-side and reuses the audited contract path.
+2. **Conditional escrow hold with an arbiter.** Rejected: Net-30 has no
+   disputed condition to arbitrate; the term itself is the release condition,
+   and adding an arbiter introduces an unnecessary trusted party.
+3. **Off-chain invoicing with on-chain settlement later.** Rejected: it gives
+   the merchant no guarantee that funds exist at order time.
+
+### Consequences
+
+- **Positive:** No new contract surface or migration; net-term escrows inherit
+  all existing escrow guarantees (minimum lock period, expiry warnings, error
+  semantics, events).
+- **Positive:** Merchants get committed funds at order time with no credit risk.
+- **Negative:** Funds are locked for up to 30 days, so buyers bear the
+  opportunity cost; this is inherent to net terms.
+- **Negative:** The dashboard must distinguish net-term escrows from standard
+  escrows to avoid double counting committed funds.
+- **Follow-up:** If partial settlement or early-payment discounts are needed,
+  they can be layered on top via additional escrows rather than changing this
+  design.
+
 ---
 
 ## Security notes
@@ -439,3 +583,11 @@ Full error codes and remediation steps: [`docs/errors.md`](errors.md).
 | 104 | `EscrowUnauthorised` | Only the payer can cancel |
 | 105 | `EscrowLockExpired` | Timeout passed; call `escrow_release` instead |
 | 106 | `LockPeriodTooShort` | Set `unlock_at` at least `MIN_LOCK_SECS` (or the merchant override) after creation |
+
+---
+
+## Related documentation
+
+- Net-30 / Shopify B2B payment terms: see the **Shopify B2B / Net-30 payment
+  terms** use case and the **ADR: Net-30 Escrow Flow Design** above.
+- SDK helper reference: `create_net_term_escrow` in `@lumenflow/sdk`.

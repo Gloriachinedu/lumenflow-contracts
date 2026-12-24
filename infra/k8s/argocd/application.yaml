@@ -1,0 +1,224 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: lumenflow-production
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: lumenflow
+    app.kubernetes.io/part-of: lumenflow
+    environment: production
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+    argocd.argoproj.io/sync-options: PruneLast=true
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: lumenflow
+  source:
+    repoURL: https://github.com/lumenflow/lumenflow.git
+    targetRevision: main
+    path: infra/k8s/overlays/production
+    kustomize:
+      images: []
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: lumenflow
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+      allowEmpty: false
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+      - PruneLast=true
+      - ApplyOutOfSyncOnly=true
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m
+  revisionHistoryLimit: 20
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/replicas
+    - group: ""
+      kind: Secret
+      jsonPointers:
+        - /data
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: lumenflow-staging
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: lumenflow
+    app.kubernetes.io/part-of: lumenflow
+    environment: staging
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: lumenflow
+  source:
+    repoURL: https://github.com/lumenflow/lumenflow.git
+    targetRevision: main
+    path: infra/k8s/overlays/staging
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: lumenflow-staging
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+      allowEmpty: false
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+      - PruneLast=true
+      - ApplyOutOfSyncOnly=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m
+  revisionHistoryLimit: 20
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/replicas
+    - group: ""
+      kind: Secret
+      jsonPointers:
+        - /data
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: lumenflow
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: lumenflow
+    app.kubernetes.io/part-of: lumenflow
+spec:
+  description: LumenFlow application project
+  sourceRepos:
+    - https://github.com/lumenflow/lumenflow.git
+  destinations:
+    - namespace: lumenflow
+      server: https://kubernetes.default.svc
+    - namespace: lumenflow-staging
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+  namespaceResourceBlacklist:
+    - group: ""
+      kind: ResourceQuota
+  roles:
+    - name: read-only
+      description: Read-only access to LumenFlow applications
+      policies:
+        - p, proj:lumenflow:read-only, applications, get, lumenflow/*, allow
+      groups:
+        - lumenflow:developers
+    - name: deployer
+      description: Sync and rollback access for LumenFlow applications
+      policies:
+        - p, proj:lumenflow:deployer, applications, get, lumenflow/*, allow
+        - p, proj:lumenflow:deployer, applications, sync, lumenflow/*, allow
+        - p, proj:lumenflow:deployer, applications, action/*, lumenflow/*, allow
+      groups:
+        - lumenflow:release-managers
+  syncWindows:
+    - kind: deny
+      schedule: "0 0 * * 6"
+      duration: 24h
+      applications:
+        - lumenflow-production
+      manualSync: true
+      timeZone: UTC
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: lumenflow-services
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: lumenflow
+    app.kubernetes.io/part-of: lumenflow
+spec:
+  goTemplate: true
+  goTemplateOptions:
+    - missingkey=error
+  generators:
+    - list:
+        elements:
+          - service: api
+            namespace: lumenflow
+            path: infra/k8s/overlays/production/services/api
+          - service: worker
+            namespace: lumenflow
+            path: infra/k8s/overlays/production/services/worker
+          - service: web
+            namespace: lumenflow
+            path: infra/k8s/overlays/production/services/web
+  template:
+    metadata:
+      name: lumenflow-{{.service}}
+      namespace: argocd
+      labels:
+        app.kubernetes.io/name: lumenflow
+        app.kubernetes.io/component: "{{.service}}"
+        app.kubernetes.io/part-of: lumenflow
+      annotations:
+        argocd.argoproj.io/sync-wave: "1"
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: lumenflow
+      source:
+        repoURL: https://github.com/lumenflow/lumenflow.git
+        targetRevision: main
+        path: "{{.path}}"
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "{{.namespace}}"
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+          allowEmpty: false
+        syncOptions:
+          - CreateNamespace=true
+          - PrunePropagationPolicy=foreground
+          - PruneLast=true
+          - ApplyOutOfSyncOnly=true
+        retry:
+          limit: 5
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m
+      revisionHistoryLimit: 20
+      ignoreDifferences:
+        - group: apps
+          kind: Deployment
+          jsonPointers:
+            - /spec/replicas
+        - group: ""
+          kind: Secret
+          jsonPointers:
+            - /data

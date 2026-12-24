@@ -14,8 +14,8 @@ use crate::{
     error::PaymentError,
     storage,
     types::{
-        BatchPaymentItem, MerchantCategory, MerchantSuspensionReason, PaymentFilter, PaymentOrder,
-        PaymentStatus, SortField, SortOrder, StatusFilter, SubscriptionStatus,
+        BatchPaymentItem, DisputeStatus, MerchantCategory, MerchantSuspensionReason, PaymentFilter,
+        PaymentOrder, PaymentStatus, SortField, SortOrder, StatusFilter, SubscriptionStatus,
     },
     PaymentProcessingContract, PaymentProcessingContractClient,
 };
@@ -4283,6 +4283,70 @@ fn test_update_merchant_custom_category_valid_succeeds() {
     );
     let stored = client.get_merchant(&merchant);
     assert_eq!(stored.category, MerchantCategory::Custom(str(&env, "Artisan Crafts")));
+}
+
+#[test]
+fn test_update_merchant_category_self_service_success() {
+    let (env, client) = setup();
+    let merchant = Address::generate(&env);
+    client.register_merchant(
+        &merchant,
+        &str(&env, "Store"),
+        &str(&env, "desc"),
+        &str(&env, "c@c.com"),
+        &MerchantCategory::Retail,
+    );
+
+    client.update_merchant_category(&merchant, &merchant, &MerchantCategory::Digital);
+
+    let stored = client.get_merchant(&merchant);
+    assert_eq!(stored.category, MerchantCategory::Digital);
+}
+
+#[test]
+fn test_update_merchant_category_self_service_rate_limit() {
+    let (env, client) = setup();
+    let merchant = Address::generate(&env);
+    client.register_merchant(
+        &merchant,
+        &str(&env, "Store"),
+        &str(&env, "desc"),
+        &str(&env, "c@c.com"),
+        &MerchantCategory::Retail,
+    );
+
+    client.update_merchant_category(&merchant, &merchant, &MerchantCategory::Digital);
+
+    let result = client.try_update_merchant_category(
+        &merchant,
+        &merchant,
+        &MerchantCategory::Services,
+    );
+    assert_eq!(result, Err(Ok(PaymentError::CategoryUpdateTooSoon)));
+
+    env.ledger().set_timestamp(30 * 24 * 60 * 60);
+    client.update_merchant_category(&merchant, &merchant, &MerchantCategory::Services);
+    assert_eq!(client.get_merchant(&merchant).category, MerchantCategory::Services);
+}
+
+#[test]
+fn test_update_merchant_category_admin_override() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    let merchant = Address::generate(&env);
+    client.set_admin(&admin);
+    client.register_merchant(
+        &merchant,
+        &str(&env, "Store"),
+        &str(&env, "desc"),
+        &str(&env, "c@c.com"),
+        &MerchantCategory::Retail,
+    );
+
+    client.update_merchant_category(&merchant, &merchant, &MerchantCategory::Digital);
+    client.update_merchant_category(&admin, &merchant, &MerchantCategory::Services);
+
+    assert_eq!(client.get_merchant(&merchant).category, MerchantCategory::Services);
 }
 
 // ── Contract event subscription and provenance tests (#301) ──────────────────
@@ -10971,6 +11035,20 @@ fn test_differential_v03_to_v04_storage_layout_preserves_all_records() {
 /// spurious records created.
 #[test]
 fn test_differential_v03_to_v04_empty_state_upgrade() {
+// ── Allowed token listing tests (issue #1671) ─────────────────────────────────
+
+/// An empty allowlist returns an empty vector for any page.
+#[test]
+fn test_get_allowed_tokens_empty() {
+    let (env, client) = setup();
+    let _ = &env;
+    let tokens = client.get_allowed_tokens(&0, &10);
+    assert_eq!(tokens.len(), 0);
+}
+
+/// The first page returns the expected slice of allowed tokens.
+#[test]
+fn test_get_allowed_tokens_first_page() {
     let (env, client) = setup();
     let admin = Address::generate(&env);
     client.set_admin(&admin);
@@ -11055,6 +11133,91 @@ fn test_legacy_refund_without_payment_created_at_deserializes() {
         &payer,
         &str(&env, "AUDIT_LEGACY_R1"),
         &str(&env, "AUDIT_LEGACY"),
+// ── Refund status history tests (issue #1701) ─────────────────────────────────
+
+/// A full refund flow (Pending -> Approved -> Completed) records each
+/// transition with the correct from/to status, timestamp, and actor.
+#[test]
+fn test_refund_status_history_full_flow() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    make_payment(&env, &client, &merchant, &payer, &token, "HIST_FULL", 1_000);
+
+    let t0 = env.ledger().timestamp();
+    client.initiate_refund(
+        &payer,
+        &str(&env, "HIST_FULL_R1"),
+        &str(&env, "HIST_FULL"),
+        &400,
+        &str(&env, "full flow"),
+    );
+
+    env.ledger().with_mut(|l| l.timestamp += 10);
+    let t1 = env.ledger().timestamp();
+    client.approve_refund(&merchant, &str(&env, "HIST_FULL_R1"));
+
+    env.ledger().with_mut(|l| l.timestamp += 10);
+    let t2 = env.ledger().timestamp();
+    client.execute_refund(&str(&env, "HIST_FULL_R1"));
+
+    let history = client.get_refund_status_history(&str(&env, "HIST_FULL_R1"));
+    assert_eq!(history.len(), 3);
+
+    let e0 = history.get(0).unwrap();
+    assert_eq!(e0.from_status, crate::types::RefundStatus::Pending);
+    assert_eq!(e0.to_status, crate::types::RefundStatus::Pending);
+    assert_eq!(e0.timestamp, t0);
+    assert_eq!(e0.actor, payer);
+
+    let e1 = history.get(1).unwrap();
+    assert_eq!(e1.from_status, crate::types::RefundStatus::Pending);
+    assert_eq!(e1.to_status, crate::types::RefundStatus::Approved);
+    assert_eq!(e1.timestamp, t1);
+    assert_eq!(e1.actor, merchant);
+
+    let e2 = history.get(2).unwrap();
+    assert_eq!(e2.from_status, crate::types::RefundStatus::Approved);
+    assert_eq!(e2.to_status, crate::types::RefundStatus::Completed);
+    assert_eq!(e2.timestamp, t2);
+}
+
+/// A rejected refund records the Pending -> Rejected transition.
+#[test]
+fn test_refund_status_history_rejected() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    make_payment(&env, &client, &merchant, &payer, &token, "HIST_REJ", 1_000);
+
+    client.initiate_refund(
+        &payer,
+        &str(&env, "HIST_REJ_R1"),
+        &str(&env, "HIST_REJ"),
+        &200,
+        &str(&env, "to reject"),
+    );
+
+    env.ledger().with_mut(|l| l.timestamp += 5);
+    let t_reject = env.ledger().timestamp();
+    client.reject_refund(&merchant, &str(&env, "HIST_REJ_R1"));
+
+    let history = client.get_refund_status_history(&str(&env, "HIST_REJ_R1"));
+    assert_eq!(history.len(), 2);
+
+    let last = history.get(1).unwrap();
+    assert_eq!(last.from_status, crate::types::RefundStatus::Pending);
+    assert_eq!(last.to_status, crate::types::RefundStatus::Rejected);
+    assert_eq!(last.timestamp, t_reject);
+    assert_eq!(last.actor, merchant);
+}
+
+/// A legacy RefundRecord with no history returns an empty history vec.
+#[test]
+fn test_refund_status_history_empty_for_legacy_record() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    make_payment(&env, &client, &merchant, &payer, &token, "HIST_LEGACY", 1_000);
+
+    client.initiate_refund(
+        &payer,
+        &str(&env, "HIST_LEGACY_R1"),
+        &str(&env, "HIST_LEGACY"),
         &100,
         &str(&env, "legacy"),
     );
@@ -11297,6 +11460,146 @@ fn test_merchant_stats_unchanged_after_failed_dispute_resolution() {
 
     let after = client.get_merchant_stats(&merchant);
     assert_eq!(after.resolved_dispute_count, before.resolved_dispute_count);
+// ── Dispute status query tests (issue #1657) ──────────────────────────────────
+
+/// Helper: create a payment and open a dispute against it.
+fn open_dispute(
+    env: &Env,
+    client: &PaymentProcessingContractClient,
+    merchant: &Address,
+    payer: &Address,
+    token: &Address,
+    order_id: &str,
+    dispute_id: &str,
+    amount: i128,
+) {
+    make_payment(env, client, merchant, payer, token, order_id, amount);
+    client.open_dispute(
+        payer,
+        &str(env, dispute_id),
+        &str(env, order_id),
+        &str(env, "item not received"),
+    );
+}
+
+/// Payer can query the dispute record they opened.
+#[test]
+fn test_get_dispute_by_payer_returns_record() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    open_dispute(
+        &env,
+        &client,
+        &merchant,
+        &payer,
+        &token,
+        "DISP_PAY_ORD",
+        "DISP_PAY_1",
+        1_000,
+    );
+
+    let record = client.get_dispute(&payer, &str(&env, "DISP_PAY_1"));
+    assert_eq!(record.dispute_id, str(&env, "DISP_PAY_1"));
+    assert_eq!(record.payment_id, str(&env, "DISP_PAY_ORD"));
+    assert_eq!(record.payer, payer);
+    assert_eq!(record.merchant, merchant);
+    assert_eq!(record.amount, 1_000);
+    assert_eq!(record.reason, str(&env, "item not received"));
+}
+
+/// Merchant can query a dispute opened against one of their payments.
+#[test]
+fn test_get_dispute_by_merchant_returns_record() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    open_dispute(
+        &env,
+        &client,
+        &merchant,
+        &payer,
+        &token,
+        "DISP_MER_ORD",
+        "DISP_MER_1",
+        750,
+    );
+
+    let record = client.get_dispute(&merchant, &str(&env, "DISP_MER_1"));
+    assert_eq!(record.dispute_id, str(&env, "DISP_MER_1"));
+    assert_eq!(record.payment_id, str(&env, "DISP_MER_ORD"));
+    assert_eq!(record.merchant, merchant);
+    assert_eq!(record.amount, 750);
+}
+
+/// Admin can query any dispute record.
+#[test]
+fn test_get_dispute_by_admin_returns_record() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+    open_dispute(
+        &env,
+        &client,
+        &merchant,
+        &payer,
+        &token,
+        "DISP_ADM_ORD",
+        "DISP_ADM_1",
+        1_250,
+    );
+
+    let record = client.get_dispute(&admin, &str(&env, "DISP_ADM_1"));
+    assert_eq!(record.dispute_id, str(&env, "DISP_ADM_1"));
+    assert_eq!(record.payment_id, str(&env, "DISP_ADM_ORD"));
+    assert_eq!(record.amount, 1_250);
+}
+
+/// Unknown dispute IDs return DisputeNotFound.
+#[test]
+fn test_get_dispute_unknown_id_returns_not_found() {
+    let (env, client, _admin, _merchant, payer, _token) = setup_payment_env();
+    let result = client.try_get_dispute(&payer, &str(&env, "DISP_MISSING"));
+    assert_eq!(result, Err(Ok(PaymentError::DisputeNotFound)));
+}
+
+/// Public (unauthenticated) dispute status query returns only the outcome and
+/// gates sensitive fields.
+#[test]
+fn test_get_dispute_public_status_gates_sensitive_fields() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    open_dispute(
+        &env,
+        &client,
+        &merchant,
+        &payer,
+        &token,
+        "DISP_PUB_ORD",
+        "DISP_PUB_1",
+        900,
+    );
+
+    // Public query does not require auth and exposes only the outcome.
+    let public = client.get_dispute_status(&str(&env, "DISP_PUB_1"));
+    assert_eq!(public.dispute_id, str(&env, "DISP_PUB_1"));
+    assert_eq!(public.status, client.get_dispute(&payer, &str(&env, "DISP_PUB_1")).status);
+    // Sensitive fields are not present on the public view.
+    assert!(public.reason.is_none());
+    assert!(public.evidence.is_none());
+}
+
+/// Unrelated callers cannot read the full dispute record.
+#[test]
+fn test_get_dispute_unrelated_caller_unauthorized() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    open_dispute(
+        &env,
+        &client,
+        &merchant,
+        &payer,
+        &token,
+        "DISP_UNAUTH_ORD",
+        "DISP_UNAUTH_1",
+        500,
+    );
+
+    let stranger = Address::generate(&env);
+    let result = client.try_get_dispute(&stranger, &str(&env, "DISP_UNAUTH_1"));
+    assert_eq!(result, Err(Ok(PaymentError::Unauthorized)));
 }
 
 // ── Idempotent create_escrow tests (issue #1704) ──────────────────────────────
@@ -11413,4 +11716,701 @@ fn test_create_escrow_conflicting_parameters_fails() {
     let stored = client.get_escrow(&escrow_id);
     assert_eq!(stored, original);
 }
+// ── list_disputes tests (issue #1666) ─────────────────────────────────────────
+
+/// Non-admin callers must be rejected with Unauthorized.
+#[test]
+fn test_list_disputes_requires_admin() {
+    let (env, client, _admin, _merchant, _payer, _token) = setup_payment_env();
+    let non_admin = Address::generate(&env);
+
+    let result = client.try_list_disputes(&non_admin, &None, &1, &10);
+    assert_eq!(result, Err(Ok(PaymentError::Unauthorized)));
+}
+
+/// With no disputes recorded, the admin receives an empty page with total 0.
+#[test]
+fn test_list_disputes_empty_state() {
+    let (env, client, admin, _merchant, _payer, _token) = setup_payment_env();
+
+    let page = client.list_disputes(&admin, &None, &1, &10);
+    assert_eq!(page.total, 0);
+    assert_eq!(page.disputes.len(), 0);
+}
+
+/// Disputes opened at different timestamps are returned oldest-first.
+#[test]
+fn test_list_disputes_sorted_by_created_at_ascending() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+
+    make_payment(&env, &client, &merchant, &payer, &token, "DSP_ORD_1", 1_000);
+    make_payment(&env, &client, &merchant, &payer, &token, "DSP_ORD_2", 2_000);
+    make_payment(&env, &client, &merchant, &payer, &token, "DSP_ORD_3", 3_000);
+
+    env.ledger().set_timestamp(100);
+    client.initiate_dispute(
+        &payer,
+        &str(&env, "DSP_1"),
+        &str(&env, "DSP_ORD_1"),
+        &str(&env, "first"),
+    );
+
+    env.ledger().set_timestamp(200);
+    client.initiate_dispute(
+        &payer,
+        &str(&env, "DSP_2"),
+        &str(&env, "DSP_ORD_2"),
+        &str(&env, "second"),
+    );
+
+    env.ledger().set_timestamp(300);
+    client.initiate_dispute(
+        &payer,
+        &str(&env, "DSP_3"),
+        &str(&env, "DSP_ORD_3"),
+        &str(&env, "third"),
+    );
+
+    let page = client.list_disputes(&admin, &None, &1, &10);
+    assert_eq!(page.total, 3);
+    assert_eq!(page.disputes.len(), 3);
+    assert_eq!(page.disputes.get(0).unwrap().dispute_id, str(&env, "DSP_1"));
+    assert_eq!(page.disputes.get(1).unwrap().dispute_id, str(&env, "DSP_2"));
+    assert_eq!(page.disputes.get(2).unwrap().dispute_id, str(&env, "DSP_3"));
+    assert!(page.disputes.get(0).unwrap().created_at <= page.disputes.get(1).unwrap().created_at);
+    assert!(page.disputes.get(1).unwrap().created_at <= page.disputes.get(2).unwrap().created_at);
+}
+
+/// Status filtering returns only matching disputes; None returns all.
+#[test]
+fn test_list_disputes_status_filter() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+
+    make_payment(&env, &client, &merchant, &payer, &token, "DSPF_ORD_1", 1_000);
+    make_payment(&env, &client, &merchant, &payer, &token, "DSPF_ORD_2", 2_000);
+
+    env.ledger().set_timestamp(100);
+    client.initiate_dispute(
+        &payer,
+        &str(&env, "DSPF_1"),
+        &str(&env, "DSPF_ORD_1"),
+        &str(&env, "open one"),
+    );
+
+    env.ledger().set_timestamp(200);
+    client.initiate_dispute(
+        &payer,
+        &str(&env, "DSPF_2"),
+        &str(&env, "DSPF_ORD_2"),
+        &str(&env, "to be reviewed"),
+    );
+    client.mark_dispute_under_review(&admin, &str(&env, "DSPF_2"));
+
+    let all = client.list_disputes(&admin, &None, &1, &10);
+    assert_eq!(all.total, 2);
+    assert_eq!(all.disputes.len(), 2);
+
+    let open_only = client.list_disputes(&admin, &Some(DisputeStatus::Open), &1, &10);
+    assert_eq!(open_only.total, 1);
+    assert_eq!(open_only.disputes.len(), 1);
+    assert_eq!(
+        open_only.disputes.get(0).unwrap().dispute_id,
+        str(&env, "DSPF_1")
+    );
+    assert_eq!(
+        open_only.disputes.get(0).unwrap().status,
+        DisputeStatus::Open
+    );
+
+    let review_only = client.list_disputes(&admin, &Some(DisputeStatus::UnderReview), &1, &10);
+    assert_eq!(review_only.total, 1);
+    assert_eq!(
+        review_only.disputes.get(0).unwrap().dispute_id,
+        str(&env, "DSPF_2")
+    );
+}
+
+/// Pagination returns the correct slices and total reflects the filtered count.
+#[test]
+fn test_list_disputes_pagination() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+
+    for i in 0..5u32 {
+        let order_id = format!("DSPP_ORD_{i}");
+        make_payment(&env, &client, &merchant, &payer, &token, &order_id, 1_000);
+        env.ledger().set_timestamp(100 + i as u64 * 10);
+        let dispute_id = format!("DSPP_{i}");
+        client.initiate_dispute(
+            &payer,
+            &str(&env, &dispute_id),
+            &str(&env, &order_id),
+            &str(&env, "dispute"),
+        );
+    }
+
+    let page1 = client.list_disputes(&admin, &None, &1, &2);
+    assert_eq!(page1.total, 5);
+    assert_eq!(page1.disputes.len(), 2);
+    assert_eq!(page1.disputes.get(0).unwrap().dispute_id, str(&env, "DSPP_0"));
+    assert_eq!(page1.disputes.get(1).unwrap().dispute_id, str(&env, "DSPP_1"));
+
+    let page2 = client.list_disputes(&admin, &None, &2, &2);
+    assert_eq!(page2.total, 5);
+    assert_eq!(page2.disputes.len(), 2);
+    assert_eq!(page2.disputes.get(0).unwrap().dispute_id, str(&env, "DSPP_2"));
+    assert_eq!(page2.disputes.get(1).unwrap().dispute_id, str(&env, "DSPP_3"));
+
+    let page3 = client.list_disputes(&admin, &None, &3, &2);
+    assert_eq!(page3.total, 5);
+    assert_eq!(page3.disputes.len(), 1);
+    assert_eq!(page3.disputes.get(0).unwrap().dispute_id, str(&env, "DSPP_4"));
+}
+
+/// Invalid limit (0 or >100) and invalid page (0) must be rejected.
+#[test]
+fn test_list_disputes_invalid_pagination_params() {
+    let (env, client, admin, _merchant, _payer, _token) = setup_payment_env();
+
+    let zero_limit = client.try_list_disputes(&admin, &None, &1, &0);
+    assert_eq!(zero_limit, Err(Ok(PaymentError::InvalidInput)));
+
+    let too_large_limit = client.try_list_disputes(&admin, &None, &1, &101);
+    assert_eq!(too_large_limit, Err(Ok(PaymentError::InvalidInput)));
+
+    let zero_page = client.try_list_disputes(&admin, &None, &0, &10);
+    assert_eq!(zero_page, Err(Ok(PaymentError::InvalidInput)));
+}
+// ── Global suspension tests (issue #1674) ─────────────────────────────────────
+
+/// The global suspension flag defaults to false on a fresh contract.
+#[test]
+fn test_global_suspension_defaults_to_false() {
+    let (env, client, _admin, _merchant, _payer, _token) = setup_payment_env();
+    let suspended = env.as_contract(&client.address, || storage::is_all_merchants_suspended(&env));
+    assert!(!suspended);
+}
+
+/// `suspend_all_merchants` sets the flag and `lift_global_suspension` clears it.
+#[test]
+fn test_global_suspension_flag_lifecycle() {
+    let (env, client, admin, _merchant, _payer, _token) = setup_payment_env();
+
+    client.suspend_all_merchants(&admin);
+    let suspended = env.as_contract(&client.address, || storage::is_all_merchants_suspended(&env));
+    assert!(suspended);
+
+    client.lift_global_suspension(&admin);
+    let suspended = env.as_contract(&client.address, || storage::is_all_merchants_suspended(&env));
+    assert!(!suspended);
+}
+
+/// While globally suspended, `process_payment` returns GlobalSuspension and
+/// succeeds again once the suspension is lifted.
+#[test]
+fn test_global_suspension_blocks_process_payment_and_recovers() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+
+    client.suspend_all_merchants(&admin);
+
+    let blocked = client.try_process_payment(
+        &payer,
+        &str(&env, "GS_PROC_1"),
+        &merchant,
+        &token,
+        &100,
+        &str(&env, ""),
+        &None,
+    );
+    assert_eq!(blocked, Err(Ok(PaymentError::GlobalSuspension)));
+
+    client.lift_global_suspension(&admin);
+
+    let ok = client.try_process_payment(
+        &payer,
+        &str(&env, "GS_PROC_1"),
+        &merchant,
+        &token,
+        &100,
+        &str(&env, ""),
+        &None,
+    );
+    assert_eq!(ok, Ok(Ok(())));
+}
+
+/// While globally suspended, `batch_payment` returns GlobalSuspension and
+/// succeeds again once the suspension is lifted.
+#[test]
+fn test_global_suspension_blocks_batch_payment_and_recovers() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+
+    let mut items: Vec<BatchPaymentItem> = Vec::new(&env);
+    items.push_back(BatchPaymentItem {
+        order_id: str(&env, "GS_BATCH_1"),
+        merchant: merchant.clone(),
+        token: token.clone(),
+        amount: 100,
+        memo: str(&env, ""),
+        metadata: None,
+    });
+
+    client.suspend_all_merchants(&admin);
+
+    let blocked = client.try_batch_payment(&payer, &items);
+    assert_eq!(blocked, Err(Ok(PaymentError::GlobalSuspension)));
+
+    client.lift_global_suspension(&admin);
+
+    let ok = client.try_batch_payment(&payer, &items);
+    assert_eq!(ok, Ok(Ok(())));
+}
+
+/// Non-admin callers cannot suspend or lift global suspension.
+#[test]
+fn test_global_suspension_requires_admin() {
+    let (env, client, _admin, _merchant, _payer, _token) = setup_payment_env();
+    let non_admin = Address::generate(&env);
+
+    let suspend_result = client.try_suspend_all_merchants(&non_admin);
+    assert_eq!(suspend_result, Err(Ok(PaymentError::Unauthorized)));
+
+    let lift_result = client.try_lift_global_suspension(&non_admin);
+    assert_eq!(lift_result, Err(Ok(PaymentError::Unauthorized)));
+}
+
+/// Both entrypoints emit a `global_suspension` event carrying the admin
+/// address and the ledger timestamp.
+#[test]
+fn test_global_suspension_emits_event() {
+    let (env, client, admin, _merchant, _payer, _token) = setup_payment_env();
+
+    env.ledger().with_mut(|l| l.timestamp = 1_234);
+    client.suspend_all_merchants(&admin);
+    let events = env.events().all();
+    assert!(
+        find_event(&env, &events, "global_suspension"),
+        "global_suspension event must be emitted on suspend"
+    );
+
+    env.ledger().with_mut(|l| l.timestamp = 5_678);
+    client.lift_global_suspension(&admin);
+    let events = env.events().all();
+    assert!(
+        find_event(&env, &events, "global_suspension"),
+        "global_suspension event must be emitted on lift"
+    );
+// ── Pending multisig payments tests (issue #1679) ─────────────────────────────
+
+/// `get_pending_multisig_payments` requires the signer's authorization.
+#[test]
+fn test_get_pending_multisig_payments_requires_auth() {
+    let env = Env::default();
+    let contract_id = env.register(PaymentProcessingContract, ());
+    let client = PaymentProcessingContractClient::new(&env, &contract_id);
+    let signer = Address::generate(&env);
+
+    // No auth mocked: the call must fail.
+    let result = client.try_get_pending_multisig_payments(&signer, &None, &10);
+    assert!(result.is_err(), "pending query must require signer auth");
+}
+
+/// Only payments where the signer is required and has not signed are returned.
+#[test]
+fn test_get_pending_multisig_payments_filters_correctly() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    let signer1 = Address::generate(&env);
+    let signer2 = Address::generate(&env);
+    let outsider = Address::generate(&env);
+
+    let mut signers = Vec::new(&env);
+    signers.push_back(signer1.clone());
+    signers.push_back(signer2.clone());
+
+    // Payment A: signer1 has not signed yet.
+    client.initiate_multisig_payment(
+        &payer,
+        &str(&env, "PEND_A"),
+        &merchant,
+        &token,
+        &1_000,
+        &signers,
+        &2,
+        &None,
+    );
+    // Payment B: signer1 already signed.
+    client.initiate_multisig_payment(
+        &payer,
+        &str(&env, "PEND_B"),
+        &merchant,
+        &token,
+        &2_000,
+        &signers,
+        &2,
+        &None,
+    );
+    client.sign_multisig_payment(&signer1, &str(&env, "PEND_B"), &bytes(&env, &[1u8; 64]));
+
+    // Payment C: only signer2 is required, so signer1 is not a signer.
+    let mut only_signer2 = Vec::new(&env);
+    only_signer2.push_back(signer2.clone());
+    client.initiate_multisig_payment(
+        &payer,
+        &str(&env, "PEND_C"),
+        &merchant,
+        &token,
+        &3_000,
+        &only_signer2,
+        &1,
+        &None,
+    );
+
+    let page = client.get_pending_multisig_payments(&signer1, &None, &10);
+    assert_eq!(page.total_matching, 1);
+    assert_eq!(page.payments.len(), 1);
+    assert_eq!(page.payments.get(0).unwrap().payment_id, str(&env, "PEND_A"));
+    assert!(page.next_cursor.is_none());
+
+    // A non-signer gets an empty page.
+    let outsider_page = client.get_pending_multisig_payments(&outsider, &None, &10);
+    assert_eq!(outsider_page.total_matching, 0);
+    assert_eq!(outsider_page.payments.len(), 0);
+    assert!(outsider_page.next_cursor.is_none());
+}
+
+/// Executed, cancelled, and expired payments are excluded from pending results.
+#[test]
+fn test_get_pending_multisig_payments_excludes_finalized() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    let signer = Address::generate(&env);
+    let mut signers = Vec::new(&env);
+    signers.push_back(signer.clone());
+
+    // Executed payment.
+    client.initiate_multisig_payment(
+        &payer,
+        &str(&env, "PEND_EXEC"),
+        &merchant,
+        &token,
+        &500,
+        &signers,
+        &1,
+        &None,
+    );
+    client.sign_multisig_payment(&signer, &str(&env, "PEND_EXEC"), &bytes(&env, &[1u8; 64]));
+    client.execute_multisig_payment(&payer, &str(&env, "PEND_EXEC"));
+
+    // Cancelled payment.
+    client.initiate_multisig_payment(
+        &payer,
+        &str(&env, "PEND_CANCEL"),
+        &merchant,
+        &token,
+        &500,
+        &signers,
+        &1,
+        &None,
+    );
+    client.cancel_multisig_payment(&payer, &str(&env, "PEND_CANCEL"));
+
+    // Expired payment.
+    let now = env.ledger().timestamp();
+    client.initiate_multisig_payment(
+        &payer,
+        &str(&env, "PEND_EXPIRED"),
+        &merchant,
+        &token,
+        &500,
+        &signers,
+        &1,
+        &Some(now + 100),
+    );
+    env.ledger().with_mut(|l| l.timestamp += 200);
+
+    // Still-pending payment.
+    client.initiate_multisig_payment(
+        &payer,
+        &str(&env, "PEND_LIVE"),
+        &merchant,
+        &token,
+        &500,
+        &signers,
+        &1,
+        &None,
+    );
+
+    let page = client.get_pending_multisig_payments(&signer, &None, &10);
+    assert_eq!(page.total_matching, 1);
+    assert_eq!(page.payments.len(), 1);
+    assert_eq!(page.payments.get(0).unwrap().payment_id, str(&env, "PEND_LIVE"));
+}
+
+/// Pending payments paginate via cursor/limit with an accurate total_matching.
+#[test]
+fn test_get_pending_multisig_payments_pagination() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    let signer = Address::generate(&env);
+    let mut signers = Vec::new(&env);
+    signers.push_back(signer.clone());
+
+    for i in 0..5 {
+        let id = format!("PEND_PG_{i}");
+        client.initiate_multisig_payment(
+            &payer,
+            &str(&env, &id),
+            &merchant,
+            &token,
+            &100,
+            &signers,
+            &1,
+            &None,
+        );
+    }
+
+    let page1 = client.get_pending_multisig_payments(&signer, &None, &2);
+    assert_eq!(page1.total_matching, 5);
+    assert_eq!(page1.payments.len(), 2);
+    let cursor1 = page1.next_cursor.unwrap();
+
+    let page2 = client.get_pending_multisig_payments(&signer, &Some(cursor1), &2);
+    assert_eq!(page2.total_matching, 5);
+    assert_eq!(page2.payments.len(), 2);
+    let cursor2 = page2.next_cursor.unwrap();
+
+    let page3 = client.get_pending_multisig_payments(&signer, &Some(cursor2), &2);
+    assert_eq!(page3.total_matching, 5);
+    assert_eq!(page3.payments.len(), 1);
+    assert!(page3.next_cursor.is_none());
+    // Simulate a legacy record by clearing its stored history.
+    env.as_contract(&client.address, || {
+        let mut refund = storage::get_refund(&env, &str(&env, "HIST_LEGACY_R1")).unwrap();
+        refund.status_history = Vec::new(&env);
+        storage::save_refund(&env, &refund);
+    });
+
+    let history = client.get_refund_status_history(&str(&env, "HIST_LEGACY_R1"));
+    assert_eq!(history.len(), 0);
+}
+
+/// get_refund_status_history returns RefundNotFound for an unknown refund_id.
+#[test]
+fn test_refund_status_history_unknown_refund_returns_not_found() {
+    let (_env, client) = setup();
+    let result = client.try_get_refund_status_history(&str(&_env, "NO_SUCH_REFUND"));
+    assert_eq!(result, Err(Ok(PaymentError::RefundNotFound)));
+// ── External ID lookup tests (issue #1694) ────────────────────────────────────
+
+/// A payment processed with an external_id can be retrieved by that external_id.
+#[test]
+fn test_process_payment_with_external_id_and_lookup() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+
+    client.process_payment(
+        &payer,
+        &str(&env, "EXT_ORDER_1"),
+        &merchant,
+        &token,
+        &500,
+        &str(&env, "with external id"),
+        &None,
+        &Some(str(&env, "SHOPIFY-1001")),
+    );
+
+    let payment = client.get_payment_by_external_id(&merchant, &str(&env, "SHOPIFY-1001"));
+    assert_eq!(payment.order_id, str(&env, "EXT_ORDER_1"));
+    assert_eq!(payment.amount, 500);
+    assert_eq!(payment.external_id, Some(str(&env, "SHOPIFY-1001")));
+}
+
+/// Looking up an unknown external_id returns PaymentNotFound.
+#[test]
+fn test_get_payment_by_external_id_unknown_returns_not_found() {
+    let (env, client, _admin, merchant, _payer, _token) = setup_payment_env();
+
+    let result = client.try_get_payment_by_external_id(&merchant, &str(&env, "UNKNOWN-EXT"));
+    assert_eq!(result, Err(Ok(PaymentError::PaymentNotFound)));
+}
+
+/// External ID lookups are scoped per merchant: another merchant cannot resolve
+/// the same external_id.
+#[test]
+fn test_get_payment_by_external_id_scoped_per_merchant() {
+    let (env, client, admin, merchant, payer, token) = setup_payment_env();
+
+    let other_merchant = Address::generate(&env);
+    client.register_merchant(
+        &other_merchant,
+        &str(&env, "Other Shop"),
+        &str(&env, ""),
+        &str(&env, ""),
+        &MerchantCategory::Retail,
+        &None,
+    );
+    let _ = admin;
+
+    client.process_payment(
+        &payer,
+        &str(&env, "EXT_SCOPED_ORDER"),
+        &merchant,
+        &token,
+        &250,
+        &str(&env, ""),
+        &None,
+        &Some(str(&env, "SHARED-EXT-ID")),
+    );
+
+    // The owning merchant resolves it.
+    let found = client.get_payment_by_external_id(&merchant, &str(&env, "SHARED-EXT-ID"));
+    assert_eq!(found.order_id, str(&env, "EXT_SCOPED_ORDER"));
+
+    // A different merchant must not see it.
+    let result = client.try_get_payment_by_external_id(&other_merchant, &str(&env, "SHARED-EXT-ID"));
+    assert_eq!(result, Err(Ok(PaymentError::PaymentNotFound)));
+}
+
+// ── Payout address override tests (issue #1698) ───────────────────────────────
+
+/// When a payout address is set, payment token transfers go to the override.
+#[test]
+fn test_payout_address_override_receives_payment() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    let payout = Address::generate(&env);
+
+    client.set_payout_address(&merchant, &Some(payout.clone()));
+    let profile = client.get_merchant(&merchant);
+    assert_eq!(profile.payout_address, Some(payout.clone()));
+
+    client.process_payment(
+        &payer,
+        &str(&env, "PAYOUT_OVERRIDE"),
+        &merchant,
+        &token,
+        &1_000,
+        &str(&env, ""),
+        &None,
+        &None,
+    );
+
+    let token_client = TokenClient::new(&env, &token);
+    assert_eq!(token_client.balance(&payout), 1_000);
+    assert_eq!(token_client.balance(&merchant), 0);
+}
+
+/// When no payout address is set, payment transfers fall back to the merchant.
+#[test]
+fn test_payout_address_unset_falls_back_to_merchant() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+
+    let profile = client.get_merchant(&merchant);
+    assert_eq!(profile.payout_address, None);
+
+    client.process_payment(
+        &payer,
+        &str(&env, "PAYOUT_FALLBACK"),
+        &merchant,
+        &token,
+        &750,
+        &str(&env, ""),
+        &None,
+        &None,
+    );
+
+    let token_client = TokenClient::new(&env, &token);
+    assert_eq!(token_client.balance(&merchant), 750);
+}
+
+/// A non-merchant caller cannot set another merchant's payout address.
+#[test]
+fn test_set_payout_address_unauthorized() {
+    let (env, client, _admin, merchant, _payer, _token) = setup_payment_env();
+    let impostor = Address::generate(&env);
+    let payout = Address::generate(&env);
+
+    let result = client.try_set_payout_address(&impostor, &Some(payout));
+    assert_eq!(result, Err(Ok(PaymentError::Unauthorized)));
+
+    let profile = client.get_merchant(&merchant);
+    assert_eq!(profile.payout_address, None);
+    let mut expected: Vec<Address> = Vec::new(&env);
+    for _ in 0..5 {
+        let token = create_token(&env, &admin);
+        client.add_allowed_token(&admin, &token);
+        expected.push_back(token);
+    }
+
+    let page = client.get_allowed_tokens(&0, &2);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page.get(0).unwrap(), expected.get(0).unwrap());
+    assert_eq!(page.get(1).unwrap(), expected.get(1).unwrap());
+}
+
+/// Subsequent pages return the next slices of allowed tokens.
+#[test]
+fn test_get_allowed_tokens_subsequent_pages() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    client.set_admin(&admin);
+
+    let mut expected: Vec<Address> = Vec::new(&env);
+    for _ in 0..5 {
+        let token = create_token(&env, &admin);
+        client.add_allowed_token(&admin, &token);
+        expected.push_back(token);
+    }
+
+    let page1 = client.get_allowed_tokens(&0, &2);
+    assert_eq!(page1.len(), 2);
+    assert_eq!(page1.get(0).unwrap(), expected.get(0).unwrap());
+    assert_eq!(page1.get(1).unwrap(), expected.get(1).unwrap());
+
+    let page2 = client.get_allowed_tokens(&1, &2);
+    assert_eq!(page2.len(), 2);
+    assert_eq!(page2.get(0).unwrap(), expected.get(2).unwrap());
+    assert_eq!(page2.get(1).unwrap(), expected.get(3).unwrap());
+
+    let page3 = client.get_allowed_tokens(&2, &2);
+    assert_eq!(page3.len(), 1);
+    assert_eq!(page3.get(0).unwrap(), expected.get(4).unwrap());
+}
+
+/// A page index beyond the end of the allowlist returns an empty vector.
+#[test]
+fn test_get_allowed_tokens_out_of_range_page() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    client.set_admin(&admin);
+
+    for _ in 0..3 {
+        let token = create_token(&env, &admin);
+        client.add_allowed_token(&admin, &token);
+    }
+
+    let page = client.get_allowed_tokens(&10, &2);
+    assert_eq!(page.len(), 0);
+}
+
+/// An oversized limit is clamped rather than returning an unbounded list.
+#[test]
+fn test_get_allowed_tokens_limit_clamped() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    client.set_admin(&admin);
+
+    for _ in 0..3 {
+        let token = create_token(&env, &admin);
+        client.add_allowed_token(&admin, &token);
+    }
+
+    let page = client.get_allowed_tokens(&0, &u32::MAX);
+    assert_eq!(page.len(), 3);
+}
+
+/// `get_allowed_tokens` requires no authentication.
+#[test]
+fn test_get_allowed_tokens_no_auth_required() {
+    let env = Env::default();
+    let contract_id = env.register(PaymentProcessingContract, ());
+    let client = PaymentProcessingContractClient::new(&env, &contract_id);
+
+    // No mock_all_auths() and no auth setup: the call must still succeed.
+    let tokens = client.get_allowed_tokens(&0, &10);
+    assert_eq!(tokens.len(), 0);
 }
