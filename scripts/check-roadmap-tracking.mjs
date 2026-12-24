@@ -167,6 +167,9 @@ function main() {
   console.log('Roadmap tracking check passed.');
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Compare resolved paths so the entry-point check works on Windows and with
+// relative/absolute argv paths (Node 18-safe; avoids import.meta.dirname).
+const invokedPath = process.argv[1] ? resolve(process.argv[1]) : '';
+if (invokedPath && fileURLToPath(import.meta.url) === invokedPath) {
   main();
 }

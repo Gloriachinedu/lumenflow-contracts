@@ -159,6 +159,42 @@ describe('fetchContractEvents structured logging', () => {
     expect(serialized).toContain('[REDACTED]');
   });
 
+  it('redacts all sensitive fields (privateKey, secret, signature, authorization, password) in logged payloads', async () => {
+    const secrets = {
+      privateKey: 'SEDU0000000000000000000000000000000000000000000000000000000000',
+      secret: 'webhook-secret-value-12345',
+      signature: 'sig-abcdef0123456789abcdef0123456789',
+      authorization: 'Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
+      password: 'super-secret-password',
+    };
+
+    global.fetch.mockResolvedValue({
+      json: async () => ({
+        result: {
+          events: [
+            {
+              id: '1',
+              type: 'contract',
+              contractId: 'CONTRACT_ID',
+              ledger: 42,
+              topic: ['lumenflow', 'payment_processed', 'GMerchant'],
+              value: ['ORDER_1', 'GPayer', 100],
+              ...secrets,
+            },
+          ],
+        },
+      }),
+    } as unknown as Response);
+
+    await fetchContractEvents(BASE);
+
+    const serialized = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
+    for (const raw of Object.values(secrets)) {
+      expect(serialized).not.toContain(raw);
+    }
+    expect(serialized).toContain('[REDACTED]');
+  });
+
   it('logs an error line with correlation ID when the RPC call fails', async () => {
     global.fetch.mockRejectedValue(new Error('network failure'));
 

@@ -202,6 +202,121 @@ class TestNonSensitiveFieldsPreserved:
 
 
 # ---------------------------------------------------------------------------
+# redact_event — sensitive credential fields redacted (issue #1667)
+# ---------------------------------------------------------------------------
+
+SENSITIVE_KEYS = [
+    "privateKey",
+    "private_key",
+    "secret",
+    "signature",
+    "authorization",
+    "password",
+]
+
+
+class TestSensitiveFieldsRedacted:
+    @pytest.mark.parametrize("key", SENSITIVE_KEYS)
+    def test_top_level_sensitive_key_redacted(self, key):
+        event = {"value": {key: "super-sensitive-value", "order_id": "ORDER_001"}}
+        safe = redact_event(event)
+        assert safe["value"][key] == "[REDACTED]"
+        assert safe["value"]["order_id"] == "ORDER_001"
+
+    @pytest.mark.parametrize("key", SENSITIVE_KEYS)
+    def test_nested_dict_sensitive_key_redacted(self, key):
+        event = {"value": {"merchant": {"credentials": {key: "leaked-value"}}}}
+        safe = redact_event(event)
+        assert safe["value"]["merchant"]["credentials"][key] == "[REDACTED]"
+
+    @pytest.mark.parametrize("key", SENSITIVE_KEYS)
+    def test_sensitive_key_in_list_of_dicts_redacted(self, key):
+        event = {"value": {"items": [{"id": 1, key: "leaked-value"}, {"id": 2}]}}
+        safe = redact_event(event)
+        assert safe["value"]["items"][0][key] == "[REDACTED]"
+        assert safe["value"]["items"][0]["id"] == 1
+        assert safe["value"]["items"][1] == {"id": 2}
+
+    @pytest.mark.parametrize("key", SENSITIVE_KEYS)
+    def test_sensitive_key_case_insensitive(self, key):
+        event = {"value": {key.upper(): "leaked-value"}}
+        safe = redact_event(event)
+        assert safe["value"][key.upper()] == "[REDACTED]"
+
+    def test_sensitive_value_in_free_text_scrubbed(self):
+        event = {
+            "value": {
+                "message": (
+                    "auth failed privateKey=SCZANGBA5YHTNYVVV4C3U252E2B6P6F5T3U6MM63WBSBZATAQI3EBTQ4 "
+                    "secret=whsec_abc123 signature=sig_xyz authorization=Bearer tok password=hunter2"
+                )
+            }
+        }
+        safe = redact_event(event)
+        msg = safe["value"]["message"]
+        for leaked in (
+            "SCZANGBA5YHTNYVVV4C3U252E2B6P6F5T3U6MM63WBSBZATAQI3EBTQ4",
+            "whsec_abc123",
+            "sig_xyz",
+            "Bearer tok",
+            "hunter2",
+        ):
+            assert leaked not in msg
+
+    def test_sensitive_values_in_list_of_strings_scrubbed(self):
+        event = {"value": {"lines": ["password=hunter2", "secret=whsec_abc123"]}}
+        safe = redact_event(event)
+        joined = " ".join(safe["value"]["lines"])
+        assert "hunter2" not in joined
+        assert "whsec_abc123" not in joined
+
+    def test_original_sensitive_fields_not_mutated(self):
+        original = {"value": {"privateKey": "abc", "secret": "def"}}
+        redact_event(original)
+        assert original["value"]["privateKey"] == "abc"
+        assert original["value"]["secret"] == "def"
+
+
+# ---------------------------------------------------------------------------
+# Integration: log line with a secret is redacted in exporter output
+# ---------------------------------------------------------------------------
+
+class TestExporterLogRedactionIntegration:
+    def test_logged_event_with_secret_is_redacted(self, caplog):
+        import logging
+
+        logger = logging.getLogger("monitoring.exporter")
+        event = {
+            "topic": ["lumenflow", "webhook_relayed"],
+            "ledger": 999,
+            "value": {
+                "order_id": "ORDER_777",
+                "privateKey": "SCZANGBA5YHTNYVVV4C3U252E2B6P6F5T3U6MM63WBSBZATAQI3EBTQ4",
+                "secret": "whsec_supersecret",
+                "signature": "sig_deadbeef",
+                "authorization": "Bearer abc.def.ghi",
+                "password": "hunter2",
+                "note": "relayed with secret=whsec_supersecret",
+            },
+        }
+
+        with caplog.at_level(logging.INFO, logger="monitoring.exporter"):
+            logger.info("event %s", redact_event(event))
+
+        output = caplog.text
+        for leaked in (
+            "SCZANGBA5YHTNYVVV4C3U252E2B6P6F5T3U6MM63WBSBZATAQI3EBTQ4",
+            "whsec_supersecret",
+            "sig_deadbeef",
+            "Bearer abc.def.ghi",
+            "hunter2",
+        ):
+            assert leaked not in output
+        assert "[REDACTED]" in output
+        assert "ORDER_777" in output
+
+
+# ---------------------------------------------------------------------------
 # Full realistic event
 # ---------------------------------------------------------------------------
 
