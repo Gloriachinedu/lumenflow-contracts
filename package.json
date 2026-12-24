@@ -16,6 +16,7 @@
     "lint:pr-title": "commitlint --verbose",
     "check:i18n": "node scripts/check-i18n-locales.mjs",
     "check:roadmap": "node scripts/check-roadmap-tracking.mjs",
+    "check:events": "node scripts/check-events-reference.mjs",
     "test:roadmap": "node --test \"scripts/*.test.mjs\"",
     "build:sdk": "npm --prefix sdk run build",
     "build:shopify": "npm --prefix plugins/shopify run build",

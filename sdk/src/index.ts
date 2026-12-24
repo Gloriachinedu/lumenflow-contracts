@@ -31,6 +31,7 @@ export * from "./idempotency";
 export * from "./signPaymentPayload";
 export * from "./wallet";
 export * from "./eventCatalog";
+export * from "./events";
 export * from "./security";
 export * from "./lazyRoute";
 export * from "./refundRecovery";
