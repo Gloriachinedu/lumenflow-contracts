@@ -61,6 +61,24 @@ export type PaymentCancelledByPayerEvent = {
 
 const CROSS_ASSET_PAYMENT_EVENT = 'cross_asset_payment';
 const PAYMENT_CANCELLED_BY_PAYER_EVENT = 'payment_cancelled_by_payer';
+const MERCHANT_LIMIT_APPROACHING_EVENT = 'merchant_limit_approaching';
+
+/**
+ * Decoded payload of a `MerchantLimitApproachingEvent` emitted by the contract
+ * when a merchant's usage reaches a configured threshold (e.g. 80%) of a limit.
+ */
+export type MerchantLimitApproachingEvent = {
+  /** Merchant address (or identifier) whose limit is being approached. */
+  merchant: string;
+  /** Kind of limit being approached, e.g. "max_payment_amount" or "rate_limit". */
+  limitKind: string;
+  /** Current usage against the limit. */
+  usage: bigint;
+  /** Configured limit value. */
+  limit: bigint;
+  /** Threshold (as a fraction, e.g. 0.8) at which the event was emitted. */
+  threshold: number;
+};
 
 function toBigInt(value: unknown): bigint {
   if (typeof value === 'bigint') return value;
@@ -180,6 +198,55 @@ export function decodePaymentCancelledByPayerEvent(
   };
 }
 
+/**
+ * Decode a raw `LumenFlowEvent` into a typed `MerchantLimitApproachingEvent`.
+ *
+ * Returns `null` when the event is not a merchant limit approaching event or
+ * its payload cannot be parsed.
+ */
+export function decodeMerchantLimitApproachingEvent(
+  event: LumenFlowEvent,
+): MerchantLimitApproachingEvent | null {
+  const isLimitApproaching =
+    event.topics[1] === MERCHANT_LIMIT_APPROACHING_EVENT ||
+    event.type === MERCHANT_LIMIT_APPROACHING_EVENT;
+  if (!isLimitApproaching) return null;
+
+  let payload: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(event.value);
+    if (!parsed || typeof parsed !== 'object') return null;
+    payload = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  const usage = toBigInt(payload.usage ?? payload.current_usage ?? payload.currentUsage);
+  const limit = toBigInt(payload.limit ?? payload.max_limit ?? payload.maxLimit);
+
+  let threshold: number;
+  if (typeof payload.threshold === 'number') {
+    threshold = payload.threshold;
+  } else if (typeof payload.threshold === 'string' && payload.threshold.trim() !== '') {
+    threshold = Number(payload.threshold);
+  } else if (limit > 0n) {
+    threshold = Number(usage) / Number(limit);
+  } else {
+    threshold = 0;
+  }
+
+  const limitKindRaw =
+    payload.limit_kind ?? payload.limitKind ?? payload.kind ?? payload.limit_type ?? payload.limitType;
+
+  return {
+    merchant: String(payload.merchant ?? ''),
+    limitKind: String(limitKindRaw ?? ''),
+    usage,
+    limit,
+    threshold,
+  };
+}
+
 export type UnsubscribeFn = () => void;
 
 type SubscribeOptions = {
@@ -281,4 +348,5 @@ export const events = {
   subscribe,
   decodeCrossAssetPaymentEvent,
   decodePaymentCancelledByPayerEvent,
+  decodeMerchantLimitApproachingEvent,
 };

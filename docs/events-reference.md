@@ -279,6 +279,37 @@ The affected account's address is emitted as **`topic[2]`** so integrators can s
 
 ---
 
+### `merchant_limit_approaching`
+Emitted when a merchant's usage of a configured limit reaches **80%** of that limit, giving the merchant time to adjust their integration or request a limit increase before the hard limit is hit. The event is emitted for both `max_payment_amount` and rate-limit quota usage.
+
+The warning fires the first time usage reaches or exceeds 80% of the configured limit. It is **deduplicated per merchant and limit type**: once emitted for a given merchant/limit pair, it does not repeat on subsequent payments until the merchant's usage resets (e.g. the rate-limit window rolls over) or the configured limit changes. The off-chain event poller converts this event into a webhook delivery to the merchant.
+
+The merchant address is emitted as **`topic[2]`** so merchants can subscribe only to limit warnings relevant to their own account.
+
+| Field | Description |
+|---|---|
+| **Trigger** | A payment that pushes a merchant's usage to 80% or more of a configured limit (`max_payment_amount` or rate-limit quota) for the first time in the current window. |
+| **Topics** | `["lumenflow", "merchant_limit_approaching", merchant_address: Address]` |
+| **Data** | `(limit_type: String, current_usage: i128, limit_value: i128, threshold_percent: u32)` |
+
+**Topic Details:**
+- `topic[0]`: `"lumenflow"` — contract namespace.
+- `topic[1]`: `"merchant_limit_approaching"` — event name.
+- `topic[2]`: `merchant_address` — the merchant whose usage is approaching a limit. **Filterable.**
+
+**Data Details:**
+- `limit_type`: The limit being approached. One of: `"max_payment_amount"`, `"rate_limit"`.
+- `current_usage`: The merchant's usage immediately after the triggering payment (in the token's smallest unit for amount limits, or the request count for rate limits).
+- `limit_value`: The configured limit value the usage is compared against.
+- `threshold_percent`: The threshold percentage that triggered the warning (currently `80`), included so subscribers don't need to hardcode it.
+
+**Example Decoded Payload:**
+```json
+["max_payment_amount", 8000000, 10000000, 80]
+```
+
+---
+
 ### `refund_initiated`
 Emitted when a new refund request is opened.
 

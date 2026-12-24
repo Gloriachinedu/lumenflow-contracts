@@ -146,6 +146,14 @@ export const EVENT_CATALOG: readonly CatalogEntry[] = [
     ['unlock_at', 'u64'],
     ['lead_time', 'u64'],
   ]),
+  // ── Merchant Limit Approaching (Issue #1649) ──────────────────────────────
+  entry('merchant_limit_approaching', true, [
+    ['merchant', 'address'],
+    ['limit_kind', 'symbol'],
+    ['current_usage', 'i128'],
+    ['configured_limit', 'i128'],
+    ['threshold_percentage', 'u32'],
+  ]),
 ] as const;
 
 const BY_NAME = new Map(EVENT_CATALOG.map((e) => [e.name, e]));

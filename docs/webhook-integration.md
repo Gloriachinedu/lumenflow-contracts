@@ -483,6 +483,70 @@ your downstream endpoint and dedupe store so that sustained bursts of
 
 ---
 
+## 7b. Replaying Missed Webhook Deliveries
+
+If your backend was down or unreachable and missed webhook deliveries, you can
+ask the relay to replay the events for a specific time range instead of running
+`scripts/replay-events.sh` by hand.
+
+### Endpoint
+
+```
+POST /webhooks/replay?from=${timestamp}&to=${timestamp}
+```
+
+| Query parameter | Description |
+|-----------------|-------------|
+| `from` | Start of the replay window (inclusive), as a Unix timestamp in seconds |
+| `to` | End of the replay window (inclusive), as a Unix timestamp in seconds |
+
+Both parameters are required and must satisfy `from <= to`.
+
+### Authentication
+
+The endpoint requires your **merchant API key**. Send it in the
+`Authorization` header:
+
+```bash
+curl -X POST \
+  "https://relay.example.com/webhooks/replay?from=1735689600&to=1735776000" \
+  -H "Authorization: Bearer $LUMENFLOW_API_KEY"
+```
+
+Requests with a missing or invalid API key are rejected with HTTP 401. Replays
+are always scoped to the merchant that owns the API key — you can only replay
+your own events.
+
+### Limits and behaviour
+
+| Rule | Value |
+|------|-------|
+| Maximum replay window | 72 hours (`to - from <= 259200` seconds) |
+| Rate limit | 1 replay request per merchant per 10 minutes |
+| Ordering | Events are replayed in ascending ledger / event order |
+| Deduplication | Events whose IDs were already delivered to your endpoint are skipped |
+
+- A window longer than 72 hours is rejected with HTTP 400.
+- A second request within 10 minutes of the previous one is rejected with
+  HTTP 429; retry after the `Retry-After` header value.
+- Replay is **idempotent**: the relay checks each event ID against its record
+  of already-delivered events and only re-delivers the ones you missed. Your
+  handler should still keep its own idempotency checks (see
+  [Idempotency Considerations](#4-idempotency-considerations)).
+- Replayed deliveries carry the same `x-lumenflow-signature` header as live
+  deliveries, so your existing signature verification works unchanged.
+
+### When to use replay vs. `scripts/replay-events.sh`
+
+- **Use the replay API** for routine recovery after a short outage (up to 72
+  hours) — it is authenticated, rate-limited, deduplicated, and requires no
+  operator access to the relay host.
+- **Use `scripts/replay-events.sh`** only for operator-side maintenance, such as
+  backfilling events older than the 72-hour window or replaying across multiple
+  merchants during an incident.
+
+---
+
 ## 8. Further Resources
 
 - [Stellar Horizon API — Contract Events](https://developers.stellar.org/docs/data/horizon/api-reference/resources/contract-events)

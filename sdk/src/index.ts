@@ -50,3 +50,7 @@ export { processPaymentCrossAsset, buildPathPaymentPayload } from './client';
 // Payer-initiated cancellation of pending payments
 export { cancelPendingPayment } from './client';
 export type { PaymentCancelledByPayerEvent } from './types';
+
+// Batch payment builder (fluent API)
+export { BatchPaymentBuilder, MAX_BATCH_SIZE } from './batchPaymentBuilder';
+export type { BatchPaymentItem, BatchPaymentBuilderOptions } from './types';

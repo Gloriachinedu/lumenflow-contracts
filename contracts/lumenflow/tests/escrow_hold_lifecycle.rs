@@ -739,3 +739,107 @@ fn test_escrow_cancel_after_timeout_fails() {
     );
     assert_eq!(result, Err(Ok(PaymentError::EscrowLockExpired)));
 }
+
+// ── 10. Idempotent create_escrow (issue #1704) ───────────────────────────────
+
+/// Re-submitting `create_escrow` with the same `escrow_id` and identical
+/// parameters succeeds and returns the existing record without creating a
+/// duplicate (storage layout is unchanged).
+#[test]
+fn test_create_escrow_duplicate_submission_returns_existing() {
+    let w = setup();
+    let timeout_at: u64 = 1_003_600;
+    let escrow_id = str(&w.env, "CREATE_DUP");
+
+    w.client.create_escrow(
+        &w.payer,
+        &escrow_id,
+        &w.merchant,
+        &w.token,
+        &5_000i128,
+        &condition_hash(&w.env),
+        &w.arbiter,
+        &timeout_at,
+    );
+
+    let first = w.client.get_escrow_hold(&escrow_id);
+    let snapshot_before = serialize_storage(&w.env, &w.contract_id());
+
+    // Re-submit the exact same parameters (e.g. SDK retry).
+    let returned = w.client.create_escrow(
+        &w.payer,
+        &escrow_id,
+        &w.merchant,
+        &w.token,
+        &5_000i128,
+        &condition_hash(&w.env),
+        &w.arbiter,
+        &timeout_at,
+    );
+
+    // The existing record is returned unchanged.
+    assert_eq!(returned.payer, first.payer);
+    assert_eq!(returned.merchant, first.merchant);
+    assert_eq!(returned.amount, first.amount);
+    assert_eq!(returned.timeout_at, first.timeout_at);
+    assert_eq!(returned.status, first.status);
+
+    // No duplicate record was created: storage is byte-for-byte identical.
+    let snapshot_after = serialize_storage(&w.env, &w.contract_id());
+    assert_eq!(snapshot_before, snapshot_after);
+
+    let stored = w.client.get_escrow_hold(&escrow_id);
+    assert_eq!(stored.amount, 5_000);
+    assert_eq!(stored.timeout_at, timeout_at);
+}
+
+/// Re-submitting `create_escrow` with the same `escrow_id` but different
+/// parameters fails with `PaymentError::ConflictingEscrowId`.
+#[test]
+fn test_create_escrow_conflicting_parameters_fails() {
+    let w = setup();
+    let timeout_at: u64 = 1_003_600;
+    let escrow_id = str(&w.env, "CREATE_CONFLICT");
+
+    w.client.create_escrow(
+        &w.payer,
+        &escrow_id,
+        &w.merchant,
+        &w.token,
+        &5_000i128,
+        &condition_hash(&w.env),
+        &w.arbiter,
+        &timeout_at,
+    );
+
+    // Same escrow_id, different amount.
+    let result = w.client.try_create_escrow(
+        &w.payer,
+        &escrow_id,
+        &w.merchant,
+        &w.token,
+        &6_000i128,
+        &condition_hash(&w.env),
+        &w.arbiter,
+        &timeout_at,
+    );
+    assert_eq!(result, Err(Ok(PaymentError::ConflictingEscrowId)));
+
+    // Same escrow_id, different timeout.
+    let result = w.client.try_create_escrow(
+        &w.payer,
+        &escrow_id,
+        &w.merchant,
+        &w.token,
+        &5_000i128,
+        &condition_hash(&w.env),
+        &w.arbiter,
+        &1_004_000u64,
+    );
+    assert_eq!(result, Err(Ok(PaymentError::ConflictingEscrowId)));
+
+    // The original record is untouched.
+    let stored = w.client.get_escrow_hold(&escrow_id);
+    assert_eq!(stored.amount, 5_000);
+    assert_eq!(stored.timeout_at, timeout_at);
+}

@@ -216,6 +216,7 @@ import {
 import { LumenFlowError, PaymentErrorCode } from "./errors";
 import { withIdempotency, IdempotentResult } from "./idempotency";
 import { withRetry, RetryConfig, DEFAULT_RETRY_CONFIG } from "./retry";
+import { validateClientConfig } from "./config";
 
 /**
  * A function that signs a Stellar transaction.
@@ -432,6 +433,7 @@ export class LumenFlowClient {
    * });
    */
   constructor(config: ClientConfig) {
+    validateClientConfig(config);
     this.contract = new Contract(config.contractId);
     this.server = new rpc.Server(config.rpcUrl, {
       headers: { "X-SDK-Version": VERSION },

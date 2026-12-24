@@ -139,6 +139,26 @@ export interface BatchPaymentItem {
   merchantPublicKey: Buffer;
 }
 
+/**
+ * Maximum number of items allowed in a single batch payment.
+ * Shared by `BatchPaymentBuilder` and its tests.
+ */
+export const MAX_BATCH_SIZE = 100;
+
+/**
+ * Input shape accepted by `BatchPaymentBuilder.add()`.
+ *
+ * Identical to `BatchPaymentItem`; provided as a distinct alias so callers
+ * can build items incrementally without constructing the full array upfront.
+ */
+export type BatchPaymentBuilderItem = BatchPaymentItem;
+
+/** Options for configuring a `BatchPaymentBuilder` instance. */
+export interface BatchPaymentBuilderOptions {
+  /** Maximum number of items allowed in the batch. Defaults to `MAX_BATCH_SIZE`. */
+  maxBatchSize?: number;
+}
+
 export enum RefundStatus {
   Pending = "Pending",
   Approved = "Approved",

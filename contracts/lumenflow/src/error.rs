@@ -135,12 +135,12 @@ pub enum PaymentError {
     /// The batch operation exceeds the maximum allowed items. Remediation: Reduce the number of items in the batch.
     BatchSizeExceeded = 52,
     /// Two or more items within a single batch_payment call share the same order_id. Remediation: Ensure every order_id in the batch is unique.
-    DuplicateOrderId = 55,
+    DuplicateOrderId = 57,
     /// The provided tags exceed length or count limits. Remediation: Ensure tags are within the allowed limits (e.g., max 5 tags, max 20 chars per tag).
     InvalidTags = 53,
     /// The serialized payload for a batch item exceeds the maximum allowed size. Remediation: Reduce the size of memo, order_id, or other string fields.
     SerializedPayloadTooLarge = 54,
-    /// The order_id field is empty. Remediation: Provide a non-empty order ID string.
+    /// The order_id field is empty or exceeds the maximum allowed length (MAX_ORDER_ID_LEN, default 64 bytes). Remediation: Provide a non-empty order ID string of at most 64 bytes.
     InvalidOrderId = 55,
     /// The order_id field exceeds the maximum allowed length of 64 characters. Remediation: Shorten the order ID to 64 characters or fewer.
     OrderIdTooLong = 56,
@@ -193,6 +193,8 @@ pub enum PaymentError {
     TreasuryNotSet = 108,
     /// The admin has already approved this emergency withdrawal. Remediation: Wait for other admins to approve.
     EmergencyAlreadyApproved = 109,
+    /// An escrow with the given ID already exists but with different parameters. Remediation: Use a unique escrow ID, or resubmit with identical parameters to retrieve the existing record.
+    ConflictingEscrowId = 116,
 
     // Disputes
     /// The requested dispute was not found. Remediation: Verify the dispute ID.
