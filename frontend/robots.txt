@@ -1,0 +1,17 @@
+# LumenFlow frontend crawler policy (issue #1736).
+#
+# Receipt, payment-history and multisig pages carry transaction data. If one of
+# those URLs ends up in a search index, anyone can read a merchant's or payer's
+# payment from the cached result, so they are closed to every crawler here and
+# also carry a `noindex` meta tag as a second line of defence.
+
+User-agent: *
+Allow: /
+Disallow: /receipt
+Disallow: /history
+Disallow: /payment-history
+Disallow: /payment-history-paginated
+Disallow: /multisig
+Disallow: /dashboard
+
+Sitemap: https://app.lumenflow.example/sitemap.xml

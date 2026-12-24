@@ -22,6 +22,8 @@ const REPO_ROOT = resolve(__dirname, "..");
 
 const CONTRACTS_DIR = join(REPO_ROOT, "contracts");
 const DOCS_FILE = join(REPO_ROOT, "docs", "events-reference.md");
+const EVENT_CATALOG_FILE = join(REPO_ROOT, "sdk", "src", "eventCatalog.ts");
+const EVENTS_TEST_FILE = join(REPO_ROOT, "sdk", "src", "events.test.ts");
 
 // Namespace used as the first tuple element in every published event.
 const EVENT_NAMESPACE = "lumenflow";
@@ -169,12 +171,109 @@ function extractDocumentedEvents(markdown) {
 }
 
 /**
+ * Extract event names from `sdk/src/eventCatalog.ts`.
+ *
+ * Recognises string-literal event names used as catalog keys/values, e.g.:
+ *   stream_created: "stream_created",
+ *   { name: "stream_created", ... }
+ *   "stream_created": { ... }
+ *
+ * @param {string} source
+ * @returns {string[]}
+ */
+function extractCatalogEventNames(source) {
+  const cleaned = stripComments(source);
+  /** @type {Set<string>} */
+  const names = new Set();
+
+  // Object keys: `stream_created: ...` or `"stream_created": ...`
+  const keyRe = /^\s*["']?([a-z][a-z0-9_]*)["']?\s*:/gm;
+  let match;
+  while ((match = keyRe.exec(cleaned)) !== null) {
+    names.add(match[1]);
+  }
+
+  // Explicit `name: "stream_created"` fields.
+  const nameFieldRe = /\bname\s*:\s*["']([a-z][a-z0-9_]*)["']/g;
+  while ((match = nameFieldRe.exec(cleaned)) !== null) {
+    names.add(match[1]);
+  }
+
+  return [...names];
+}
+
+/**
+ * Extract event names referenced by fixtures in `sdk/src/events.test.ts`.
+ *
+ * Recognises string literals that look like event names (snake_case) appearing
+ * anywhere in the test file, which covers `type: "stream_created"` fixtures and
+ * `describe("stream_created", ...)` blocks alike.
+ *
+ * @param {string} source
+ * @returns {string[]}
+ */
+function extractTestedEventNames(source) {
+  const cleaned = stripComments(source);
+  /** @type {Set<string>} */
+  const names = new Set();
+
+  const literalRe = /["']([a-z][a-z0-9_]*_[a-z0-9_]*)["']/g;
+  let match;
+  while ((match = literalRe.exec(cleaned)) !== null) {
+    names.add(match[1]);
+  }
+
+  return [...names];
+}
+
+/**
+ * Verify that every event in `eventCatalog.ts` has a fixture in
+ * `events.test.ts`.
+ *
+ * @param {object} [options]
+ * @param {string} [options.catalogFile]
+ * @param {string} [options.testFile]
+ * @returns {{ ok: boolean, missing: string[], catalog: string[], tested: string[] }}
+ */
+export function checkEventsTestCoverage(options = {}) {
+  const catalogFile = options.catalogFile ?? EVENT_CATALOG_FILE;
+  const testFile = options.testFile ?? EVENTS_TEST_FILE;
+
+  if (!existsSync(catalogFile)) {
+    throw new Error(`Event catalog not found: ${catalogFile}`);
+  }
+  if (!existsSync(testFile)) {
+    throw new Error(`Events test file not found: ${testFile}`);
+  }
+
+  const catalogSource = readFileSync(catalogFile, "utf8");
+  const testSource = readFileSync(testFile, "utf8");
+
+  const catalogSet = new Set(extractCatalogEventNames(catalogSource));
+  const testedSet = new Set(extractTestedEventNames(testSource));
+
+  const catalog = [...catalogSet].sort();
+  const tested = [...testedSet].sort();
+
+  const missing = catalog.filter((name) => !testedSet.has(name));
+
+  return {
+    ok: missing.length === 0,
+    missing,
+    catalog,
+    tested,
+  };
+}
+
+/**
  * Run the events reference check.
  *
  * @param {object} [options]
  * @param {string} [options.contractsDir]
  * @param {string} [options.docsFile]
- * @returns {{ ok: boolean, missing: string[], extra: string[], emitted: string[], documented: string[] }}
+ * @param {string} [options.catalogFile]
+ * @param {string} [options.testFile]
+ * @returns {{ ok: boolean, missing: string[], extra: string[], emitted: string[], documented: string[], missingTests: string[] }}
  */
 export function checkEventsReference(options = {}) {
   const contractsDir = options.contractsDir ?? CONTRACTS_DIR;
@@ -207,12 +306,23 @@ export function checkEventsReference(options = {}) {
   const missing = emitted.filter((name) => !documentedSet.has(name));
   const extra = documented.filter((name) => !emittedSet.has(name));
 
+  // Also verify SDK event catalog coverage in events.test.ts when present.
+  let missingTests = [];
+  if (existsSync(options.catalogFile ?? EVENT_CATALOG_FILE)) {
+    const coverage = checkEventsTestCoverage({
+      catalogFile: options.catalogFile,
+      testFile: options.testFile,
+    });
+    missingTests = coverage.missing;
+  }
+
   return {
-    ok: missing.length === 0 && extra.length === 0,
+    ok: missing.length === 0 && extra.length === 0 && missingTests.length === 0,
     missing,
     extra,
     emitted,
     documented,
+    missingTests,
   };
 }
 
@@ -225,11 +335,11 @@ function main() {
     process.exit(1);
   }
 
-  const { ok, missing, extra, emitted, documented } = result;
+  const { ok, missing, extra, emitted, documented, missingTests } = result;
 
   if (ok) {
     console.log(
-      `[check-events-reference] OK — ${emitted.length} emitted event(s) all documented.`,
+      `[check-events-reference] OK — ${emitted.length} emitted event(s) all documented and covered by SDK tests.`,
     );
     return;
   }
@@ -253,8 +363,17 @@ function main() {
     }
   }
 
+  if (missingTests.length > 0) {
+    console.error(
+      "\n  Events in sdk/src/eventCatalog.ts without a fixture in sdk/src/events.test.ts:",
+    );
+    for (const name of missingTests) {
+      console.error(`    - ${name}`);
+    }
+  }
+
   console.error(
-    "\n  Update docs/events-reference.md (and the SDK eventCatalog.ts) to match the contracts.",
+    "\n  Update docs/events-reference.md (and the SDK eventCatalog.ts / events.test.ts) to match the contracts.",
   );
   process.exit(1);
 }

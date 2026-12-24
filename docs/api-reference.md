@@ -1598,6 +1598,28 @@ Charge a subscriber for the next billing cycle. Anyone may call this; the subscr
 
 ---
 
+### `suspend_subscription`
+
+```rust
+pub fn suspend_subscription(env: Env, merchant: Address, subscription_id: String) -> Result<(), PaymentError>
+```
+
+Pauses billing for a subscription whose charge failed, e.g. while the merchant
+and the payer sort out an insufficient balance. Only the subscription's
+merchant may call it, and only an `Active` or `PastDue` subscription can be
+suspended. While suspended, `charge_subscription` does not charge any cycle.
+Emits a `subscription_suspended` event.
+
+### `resume_subscription`
+
+```rust
+pub fn resume_subscription(env: Env, merchant: Address, subscription_id: String) -> Result<(), PaymentError>
+```
+
+Returns a `Suspended` subscription to `Active`, so the next billing cycle is
+charged once its due date has passed. Only the subscription's merchant may call
+it. Emits a `subscription_resumed` event.
+
 ### `cancel_subscription`
 
 ```rust
