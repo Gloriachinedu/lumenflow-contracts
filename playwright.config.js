@@ -25,6 +25,15 @@ module.exports = defineConfig({
   testMatch: ['**/*.spec.js', '**/playwright/**/*.spec.js'],
   timeout: 30_000,
   retries: process.env.CI ? 1 : 0,
+  // Fail CI if a test is accidentally left as test.only().
+  forbidOnly: !!process.env.CI,
+
+  // HTML report surfaces axe-core violations (with WCAG criterion
+  // references) as attachments; list reporter keeps console output readable.
+  reporter: [
+    ['list'],
+    ['html', { outputFolder: 'playwright-report', open: 'never' }],
+  ],
 
   use: {
     headless: true,
@@ -63,8 +72,9 @@ module.exports = defineConfig({
     {
       // Dedicated accessibility project running axe-core scans in headless
       // Chromium with a stable desktop viewport for consistent results.
+      // Matches tests/playwright/a11y.spec.js as well as any *a11y*.spec.js.
       name: 'a11y',
-      testMatch: ['**/playwright/**/*a11y*.spec.js'],
+      testMatch: ['**/playwright/**/*a11y*.spec.js', '**/playwright/a11y.spec.js'],
       use: {
         browserName: 'chromium',
         headless: true,
