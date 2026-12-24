@@ -429,6 +429,130 @@ export function errorFromCode(code: number, details?: unknown): LumenFlowError {
 }
 
 /**
+ * RFC 7807 Problem Details payload as returned by the backend API.
+ * `type` is a URI pointing to documentation for the error, and `instance`
+ * carries the request correlation ID.
+ */
+export interface ProblemDetails {
+  type?: string;
+  title?: string;
+  status?: number;
+  detail?: string;
+  instance?: string;
+  code?: number;
+  [key: string]: unknown;
+}
+
+/** Base URI used for generated problem-type documentation links. */
+export const PROBLEM_TYPE_BASE_URI = "https://docs.lumenflow.io/errors/";
+
+/**
+ * Maps a problem-type slug (e.g. `"invalid-signature"`) to its
+ * {@link PaymentErrorCode}. Keys are lower-case, hyphenated code names.
+ */
+export const PROBLEM_TYPE_CODES: Record<string, PaymentErrorCode> = Object.fromEntries(
+  Object.entries(PaymentErrorCode)
+    .filter(([, value]) => typeof value === "number")
+    .map(([name, value]) => [
+      name.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase(),
+      value as PaymentErrorCode,
+    ]),
+);
+
+/**
+ * Builds the documentation URI for a given error code.
+ */
+export function problemTypeForCode(code: number): string {
+  const name = PaymentErrorCode[code as PaymentErrorCode];
+  if (!name) {
+    return `${PROBLEM_TYPE_BASE_URI}unknown`;
+  }
+  const slug = name.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
+  return `${PROBLEM_TYPE_BASE_URI}${slug}`;
+}
+
+/**
+ * Extracts the problem-type slug from a `type` URI (or bare slug).
+ * Returns `undefined` when the value is empty.
+ */
+export function problemTypeSlug(type: string | undefined): string | undefined {
+  if (!type) return undefined;
+  const trimmed = type.trim();
+  if (!trimmed) return undefined;
+  const withoutFragment = trimmed.split("#")[0].split("?")[0];
+  const segments = withoutFragment.split("/").filter(Boolean);
+  const last = segments.length > 0 ? segments[segments.length - 1] : withoutFragment;
+  return last.toLowerCase();
+}
+
+/**
+ * Resolves a problem-type URI/slug to a {@link PaymentErrorCode}, or
+ * `undefined` when it is not recognised.
+ */
+export function codeFromProblemType(type: string | undefined): PaymentErrorCode | undefined {
+  const slug = problemTypeSlug(type);
+  if (!slug) return undefined;
+  return PROBLEM_TYPE_CODES[slug];
+}
+
+/**
+ * Maps an RFC 7807 Problem Details response to the appropriate SDK error.
+ *
+ * The `type` URI is used to resolve the error code; when it is absent or
+ * unrecognised, the mapper falls back to the legacy `code` field and then to
+ * the HTTP `status`. The `instance` (correlation ID) and `detail` are
+ * preserved in the resulting error's `details`.
+ */
+export function errorFromProblemDetails(problem: ProblemDetails): LumenFlowError {
+  const { type, title, status, detail, instance, code, ...rest } = problem;
+
+  let resolvedCode: number | undefined = codeFromProblemType(type);
+  if (resolvedCode === undefined && typeof code === "number") {
+    resolvedCode = code;
+  }
+  if (resolvedCode === undefined && typeof status === "number") {
+    resolvedCode = statusToErrorCode(status);
+  }
+  if (resolvedCode === undefined) {
+    resolvedCode = PaymentErrorCode.InvalidInput;
+  }
+
+  const details: Record<string, unknown> = { ...rest };
+  if (type !== undefined) details.type = type;
+  if (title !== undefined) details.title = title;
+  if (status !== undefined) details.status = status;
+  if (detail !== undefined) details.detail = detail;
+  if (instance !== undefined) details.instance = instance;
+
+  const error = errorFromCode(resolvedCode, details);
+  if (detail) {
+    error.message = detail;
+  } else if (title && !ERROR_MESSAGES[resolvedCode as PaymentErrorCode]) {
+    error.message = title;
+  }
+  return error;
+}
+
+function statusToErrorCode(status: number): PaymentErrorCode {
+  switch (status) {
+    case 401:
+    case 403:
+      return PaymentErrorCode.Unauthorized;
+    case 404:
+      return PaymentErrorCode.PaymentNotFound;
+    case 409:
+      return PaymentErrorCode.PaymentAlreadyExists;
+    case 429:
+      return PaymentErrorCode.PaginationLimitExceeded;
+    case 400:
+    case 422:
+      return PaymentErrorCode.InvalidInput;
+    default:
+      return PaymentErrorCode.InvalidInput;
+  }
+}
+
+/**
  * Thrown when a polling helper (e.g. `waitForRefundConfirmation`) does not
  * observe the expected state within the configured timeout.
  */
