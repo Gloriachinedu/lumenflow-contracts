@@ -1,3 +1,4 @@
+  // DATA: PII - see docs/data-classification.md
   // ── Mock data (replace with contract call) ─────────────────────────────────
   const MOCK_PAYMENTS = [
     { order_id: 'ORDER_001', merchant_address: 'GDUT...XZ1A', amount: 1000, status: 'Completed',          paid_at: '2026-06-01' },
