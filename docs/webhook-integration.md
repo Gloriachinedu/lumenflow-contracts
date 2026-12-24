@@ -452,7 +452,102 @@ key (see [Idempotency Considerations](#4-idempotency-considerations)).
 
 ---
 
-## 7. Further Resources
+## 7. Performance Budget and Load Testing
+
+The webhook relay is load-tested to establish a baseline and guard against
+regressions. The load test scenario (`scripts/load-test.sh`) drives **1000
+webhook events per minute for 5 minutes** (5000 events total) against the relay.
+
+### Performance budget
+
+| Metric | Target |
+|--------|--------|
+| Sustained throughput | 1000 events/min for 5 minutes |
+| P99 delivery latency | < 2 seconds under load |
+| Dropped events at target throughput | 0 (zero) |
+| Regression alert threshold | P99 increase > 20% vs. recorded baseline |
+
+### How results are used
+
+- Each CI run stores the load test results (latency percentiles, throughput,
+  drop count) as a build artifact so results are comparable across runs.
+- The recorded baseline P99 is compared on every run. If P99 increases by more
+  than 20% relative to the baseline, the run raises a performance regression
+  alert.
+- A run that drops any event at the target throughput, or whose P99 exceeds
+  2 seconds, fails the budget regardless of the baseline comparison.
+
+If you operate your own relay, use the same budget as a starting point: size
+your downstream endpoint and dedupe store so that sustained bursts of
+~17 events/second are absorbed without retries or drops.
+
+---
+
+## 7b. Replaying Missed Webhook Deliveries
+
+If your backend was down or unreachable and missed webhook deliveries, you can
+ask the relay to replay the events for a specific time range instead of running
+`scripts/replay-events.sh` by hand.
+
+### Endpoint
+
+```
+POST /webhooks/replay?from=${timestamp}&to=${timestamp}
+```
+
+| Query parameter | Description |
+|-----------------|-------------|
+| `from` | Start of the replay window (inclusive), as a Unix timestamp in seconds |
+| `to` | End of the replay window (inclusive), as a Unix timestamp in seconds |
+
+Both parameters are required and must satisfy `from <= to`.
+
+### Authentication
+
+The endpoint requires your **merchant API key**. Send it in the
+`Authorization` header:
+
+```bash
+curl -X POST \
+  "https://relay.example.com/webhooks/replay?from=1735689600&to=1735776000" \
+  -H "Authorization: Bearer $LUMENFLOW_API_KEY"
+```
+
+Requests with a missing or invalid API key are rejected with HTTP 401. Replays
+are always scoped to the merchant that owns the API key — you can only replay
+your own events.
+
+### Limits and behaviour
+
+| Rule | Value |
+|------|-------|
+| Maximum replay window | 72 hours (`to - from <= 259200` seconds) |
+| Rate limit | 1 replay request per merchant per 10 minutes |
+| Ordering | Events are replayed in ascending ledger / event order |
+| Deduplication | Events whose IDs were already delivered to your endpoint are skipped |
+
+- A window longer than 72 hours is rejected with HTTP 400.
+- A second request within 10 minutes of the previous one is rejected with
+  HTTP 429; retry after the `Retry-After` header value.
+- Replay is **idempotent**: the relay checks each event ID against its record
+  of already-delivered events and only re-delivers the ones you missed. Your
+  handler should still keep its own idempotency checks (see
+  [Idempotency Considerations](#4-idempotency-considerations)).
+- Replayed deliveries carry the same `x-lumenflow-signature` header as live
+  deliveries, so your existing signature verification works unchanged.
+
+### When to use replay vs. `scripts/replay-events.sh`
+
+- **Use the replay API** for routine recovery after a short outage (up to 72
+  hours) — it is authenticated, rate-limited, deduplicated, and requires no
+  operator access to the relay host.
+- **Use `scripts/replay-events.sh`** only for operator-side maintenance, such as
+  backfilling events older than the 72-hour window or replaying across multiple
+  merchants during an incident.
+
+---
+
+## 8. Further Resources
 
 - [Stellar Horizon API — Contract Events](https://developers.stellar.org/docs/data/horizon/api-reference/resources/contract-events)
 - [Soroban Events](https://developers.stellar.org/docs/learn/encyclopedia/contract-development/events)

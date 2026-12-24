@@ -12,19 +12,22 @@
   --color-surface-alt:    #f0f2f5;
   --color-border:         #e0e0e6;
   --color-text:           #0b1726;
-  --color-text-muted:     #5a6880;
-  --color-accent:         #0b66ff;
-  --color-accent-hover:   #0050cc;
+  --color-text-muted:     #4a5568;
+  --color-accent:         #0b5cd6;
+  --color-accent-hover:   #0047a8;
   --color-accent-text:    #ffffff;
-  --color-danger:         #d63031;
-  --color-danger-hover:   #b02020;
-  --color-success:        #00b894;
+  --color-danger:         #b02a1e;
+  --color-danger-hover:   #8f2118;
+  --color-success:        #0a7d5a;
   --color-warning:        #fdcb6e;
-  --color-warning-text:   #7a5200;
+  --color-warning-text:   #6b4700;
 
-  /* Status indicator colours */
-  --color-live:           #00b894;   /* green  */
-  --color-reconnecting:   #fdcb6e;   /* yellow */
+  /* Status indicator colours (darkened for AA contrast on light surfaces) */
+  --color-live:           #0a7d5a;   /* green  */
+  --color-reconnecting:   #8a5a00;   /* amber  */
+
+  /* Focus ring (≥3:1 against adjacent colours) */
+  --color-focus-ring:     #0b5cd6;
 
   /* Shadows */
   --shadow-card:          0 2px 8px rgba(0, 0, 0, 0.07);
@@ -41,18 +44,20 @@
   --color-surface-alt:    #1c2330;
   --color-border:         #30363d;
   --color-text:           #e6edf3;
-  --color-text-muted:     #8b949e;
+  --color-text-muted:     #9aa5b1;
   --color-accent:         #58a6ff;
   --color-accent-hover:   #79b8ff;
   --color-accent-text:    #0d1117;
-  --color-danger:         #f85149;
-  --color-danger-hover:   #da3633;
+  --color-danger:         #ff7b72;
+  --color-danger-hover:   #ffa198;
   --color-success:        #3fb950;
   --color-warning:        #d29922;
   --color-warning-text:   #f0e68c;
 
   --color-live:           #3fb950;
   --color-reconnecting:   #d29922;
+
+  --color-focus-ring:     #79b8ff;
 
   --shadow-card:          0 2px 8px rgba(0, 0, 0, 0.4);
 }
@@ -65,18 +70,20 @@
     --color-surface-alt:    #1c2330;
     --color-border:         #30363d;
     --color-text:           #e6edf3;
-    --color-text-muted:     #8b949e;
+    --color-text-muted:     #9aa5b1;
     --color-accent:         #58a6ff;
     --color-accent-hover:   #79b8ff;
     --color-accent-text:    #0d1117;
-    --color-danger:         #f85149;
-    --color-danger-hover:   #da3633;
+    --color-danger:         #ff7b72;
+    --color-danger-hover:   #ffa198;
     --color-success:        #3fb950;
     --color-warning:        #d29922;
     --color-warning-text:   #f0e68c;
 
     --color-live:           #3fb950;
     --color-reconnecting:   #d29922;
+
+    --color-focus-ring:     #79b8ff;
 
     --shadow-card:          0 2px 8px rgba(0, 0, 0, 0.4);
   }
@@ -85,6 +92,49 @@
 /* ── Base resets (shared across dashboards) ───────────────────────────────── */
 *, *::before, *::after {
   box-sizing: border-box;
+}
+
+/* ── Skip-to-main-content link (WCAG 2.4.1) ───────────────────────────────── */
+.skip-link {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1000;
+  padding: 10px 16px;
+  background: var(--color-accent);
+  color: var(--color-accent-text);
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-decoration: none;
+  border-radius: 0 0 var(--radius) 0;
+  box-shadow: var(--shadow-card);
+  /* Visually hidden until focused */
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.skip-link:hover {
+  background: var(--color-accent-hover);
+}
+
+/* Suppress the focus outline on the programmatic focus target */
+#main-content:focus {
+  outline: none;
 }
 
 /* ── Theme toggle utility ─────────────────────────────────────────────────── */
@@ -104,8 +154,8 @@
   background: var(--color-border);
 }
 
-.theme-toggle:focus {
-  outline: 3px solid rgba(88, 166, 255, 0.4);
+.theme-toggle:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
   outline-offset: 2px;
 }
 
@@ -124,11 +174,13 @@
 .status-indicator.live {
   color: var(--color-live);
   border-color: var(--color-live);
+  background: var(--color-surface);
 }
 
 .status-indicator.reconnecting {
   color: var(--color-reconnecting);
   border-color: var(--color-reconnecting);
+  background: var(--color-surface);
 }
 
 .status-indicator::before {

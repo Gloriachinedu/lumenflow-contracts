@@ -12,6 +12,9 @@ on:
     - cron: "0 8 * * 1"   # Weekly — every Monday at 08:00 UTC
   pull_request:
     branches: [main, develop]
+    paths:
+      - "contracts/lumenflow/src/types.rs"
+      - "contracts/lumenflow/src/storage.rs"
   workflow_dispatch:
 
 permissions:
@@ -24,12 +27,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
           node-version: "20"
           cache: "npm"
@@ -48,8 +51,46 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
         with:
           name: differential-test-results
           path: sdk/coverage/
+          retention-days: 30
+
+  storage-layout-differential:
+    name: Storage layout differential tests (v0.3 → v0.4)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo registry and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-differential-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-differential-
+
+      - name: Run v0.3 → v0.4 storage layout differential tests
+        working-directory: contracts/lumenflow
+        run: cargo test --test differential -- --nocapture 2>&1 | tee differential-storage-layout.log
+
+      - name: Upload storage layout differential test output
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: storage-layout-differential-results
+          path: contracts/lumenflow/differential-storage-layout.log
           retention-days: 30

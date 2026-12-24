@@ -40,6 +40,7 @@
     onboarding_started:            { props: [] },
     onboarding_step_viewed:        { props: ['step', 'stage'] },
     onboarding_step_completed:     { props: ['step', 'stage'] },
+    onboarding_step_duration:      { props: ['step', 'stage', 'duration_ms'] },
     onboarding_step_back:          { props: ['from_step', 'to_step'] },
     wallet_connect_attempted:      { props: ['provider'] },
     wallet_connected:              { props: ['provider', 'is_demo'] },
@@ -50,13 +51,32 @@
     merchant_registration_failed:       { props: ['is_demo', 'reason'] },
     onboarding_completed:          { props: ['duration_ms', 'is_demo'] },
     onboarding_abandoned:          { props: ['step', 'stage'] },
+    // Activation-funnel milestones consumed by the onboarding analytics
+    // dashboard (issue #1577). Each carries the funnel `stage` so the
+    // dashboard can bucket events without re-deriving wizard position.
+    merchant_registered:           { props: ['stage', 'is_demo', 'duration_ms'] },
+    first_payment_completed:       { props: ['stage', 'amount_bucket', 'asset'] },
+    // Referral attribution (issue #1668). Off-chain only: the referral code is
+    // a merchant-issued handle, not PII, and is never written on-chain.
+    referral_code_applied:         { props: ['referral_code', 'stage'] },
   };
+
+  // Coarse, non-identifying amount buckets for `first_payment_completed`.
+  // Raw amounts are never emitted — only the bucket label.
+  var AMOUNT_BUCKETS = ['lt_10', '10_100', '100_1k', '1k_10k', 'gte_10k'];
+  var ASSETS = ['xlm', 'usdc', 'other'];
 
   // Property allow-list values. Free-form strings are length-clamped; enum-like
   // properties are validated against these sets.
   var PROVIDERS = ['freighter', 'albedo', 'demo'];
   var VALIDATION_FIELDS = ['name', 'description', 'email', 'category'];
   var MAX_REASON_LEN = 64;
+
+  // Referral codes are short, uppercase alphanumeric handles (optionally
+  // separated by dashes). They are treated as non-PII but still strictly
+  // validated so free text can never leak through this field.
+  var REFERRAL_CODE_RE = /^[A-Z0-9][A-Z0-9-]{2,31}$/;
+  var MAX_REFERRAL_CODE_LEN = 32;
 
   // Keys that must never appear in a payload, regardless of event.
   var PII_DENYLIST = [
@@ -70,6 +90,9 @@
     startedAt: null,
     dropped: 0,
     lastStage: null,
+    // Step whose view was most recently recorded, and when (ms, monotonic).
+    currentStep: null,
+    stepStartedAt: null,
   };
 
   function now() {
@@ -102,6 +125,48 @@
   function clampString(value, max) {
     var s = String(value == null ? '' : value);
     return s.length > max ? s.slice(0, max) : s;
+  }
+
+  function validStep(value) {
+    var n = parseInt(value, 10);
+    return (n >= 1 && n <= 5) ? n : null;
+  }
+
+  /**
+   * Normalise a user-entered referral code: trim, uppercase and strip
+   * whitespace. Returns '' for empty input. Does not validate.
+   */
+  function normalizeReferralCode(value) {
+    if (value == null) return '';
+    return String(value).replace(/\s+/g, '').toUpperCase();
+  }
+
+  /**
+   * Validate a referral code. Returns the normalised code when it matches the
+   * canonical format, otherwise `null`. Empty input is not an error at the
+   * call site (the field is optional) but yields `null` here.
+   */
+  function validateReferralCode(value) {
+    var code = normalizeReferralCode(value);
+    if (!code || code.length > MAX_REFERRAL_CODE_LEN) return null;
+    return REFERRAL_CODE_RE.test(code) ? code : null;
+  }
+
+  /**
+   * Emit `onboarding_step_duration` for the step currently being timed, then
+   * clear the timer. Safe to call when no step is being timed (no-op).
+   */
+  function flushStepDuration() {
+    if (state.currentStep == null || state.stepStartedAt == null) return;
+    var step = state.currentStep;
+    var duration = now() - state.stepStartedAt;
+    state.currentStep = null;
+    state.stepStartedAt = null;
+    Analytics.track('onboarding_step_duration', {
+      step: step,
+      stage: FUNNEL_STAGES[step],
+      duration_ms: duration,
+    });
   }
 
   function isDenied(key) {
@@ -138,6 +203,14 @@
       }
       case 'reason':
         return clampString(value, MAX_REASON_LEN);
+      case 'amount_bucket':
+        return AMOUNT_BUCKETS.indexOf(value) !== -1 ? value : undefined;
+      case 'asset':
+        return ASSETS.indexOf(value) !== -1 ? value : undefined;
+      case 'referral_code': {
+        var code = validateReferralCode(value);
+        return code === null ? undefined : code;
+      }
       case 'fields': {
         if (!Array.isArray(value)) return undefined;
         var out = value.filter(function (f) {
@@ -235,19 +308,93 @@
 
     /** Convenience helper for the common step-view signal. */
     stepViewed: function (step) {
-      var stage = FUNNEL_STAGES[step];
-      if (stage && stage !== state.lastStage) {
+      var n = validStep(step);
+      if (n == null) return;
+      var stage = FUNNEL_STAGES[n];
+      if (!stage) return;
+      // Leaving a different step: report how long it was on screen.
+      if (state.currentStep != null && state.currentStep !== n) {
+        flushStepDuration();
+      }
+      if (stage !== state.lastStage) {
         state.lastStage = stage;
-        this.track('onboarding_step_viewed', { step: step, stage: stage });
+        this.track('onboarding_step_viewed', { step: n, stage: stage });
+      }
+      // (Re)start the per-step timer for the step now being viewed.
+      if (state.currentStep !== n) {
+        state.currentStep = n;
+        state.stepStartedAt = now();
       }
     },
 
     /** Convenience helper for the common step-complete signal. */
     stepCompleted: function (step) {
+      var n = validStep(step);
+      if (n == null) return;
+      // Emit time spent on the step before marking it complete.
+      if (state.currentStep === n) {
+        flushStepDuration();
+      }
       this.track('onboarding_step_completed', {
-        step: step, stage: FUNNEL_STAGES[step],
+        step: n, stage: FUNNEL_STAGES[n],
       });
     },
+
+    /**
+     * Emit `wallet_connected` for the activation funnel. `provider` must be
+     * one of the known providers; `is_demo` flags demo-mode connections.
+     */
+    walletConnected: function (provider, isDemo) {
+      return this.track('wallet_connected', {
+        provider: provider, is_demo: Boolean(isDemo),
+      });
+    },
+
+    /**
+     * Emit `merchant_registered` once registration succeeds. Carries the
+     * funnel stage and elapsed duration so the dashboard can compute
+     * wallet-connect → register conversion.
+     */
+    merchantRegistered: function (isDemo) {
+      return this.track('merchant_registered', {
+        stage: 'done',
+        is_demo: Boolean(isDemo),
+        duration_ms: this.elapsedMs(),
+      });
+    },
+
+    /**
+     * Emit `first_payment_completed` for the final funnel step. Only a coarse
+     * amount bucket and asset symbol are emitted — never the raw amount or
+     * any counterparty details.
+     */
+    firstPaymentCompleted: function (amountBucket, asset) {
+      return this.track('first_payment_completed', {
+        stage: 'done',
+        amount_bucket: amountBucket,
+        asset: asset,
+      });
+    },
+
+    /**
+     * Emit `referral_code_applied` when a merchant enters a referral code
+     * during registration. The code is normalised and validated; an invalid
+     * code is dropped (and counted) rather than emitted. Returns `false` when
+     * no valid code was supplied so callers can treat the field as optional.
+     */
+    referralCodeApplied: function (code, stage) {
+      var clean = validateReferralCode(code);
+      if (clean === null) return false;
+      var st = FUNNEL_STAGES.indexOf(stage) > 0 ? stage : 'business_details';
+      return this.track('referral_code_applied', {
+        referral_code: clean,
+        stage: st,
+      });
+    },
+
+    /** Exposed for callers that need to pre-validate a referral code. */
+    normalizeReferralCode: normalizeReferralCode,
+    validateReferralCode: validateReferralCode,
 
     /** Elapsed ms since `start()` — used for duration props. */
     elapsedMs: function () {
