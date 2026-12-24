@@ -1402,28 +1402,64 @@ if (saved) {
 }
 
 // ── Dark mode ─────────────────────────────────────────────────────────────────
-function applyTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme);
-  localStorage.setItem('lumenflow_theme', theme);
-  const btn = document.getElementById('themeToggle');
-  if (btn) {
-    btn.textContent = theme === 'dark' ? '☀️ Light' : '🌙 Dark';
-    btn.setAttribute('aria-label', theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
-    btn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+const THEME_STORAGE_KEY = 'lumenflow_theme';
+
+/** Returns the stored manual theme override, or null when none exists. */
+function getStoredTheme() {
+  try {
+    const value = localStorage.getItem(THEME_STORAGE_KEY);
+    return value === 'dark' || value === 'light' ? value : null;
+  } catch {
+    return null;
   }
+}
+
+/** Updates the toggle button's label, aria-label and aria-pressed state. */
+function syncThemeToggleButton(theme) {
+  const btn = document.getElementById('themeToggle');
+  if (!btn) return;
+  btn.textContent = theme === 'dark' ? '☀️ Light' : '🌙 Dark';
+  btn.setAttribute('aria-label', theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
+  btn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+}
+
+/**
+ * Applies a theme to the document. When `persist` is true the choice is saved
+ * as a manual override in localStorage.
+ */
+function applyTheme(theme, persist = true) {
+  const resolved = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', resolved);
+  if (persist) {
+    try { localStorage.setItem(THEME_STORAGE_KEY, resolved); } catch { /* ignore */ }
+  }
+  syncThemeToggleButton(resolved);
 }
 
 const themeToggleBtn = document.getElementById('themeToggle');
 if (themeToggleBtn) {
   themeToggleBtn.addEventListener('click', () => {
     const current = document.documentElement.getAttribute('data-theme') || 'light';
-    applyTheme(current === 'dark' ? 'light' : 'dark');
+    applyTheme(current === 'dark' ? 'light' : 'dark', true);
   });
-  const initialTheme = document.documentElement.getAttribute('data-theme') || 'light';
-  themeToggleBtn.textContent = initialTheme === 'dark' ? '☀️ Light' : '🌙 Dark';
-  themeToggleBtn.setAttribute('aria-label', initialTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
-  themeToggleBtn.setAttribute('aria-pressed', initialTheme === 'dark' ? 'true' : 'false');
+  // Initialise button state from the current data-theme attribute
+  syncThemeToggleButton(document.documentElement.getAttribute('data-theme') || 'light');
 }
+
+// Follow system preference changes only when the user has not manually chosen.
+(function initSystemThemeSync() {
+  if (typeof window.matchMedia !== 'function') return;
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  const onChange = (e) => {
+    if (getStoredTheme()) return; // manual override wins
+    applyTheme(e.matches ? 'dark' : 'light', false);
+  };
+  if (typeof mq.addEventListener === 'function') {
+    mq.addEventListener('change', onChange);
+  } else if (typeof mq.addListener === 'function') {
+    mq.addListener(onChange);
+  }
+})();
 
 // ── Health badge ──────────────────────────────────────────────────────────────
 /**
@@ -1447,15 +1483,17 @@ function renderHealthBadge(health) {
   const known = deps.filter(([, dep]) => dep && typeof dep.ok === 'boolean');
   const allOk = known.length === deps.length && known.every(([, dep]) => dep.ok);
 
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+
   let label = 'Unknown';
-  let color = '#6c757d';
+  let color = isDark ? '#adb5bd' : '#6c757d';
   if (known.length) {
     if (allOk) {
       label = 'Healthy';
-      color = '#1a7f37';
+      color = isDark ? '#75d69c' : '#1a7f37';
     } else {
       label = 'Degraded';
-      color = '#b02a37';
+      color = isDark ? '#ff8a95' : '#b02a37';
     }
   }
 
@@ -1498,8 +1536,8 @@ setInterval(refreshHealth, HEALTH_POLL_INTERVAL_MS);
     'position:sticky', 'top:0', 'z-index:1000',
     'padding:0.4rem 1rem', 'font-size:0.8rem', 'font-weight:600', 'text-align:center',
     DEMO_MODE
-      ? 'background:#fff3cd;color:#856404;'
-      : 'background:#d1f3e0;color:#1a5e37;',
+      ? 'background:var(--lf-banner-demo-bg, #fff3cd);color:var(--lf-banner-demo-fg, #856404);'
+      : 'background:var(--lf-banner-live-bg, #d1f3e0);color:var(--lf-banner-live-fg, #1a5e37);',
   ].join(';');
   banner.textContent = DEMO_MODE
     ? '⚠ Demo mode – displaying mock data. Set LUMENFLOW_CONTRACT_ID to connect to a live contract.'
