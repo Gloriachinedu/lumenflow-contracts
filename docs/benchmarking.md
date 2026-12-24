@@ -1,10 +1,11 @@
 # Benchmarking
 
-**Version:** 1.0.0 — **Last updated:** 2026-07-26
+**Version:** 1.1.0 — **Last updated:** 2026-07-26
 
 This document describes the benchmark harness for the LumenFlow smart contract,
-how to run hot-path performance measurements, the expected storage operation
-counts per function, and the CI regression gate.
+how to run hot-path performance measurements locally, how to interpret Soroban
+CPU-instruction and memory-byte output, how to read and update the regression
+baseline, and how to trigger the CI benchmark job manually.
 
 ---
 
@@ -16,6 +17,29 @@ contract operations to:
 - Establish baseline performance metrics for each release.
 - Detect regressions (>10 % wall-clock increase) before they reach `main`.
 - Guide optimisation work by identifying the costliest storage and compute paths.
+
+---
+
+## Prerequisites
+
+Before running benchmarks locally, make sure you have:
+
+- **Rust toolchain 1.87.0** (the version pinned in `rust-toolchain.toml`). Install
+  it with `rustup toolchain install 1.87.0` or simply let `rustup` pick it up
+  automatically from the workspace root.
+- **A release-mode build cache.** Benchmarks compile in `--release`; the first
+  run is slow (several minutes) while dependencies build.
+- **A quiet machine.** Close CPU-heavy applications and plug in laptops so
+  frequency scaling does not skew results.
+- **Optional:** `gh` CLI (GitHub CLI) if you want to trigger CI jobs from the
+  terminal.
+
+Verify your setup from the workspace root:
+
+```bash
+rustc --version   # should report 1.87.0
+cargo --version
+```
 
 ---
 
@@ -37,16 +61,36 @@ contract operations to:
 
 ---
 
-## Running benchmarks
+## Running benchmarks locally
+
+### From the workspace root
 
 ```bash
-# From the workspace root
 cargo bench --manifest-path contracts/lumenflow/Cargo.toml
+```
+
+### From the contract directory
+
+```bash
+cd contracts/lumenflow
+cargo bench
 ```
 
 Criterion prints a statistical summary including mean, standard deviation, and
 change vs the saved baseline.  The first run saves the baseline automatically
 under `contracts/lumenflow/target/criterion/`.
+
+### Run a single benchmark
+
+Pass a filter substring after `--` to run only matching benchmarks:
+
+```bash
+# Only the payment hot path
+cargo bench --manifest-path contracts/lumenflow/Cargo.toml -- process_payment
+
+# Only escrow benchmarks
+cargo bench --manifest-path contracts/lumenflow/Cargo.toml -- escrow
+```
 
 ### Save a named baseline
 
@@ -60,25 +104,87 @@ cargo bench --manifest-path contracts/lumenflow/Cargo.toml -- --save-baseline v1
 cargo bench --manifest-path contracts/lumenflow/Cargo.toml -- --baseline v1.0.0
 ```
 
+Named baselines are stored under `contracts/lumenflow/target/criterion/<bench>/<baseline>/`
+and are local to your machine.  The **regression gate** baseline that CI uses is
+a separate, committed file — see
+[Benchmark Regression CI](#benchmark-regression-ci).
+
 ---
 
-## CI regression gate
+## Soroban CPU instruction and memory byte budgets
 
-The CI pipeline runs on every PR targeting a release branch (`release/*`).
-After benchmarks complete, a script compares each benchmark's mean against the
-most recently saved baseline in `contracts/lumenflow/benches/baselines/`.
+Soroban meters contract execution in two resources:
 
-**Threshold:** any benchmark that regresses by more than **10 %** causes the CI
-step to exit non-zero and blocks the PR merge.
+- **CPU instructions** — a deterministic count of VM instructions executed
+  (arithmetic, host-function calls, signature verification, storage access,
+  XDR serialisation, etc.).  This is the primary cost driver on-chain.
+- **Memory bytes** — the peak number of bytes allocated during execution,
+  including host-side buffers for storage entries and XDR values.
 
-```yaml
-# .github/workflows/ci.yml (excerpt)
-- name: Run benchmarks
-  run: cargo bench --manifest-path contracts/lumenflow/Cargo.toml -- --output-format bencher | tee bench_output.txt
+Both are enforced against network-configured budgets.  When a contract exceeds
+either budget, the transaction fails with a budget-exceeded error rather than
+running out of wall-clock time.  Because instruction counts are deterministic,
+they are the right metric for comparing contract versions; wall-clock time is
+only a proxy.
 
-- name: Check regression threshold
-  run: python3 scripts/check_bench_regression.py bench_output.txt 10
+### How the test framework reports budgets
+
+The Soroban test framework (`soroban_sdk::Env`) tracks CPU instructions and
+memory bytes for every invocation.  In tests you can read them directly:
+
+```rust
+let env = Env::default();
+// ... invoke the contract ...
+let cpu = env.budget().cpu_instruction_cost();
+let mem = env.budget().memory_bytes_cost();
+println!("cpu={cpu} mem={mem}");
 ```
+
+The Criterion harness in `contracts/lumenflow/benches/benchmark.rs` runs each
+hot path inside a fresh `Env` and reports wall-clock timings.  To additionally
+measure the deterministic instruction budget for a hot path, run the
+instruction-budget benchmark with the `SOROBAN_TEST_BUDGET` environment
+variable enabled:
+
+```bash
+SOROBAN_TEST_BUDGET=1 cargo bench --manifest-path contracts/lumenflow/Cargo.toml -- instruction_budget
+```
+
+This prints the CPU instruction and memory byte cost per benchmark alongside
+the Criterion timing output.  Use these numbers when you need to confirm a
+change stays within the network budgets, or when comparing the relative cost of
+two implementations on a machine-independent basis.
+
+### Interpreting Criterion output
+
+Criterion outputs results in this form:
+
+```
+process_payment_with_signature
+                        time:   [12.345 µs 12.567 µs 12.789 µs]
+                        change: [−0.23% +0.42% +1.07%] (p = 0.38 > 0.05)
+                        No change in performance detected.
+```
+
+- The three numbers in `time` are the **lower bound, mean, and upper bound** of
+  the confidence interval for the measured runtime.  The mean is the value
+  compared against the baseline.
+- The three numbers in `change` are the confidence interval of the change
+  relative to the saved baseline.
+- The **p-value** indicates statistical significance.  A change is only
+  considered real when `p < 0.05`; when `p > 0.05` Criterion reports
+  "No change in performance detected."
+- A **positive change > 10 %** with `p < 0.05` is treated as a regression.
+- A **negative change** is an improvement.
+
+### Optimisation targets
+
+Benchmark results can highlight:
+
+- **Signature verification** — the single largest CPU cost in `process_payment_with_signature`.
+- **Storage index scanning** — grows linearly with the number of payments per merchant.
+- **Batch payment** — dominated by per-item signature verification.
+- **Cleanup iteration** — cost scales with merchant count × payment count.
 
 ---
 
@@ -156,33 +262,6 @@ Exercises `release_escrow` after `unlock_at` has passed:
 
 ---
 
-## Interpreting results
-
-Criterion outputs results in this form:
-
-```
-process_payment_with_signature
-                        time:   [12.345 µs 12.567 µs 12.789 µs]
-                        change: [−0.23% +0.42% +1.07%] (p = 0.38 > 0.05)
-                        No change in performance detected.
-```
-
-- The three numbers are the lower bound, mean, and upper bound of the
-  confidence interval.
-- A **positive change > 10 %** with p < 0.05 is treated as a regression.
-- A **negative change** is an improvement.
-
-### Optimisation targets
-
-Benchmark results can highlight:
-
-- **Signature verification** — the single largest CPU cost in `process_payment_with_signature`.
-- **Storage index scanning** — grows linearly with the number of payments per merchant.
-- **Batch payment** — dominated by per-item signature verification.
-- **Cleanup iteration** — cost scales with merchant count × payment count.
-
----
-
 ## Notes
 
 This harness measures in-memory timings.  Soroban's on-chain instruction-unit
@@ -222,6 +301,20 @@ threshold for each tracked benchmark:
   }
 }
 ```
+
+#### Schema
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `version` | integer | Schema version. Currently `1`. |
+| `updated_at` | string | ISO date (`YYYY-MM-DD`) of the last baseline update. |
+| `benchmarks` | object | Map of benchmark name → baseline entry. |
+| `benchmarks.<name>.mean_ns` | integer | Expected mean execution time in nanoseconds. |
+| `benchmarks.<name>.threshold_percent` | number | Allowed regression percentage above `mean_ns` before CI fails. |
+
+The benchmark names in `benchmarks` must match the names Criterion prints
+(e.g. `process_payment_with_signature`, `merchant_payment_history_query`,
+`cleanup_expired_payments`).
 
 ### How the CI check works
 
@@ -278,6 +371,35 @@ git commit -m "perf: update benchmark baseline after <description>"
 > **Important:** never update the baseline to paper over a regression.
 > Only update it when the change represents a genuine improvement or a
 > deliberate architectural trade-off that has been reviewed by the team.
+
+### Triggering the CI benchmark job manually
+
+The `benchmark-regression` job runs automatically on pull requests, but you can
+also trigger it on demand:
+
+**From the terminal (GitHub CLI):**
+
+```bash
+# Trigger the CI workflow on your current branch
+gh workflow run ci.yml --ref "$(git rev-parse --abbrev-ref HEAD)"
+
+# Watch the run and follow the benchmark-regression job
+gh run watch
+```
+
+**From the GitHub Actions UI:**
+
+1. Open the repository's **Actions** tab and select the **CI** workflow.
+2. Click **Run workflow**, choose your branch, and confirm.
+3. Once the run starts, open the `benchmark-regression` job to see the live
+   output and the posted PR comment.
+
+**Re-running an existing job:**
+
+If a previous run already exists for your branch, open it in the **Actions**
+tab, click **Re-run jobs → Re-run failed jobs** (or **Re-run all jobs**), and
+select the `benchmark-regression` job.  This is useful after updating the
+baseline or after a flaky runner.
 
 ---
 

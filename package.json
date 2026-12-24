@@ -1,22 +1,45 @@
 {
   "name": "lumenflow-contracts-ui-tests",
   "private": true,
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "test:receipt": "playwright test tests/receipt.spec.js",
     "test:playwright": "playwright test tests/playwright/",
     "test:e2e": "playwright test",
+    "test:a11y": "playwright test --project=a11y",
     "test:lighthouse": "npm --prefix frontend run test:lighthouse",
     "lint:html": "htmlhint \"frontend/**/*.html\" --config .htmlhintrc",
     "lint:js": "eslint \"frontend/**/*.js\" \"tests/**/*.js\"",
+    "lint:commit": "commitlint --edit",
+    "lint:pr-title": "commitlint --verbose",
     "check:i18n": "node scripts/check-i18n-locales.mjs",
     "check:roadmap": "node scripts/check-roadmap-tracking.mjs",
-    "test:roadmap": "node --test \"scripts/*.test.mjs\""
+    "check:events": "node scripts/check-events-reference.mjs",
+    "test:roadmap": "node --test \"scripts/*.test.mjs\"",
+    "build:sdk": "npm --prefix sdk run build",
+    "build:shopify": "npm --prefix plugins/shopify run build",
+    "typecheck:shopify": "npm --prefix plugins/shopify run typecheck",
+    "pretest:shopify": "npm run build:sdk",
+    "test:shopify": "npm --prefix plugins/shopify test",
+    "test:all": "npm run test:roadmap && npm run test:shopify && npm run test:playwright",
+    "release": "semantic-release"
   },
   "devDependencies": {
-    "@html-eslint/eslint-plugin": "^0.67.0",
+    "@axe-core/playwright": "^4.10.2",
+    "@commitlint/cli": "^19.6.1",
+    "@commitlint/config-conventional": "^19.6.0",
+    "@html-eslint/eslint-plugin": "^0.70.0",
     "@playwright/test": "^1.63.0",
-    "eslint": "^10.13.0",
-    "globals": "^17.13.0",
-    "htmlhint": "^1.9.2"
+    "@semantic-release/changelog": "^6.0.3",
+    "@semantic-release/commit-analyzer": "^13.0.1",
+    "@semantic-release/git": "^10.0.1",
+    "@semantic-release/github": "^11.0.1",
+    "@semantic-release/release-notes-generator": "^14.0.3",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "htmlhint": "^1.9.2",
+    "semantic-release": "^25.0.9"
   }
 }

@@ -3,6 +3,7 @@
 **Scalable, secure, and decentralized smart contracts for Soroban on Stellar.**
 
 [![CI](https://github.com/Gloriachinedu/lumenflow-contracts/actions/workflows/ci.yml/badge.svg)](https://github.com/Gloriachinedu/lumenflow-contracts/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Gloriachinedu/lumenflow-contracts/badge)](https://securityscorecards.dev/viewer/?uri=github.com/Gloriachinedu/lumenflow-contracts)
 [![Coverage](https://codecov.io/gh/Gloriachinedu/lumenflow-contracts/branch/main/graph/badge.svg)](https://codecov.io/gh/Gloriachinedu/lumenflow-contracts)
 [![WASM Size](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FGloriachinedu%2Flumenflow-contracts%2Fmain%2Fwasm-size-history.json&query=%24.entries%5B-1%3A%5D%5B0%5D.size_kb&suffix=%20KB&label=WASM%20size&color=blue)](wasm-size-history.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -70,6 +71,19 @@ import { LumenFlowClient } from '@lumenflow/sdk';
 ```
 
 See the [SDK quickstart guide](sdk/README.md#quick-start) for full usage.
+
+### Upcoming: Python SDK
+
+A Python SDK is on the roadmap. The proposed API surface is:
+
+- `LumenFlowClient` — client entry point (network, contract ID, signer configuration)
+- `process_payment` — submit a signed payment
+- `get_payment` — fetch a single payment by order ID
+- `list_payments` — paginated payment history queries
+
+The API shape is still open for discussion — see the stub reference at
+[`docs/api-reference/python-sdk.md`](docs/api-reference/python-sdk.md) and share
+feedback in the [Python SDK GitHub Discussion](https://github.com/Gloriachinedu/lumenflow-contracts/discussions).
 
 ### CLI (Rust / crates.io)
 
@@ -197,9 +211,15 @@ For interactive contract testing, load the OpenAPI file in Swagger UI or any com
 | Docker Desktop (local network) | https://www.docker.com/products/docker-desktop |
 
 **Minimum Supported Rust Version (MSRV): 1.81.0.**
-The workspace declares `rust-version = "1.81.0"` in `Cargo.toml`. CI enforces
-this via a dedicated MSRV job in `.github/workflows/toolchain-matrix.yml`.
-Any Rust stable release ≥ 1.81.0 will work; earlier versions are not supported.
+The workspace declares `rust-version = "1.81.0"` in `Cargo.toml`, which is the
+single source of truth for the MSRV. CI enforces it via the nightly
+`toolchain-matrix.yml` workflow (`.github/workflows/toolchain-matrix.yml`),
+which builds and tests the workspace against three toolchain legs — **stable**,
+**beta**, and **MSRV** (the `rust-version` value read from `Cargo.toml`, currently
+1.81.0). The MSRV leg fails the build if any workspace member requires a newer
+compiler, preventing accidental adoption of newer language features.
+
+Any Rust stable release ≥ 1.81.0 is supported; earlier versions are not.
 
 Verify:
 
@@ -1199,6 +1219,8 @@ We maintain localized versions of the README to support Spanish and Portuguese r
 
 See [SECURITY.md](SECURITY.md) for responsible disclosure instructions.
 
+Supply-chain security is continuously assessed with the [OpenSSF Scorecard](https://securityscorecards.dev/viewer/?uri=github.com/Gloriachinedu/lumenflow-contracts) workflow (`.github/workflows/scorecard.yml`), which runs weekly and on every push to `main`. Results are published to the GitHub Code Scanning dashboard. The repository targets an OpenSSF Scorecard score of **at least 7/10 before mainnet deployment**.
+
 | Topic | Document |
 |-------|----------|
 | Reporting policy | [SECURITY.md](SECURITY.md) · [`.well-known/security.txt`](.well-known/security.txt) |
@@ -1225,6 +1247,43 @@ All Critical findings will have remediation PRs before mainnet deployment. A re-
 ## License
 
 [MIT](LICENSE) © 2026 LumenFlow Contributors
+
+## License Policy
+
+Dependency licenses and security advisories are enforced automatically. Every pull request runs `cargo deny check` in CI, and any denied license or unresolved security advisory blocks the merge.
+
+### Allowed licenses
+
+The following licenses are permitted for dependencies (see [`deny.toml`](deny.toml)):
+
+- MIT
+- Apache-2.0
+- Apache-2.0 WITH LLVM-exception
+- ISC
+- BSD-2-Clause
+- BSD-3-Clause
+- Unicode-DFS-2016
+- CC0-1.0
+- Zlib
+
+### Requesting an exception
+
+If a dependency uses a license outside this list, it must be explicitly allowed rather than silently accepted:
+
+1. Add the license (or crate) to the `licenses.exceptions` list in [`deny.toml`](deny.toml).
+2. Document the rationale for the exception and an expiry/review date in a comment next to the entry.
+3. Mirror the exception in [`audit.toml`](audit.toml) so the advisory and license policies stay in sync.
+4. Explain the exception in the pull request description so reviewers can evaluate it.
+
+Exceptions without a documented rationale and expiry will be rejected during review.
+
+### Running the check locally
+
+```bash
+make deny
+```
+
+This runs `cargo deny check` against the workspace using the repository's `deny.toml` and `audit.toml` configuration, matching what CI executes on every pull request.
 
 ## Handsoff notes
 

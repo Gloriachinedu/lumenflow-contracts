@@ -44,6 +44,20 @@ export interface Merchant {
   verified: boolean;
   registeredAt: bigint;
   totalReceived: bigint;
+  /**
+   * Optional maximum payment amount enforced during `process_payment`.
+   * Maps the Rust `Option<i128>`; `null`/`undefined` means no limit.
+   */
+  maxPaymentAmount?: bigint | null;
+}
+
+/**
+ * Arguments for the `set_merchant_payment_limit` admin entrypoint.
+ * `limit` of `null` clears the limit (no maximum).
+ */
+export interface SetMerchantPaymentLimitArgs {
+  merchant: string;
+  limit: bigint | null;
 }
 
 /**
@@ -125,6 +139,26 @@ export interface BatchPaymentItem {
   merchantPublicKey: Buffer;
 }
 
+/**
+ * Maximum number of items allowed in a single batch payment.
+ * Shared by `BatchPaymentBuilder` and its tests.
+ */
+export const MAX_BATCH_SIZE = 100;
+
+/**
+ * Input shape accepted by `BatchPaymentBuilder.add()`.
+ *
+ * Identical to `BatchPaymentItem`; provided as a distinct alias so callers
+ * can build items incrementally without constructing the full array upfront.
+ */
+export type BatchPaymentBuilderItem = BatchPaymentItem;
+
+/** Options for configuring a `BatchPaymentBuilder` instance. */
+export interface BatchPaymentBuilderOptions {
+  /** Maximum number of items allowed in the batch. Defaults to `MAX_BATCH_SIZE`. */
+  maxBatchSize?: number;
+}
+
 export enum RefundStatus {
   Pending = "Pending",
   Approved = "Approved",
@@ -169,11 +203,27 @@ export interface MultisigPayment {
   createdAt: bigint;
 }
 
+/**
+ * Field used to order a paginated payment history.
+ *
+ * Ordering is deterministic: records with the same `paid_at` or `amount` are
+ * ordered by `order_id`, so a cursor always points at an unambiguous position
+ * and consecutive pages never duplicate or skip a record. See
+ * `docs/adr/ADR-002-cursor-pagination.md`.
+ */
 export enum SortField {
+  /** Order by the payment's `paid_at` timestamp. */
   Date = "Date",
+  /** Order by the payment amount. */
   Amount = "Amount",
 }
 
+/**
+ * Direction applied to a {@link SortField}.
+ *
+ * `Descending` reverses the whole comparator, including the `order_id`
+ * tie-break, so the full sequence is the exact reverse of the ascending one.
+ */
 export enum SortOrder {
   Ascending = "Ascending",
   Descending = "Descending",
@@ -196,10 +246,67 @@ export interface PaymentFilter {
   tag?: string;
 }
 
+/**
+ * Generic page shape used by paginated list endpoints.
+ *
+ * `nextCursor` is `null` when there are no further pages; consumers should
+ * treat both `null` and `undefined` as "end of results".
+ */
+export interface PaginatedPage<T> {
+  items: T[];
+  nextCursor?: string | null;
+  total: number;
+}
+
 export interface PaymentPage {
   payments: PaymentOrder[];
-  nextCursor?: string;
+  nextCursor?: string | null;
   total: number;
+}
+
+/** Event types emitted by the smart contract that can be subscribed to. */
+export type LumenFlowEventType =
+  | "PaymentReceived"
+  | "RefundInitiated"
+  | "RefundCompleted"
+  | "DisputeOpened"
+  | "DisputeResolved"
+  | "MerchantRegistered"
+  | "SubscriptionCharged";
+
+/** Map of event type to its decoded payload shape. */
+export interface LumenFlowEventPayloadMap {
+  PaymentReceived: PaymentSummary;
+  RefundInitiated: RefundRecord;
+  RefundCompleted: RefundRecord;
+  DisputeOpened: DisputeRecord;
+  DisputeResolved: DisputeRecord;
+  MerchantRegistered: Merchant;
+  SubscriptionCharged: Subscription;
+}
+
+/**
+ * Typed event payload delivered to subscription handlers.
+ *
+ * `payload` is the decoded, strongly-typed event body (never raw XDR).
+ */
+export interface TypedEventPayload<T extends LumenFlowEventType> {
+  type: T;
+  payload: LumenFlowEventPayloadMap[T];
+  ledger: number;
+  txHash: string;
+  timestamp: bigint;
+}
+
+/** Handler invoked for each event received by a subscription. */
+export type EventHandler<T extends LumenFlowEventType> = (
+  event: TypedEventPayload<T>,
+) => void | Promise<void>;
+
+/** Options controlling event subscription polling. */
+export interface SubscribeOptions {
+  /** Polling interval in milliseconds. Defaults to 5000 (5 s). */
+  intervalMs?: number;
 }
 
 export interface GlobalStats {
@@ -239,4 +346,97 @@ export interface Subscription {
   lastChargedAt: bigint;
   status: SubscriptionStatus;
   createdAt: bigint;
+}
+
+/**
+ * Protocol fee configuration.
+ *
+ * `bps` is expressed in basis points (1 bps = 0.01%).  A value of `0`
+ * disables the fee module entirely, meaning no extra token transfer occurs.
+ */
+export interface FeeConfig {
+  /** Address that receives the deducted protocol fee. */
+  recipient: string;
+  /** Fee in basis points (0–10000). `0` disables the fee module. */
+  bps: number;
+}
+
+/**
+ * Parameters for a cross-asset payment.
+ *
+ * The payer sends `sendAsset` (up to `sendMax`) and the merchant receives
+ * `destAsset` via a Stellar DEX path payment.  `path` lists intermediate
+ * assets used for conversion; pass an empty array for a direct conversion.
+ */
+export interface CrossAssetPaymentParams {
+  /** Asset the payer sends (e.g. "native" or "CODE:ISSUER"). */
+  sendAsset: string;
+  /** Maximum amount of `sendAsset` the payer is willing to spend. */
+  sendMax: bigint;
+  /** Asset the merchant receives. */
+  destAsset: string;
+  /** Intermediate assets used for the conversion path. */
+  path: string[];
+  /** Minimum amount of `destAsset` the merchant must receive (slippage guard). */
+  minReceive: bigint;
+}
+
+/** Event emitted after a successful cross-asset payment conversion. */
+export interface CrossAssetPaymentEvent {
+  orderId: string;
+  merchantAddress: string;
+  payer: string;
+  sendAsset: string;
+  sendAmount: bigint;
+  destAsset: string;
+  destAmount: bigint;
+  /** Exchange rate used, expressed as destAmount / sendAmount. */
+  exchangeRate: number;
+  path: string[];
+  timestamp: bigint;
+}
+
+/**
+ * A single recipient in a split payment.
+ *
+ * Mirrors the Rust `SplitRecipient` struct used by the `split_payment`
+ * entrypoint.  `amount` is the gross amount allocated to `address` before
+ * any platform fee is deducted.
+ */
+export interface SplitRecipient {
+  address: string;
+  amount: bigint;
+}
+
+/**
+ * Parameters for the `split_payment` contract entrypoint.
+ *
+ * The sum of `recipients[].amount` must equal `total`.  When the fee module
+ * is enabled, the platform fee is deducted from `total` before the remaining
+ * amount is distributed.  All transfers are atomic: either every recipient
+ * is paid or the whole call fails.
+ */
+export interface SplitPaymentParams {
+  /** Total payment amount to distribute across recipients. */
+  total: bigint;
+  /** Recipients and their allocated amounts. */
+  recipients: SplitRecipient[];
+  /** Token used for the payment (e.g. "native" or "CODE:ISSUER"). */
+  token: string;
+  /** Optional memo attached to the payment. */
+  memo?: string;
+}
+
+/**
+ * Result of the `get_merchant_by_name` read-only entrypoint.
+ *
+ * `name` is the normalized (lowercased, trimmed) lookup key that resolved to
+ * `address`.  The contract returns `PaymentError::MerchantNotFound` when no
+ * merchant matches the supplied name.
+ */
+export interface MerchantNameLookupResult {
+  /** Normalized merchant name used for the lookup. */
+  name: string;
+  /** Address of the merchant registered under `name`. */
+  address: string;
 }

@@ -25,15 +25,71 @@
 
 // ── Supported locales ────────────────────────────────────────────────────────
 
-/** Map from BCP-47 language tag (prefix) to locale code. */
-const SUPPORTED_LOCALES = {
+/**
+ * Map from BCP-47 language tag (prefix) to locale code.
+ *
+ * Every locale listed here MUST have a corresponding JSON file in
+ * `frontend/locales/` containing every key present in `en.json`.
+ * `scripts/check-i18n-locales.mjs` enforces this in CI — when adding a new
+ * key, add it to all locale files at the same time.
+ */
+export const SUPPORTED_LOCALES = {
   en: 'en',
   es: 'es',
   pt: 'pt',
 };
 
+/** Canonical list of supported locale codes, e.g. ['en', 'es', 'pt']. */
+export const SUPPORTED_LOCALE_CODES = Object.keys(SUPPORTED_LOCALES);
+
 const DEFAULT_LOCALE = 'en';
 const STORAGE_KEY    = 'lf-lang';
+
+/**
+ * Built-in fallback translations for the payment history empty state.
+ *
+ * These are merged underneath the locale JSON loaded from ./locales so that
+ * the empty-state keys always resolve through i18n.t() (and data-i18n
+ * attributes) even if a locale file has not yet been updated.
+ *
+ * Keys:
+ *   history.empty.title       → "No payments yet"
+ *   history.empty.description → supporting message
+ *   history.empty.cta         → "Create your first payment link"
+ *   history.empty.illustrationAlt → alt text for the illustration
+ */
+const EMPTY_STATE_MESSAGES = {
+  en: {
+    history: {
+      empty: {
+        title: 'No payments yet',
+        description: 'When you create a payment link, incoming payments will appear here.',
+        cta: 'Create your first payment link',
+        illustrationAlt: 'Illustration of an empty payment history',
+      },
+    },
+  },
+  es: {
+    history: {
+      empty: {
+        title: 'Aún no hay pagos',
+        description: 'Cuando crees un enlace de pago, los pagos recibidos aparecerán aquí.',
+        cta: 'Crea tu primer enlace de pago',
+        illustrationAlt: 'Ilustración de un historial de pagos vacío',
+      },
+    },
+  },
+  pt: {
+    history: {
+      empty: {
+        title: 'Ainda não há pagamentos',
+        description: 'Quando você criar um link de pagamento, os pagamentos recebidos aparecerão aqui.',
+        cta: 'Crie seu primeiro link de pagamento',
+        illustrationAlt: 'Ilustração de um histórico de pagamentos vazio',
+      },
+    },
+  },
+};
 
 /** Relative path from the frontend root to the locales directory. */
 const LOCALES_PATH = './locales';
@@ -56,6 +112,35 @@ let _defaultMessages = null;     // parsed JSON for the default locale (error fa
  */
 function resolvePath(obj, path) {
   return path.split('.').reduce((acc, key) => (acc && acc[key] !== undefined ? acc[key] : undefined), obj);
+}
+
+/**
+ * Deep-merge source objects into a new target object.
+ * Values from later sources override earlier ones; nested plain objects
+ * are merged recursively. Arrays and primitives are replaced wholesale.
+ *
+ * @param {...object} sources
+ * @returns {object}
+ */
+function deepMerge(...sources) {
+  const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const result = {};
+
+  for (const source of sources) {
+    if (!isPlainObject(source)) continue;
+    for (const key of Object.keys(source)) {
+      const value = source[key];
+      if (isPlainObject(value) && isPlainObject(result[key])) {
+        result[key] = deepMerge(result[key], value);
+      } else if (isPlainObject(value)) {
+        result[key] = deepMerge({}, value);
+      } else {
+        result[key] = value;
+      }
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -88,7 +173,89 @@ async function loadLocale(locale) {
   const url = `${LOCALES_PATH}/${locale}.json`;
   const resp = await fetch(url);
   if (!resp.ok) throw new Error(`[i18n] Failed to load locale "${locale}" from ${url}: ${resp.status}`);
-  return resp.json();
+  const messages = await resp.json();
+
+  // In development, warn about keys present in the base locale but missing
+  // from the loaded locale. CI enforces full coverage via
+  // scripts/check-i18n-locales.mjs, but this surfaces gaps at runtime too.
+  if (locale !== DEFAULT_LOCALE) {
+    try {
+      const base = await loadLocale(DEFAULT_LOCALE);
+      const missing = findMissingKeys(base, messages);
+      if (missing.length) {
+        console.warn(
+          `[i18n] Locale "${locale}" is missing ${missing.length} key(s) present in "${DEFAULT_LOCALE}":`,
+          missing
+        );
+      }
+    } catch (_) {
+      // Base locale unavailable — skip the coverage warning.
+    }
+  }
+
+  return messages;
+}
+
+/**
+ * Recursively collect dot-notation key paths that exist in `base` but not in
+ * `target`. Only leaf (non-object) values are considered keys.
+ *
+ * @param {object} base
+ * @param {object} target
+ * @param {string} [prefix]
+ * @returns {string[]}
+ */
+function findMissingKeys(base, target, prefix = '') {
+  const missing = [];
+  for (const key of Object.keys(base)) {
+    const path = prefix ? `${prefix}.${key}` : key;
+    const baseVal = base[key];
+    const targetVal = target ? target[key] : undefined;
+
+    if (baseVal !== null && typeof baseVal === 'object' && !Array.isArray(baseVal)) {
+      missing.push(...findMissingKeys(baseVal, targetVal, path));
+    } else if (targetVal === undefined) {
+      missing.push(path);
+    }
+  }
+  return missing;
+}
+
+/**
+ * Deep-merge `source` into `target` without mutating either object.
+ * Values from `source` take precedence; nested plain objects are merged.
+ *
+ * @param {object} target
+ * @param {object} source
+ * @returns {object}
+ */
+function deepMerge(target, source) {
+  const out = { ...target };
+  Object.keys(source || {}).forEach((key) => {
+    const srcVal = source[key];
+    const tgtVal = out[key];
+    if (
+      srcVal && typeof srcVal === 'object' && !Array.isArray(srcVal) &&
+      tgtVal && typeof tgtVal === 'object' && !Array.isArray(tgtVal)
+    ) {
+      out[key] = deepMerge(tgtVal, srcVal);
+    } else {
+      out[key] = srcVal;
+    }
+  });
+  return out;
+}
+
+/**
+ * Load a locale and layer the built-in fallback messages underneath it,
+ * so missing keys (e.g. the payment history empty state) still resolve.
+ *
+ * @param {string} locale
+ * @returns {Promise<object>}
+ */
+async function loadLocaleWithFallbacks(locale) {
+  const messages = await loadLocale(locale);
+  return deepMerge(EMPTY_STATE_MESSAGES[locale] || {}, messages);
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -141,14 +308,14 @@ export const i18n = {
     }
 
     try {
-      _messages = await loadLocale(locale);
+      _messages = await loadLocaleWithFallbacks(locale);
       _locale   = locale;
       localStorage.setItem(STORAGE_KEY, locale);
     } catch (err) {
       console.error(err);
       if (locale !== DEFAULT_LOCALE) {
         // Graceful degradation: load the default locale instead
-        _messages = await loadLocale(DEFAULT_LOCALE);
+        _messages = await loadLocaleWithFallbacks(DEFAULT_LOCALE);
         _locale   = DEFAULT_LOCALE;
       }
     }

@@ -116,3 +116,22 @@ test('receipt print: body background is white in print media', async ({ page }) 
   // white (#fff) → rgb(255, 255, 255) or transparent
   expect(['rgb(255, 255, 255)', 'rgba(0, 0, 0, 0)', 'transparent']).toContain(bodyBg);
 });
+
+// ── Print media: QR code visible, download button hidden ─────────────────────
+
+test('receipt print: QR code remains visible in print media while download button is hidden', async ({ page }) => {
+  await page.goto(RECEIPT_URL);
+  await expect(page.locator('#receipt-content')).toBeVisible({ timeout: 5_000 });
+
+  // QR code and its download button must be rendered on screen first
+  const qr = page.locator('#receipt-qr');
+  await expect(qr).toBeVisible({ timeout: 5_000 });
+  await expect(page.locator('#qr-download-btn')).toBeVisible();
+
+  await page.emulateMedia({ media: 'print' });
+
+  // QR code must still be visible when printing
+  await expect(qr).toBeVisible();
+  // Download button is an interactive control and must be hidden in print
+  await expect(page.locator('#qr-download-btn')).toBeHidden();
+});

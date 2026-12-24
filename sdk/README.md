@@ -194,6 +194,30 @@ client.setSigner(async (tx) => {
 });
 ```
 
+### Client lifecycle
+
+Each `LumenFlowClient` owns the event pollers started by `client.subscribe(...)`.
+Long-lived single-page apps that create more than one client (for example
+during hot-module replacement in development) should release the old one:
+
+```typescript
+const client = new LumenFlowClient({ contractId, rpcUrl, networkPassphrase });
+
+const unsubscribe = client.subscribe("payment_completed", (event) => {
+  console.log(event);
+});
+
+// Stop polling when the client is no longer needed.
+client.destroy();
+
+// Any later call throws a LumenFlowError with code `ClientDestroyed`.
+```
+
+`destroy()` is idempotent. It stops every active subscription and clears its
+interval; calling a contract method or `subscribe()` afterwards throws
+`LumenFlowError` with `PaymentErrorCode.ClientDestroyed` (code `74`). Check
+`client.isDestroyed` to see whether a client has already been released.
+
 ---
 
 ### Admin
@@ -937,6 +961,39 @@ Returns `true` for valid signatures, `false` for invalid.
 
 ---
 
+### Utility: `client.getWebhookDeliveryStatus`
+
+Check whether a webhook event has been delivered, without opening the dashboard.
+Useful for reconciliation jobs and for confirming delivery after a payment.
+
+```typescript
+const status = await client.getWebhookDeliveryStatus('evt_01HXYZ...');
+
+if (status === null) {
+  console.log('Unknown event ID');
+} else if (status.delivered) {
+  console.log(`Delivered after ${status.attempts} attempt(s) at ${status.lastAttemptAt}`);
+} else {
+  console.log(`Not yet delivered — ${status.attempts} attempt(s), last at ${status.lastAttemptAt}`);
+}
+```
+
+**Returns:** `WebhookDeliveryStatus | null` — `null` when the event ID is unknown.
+
+```typescript
+interface WebhookDeliveryStatus {
+  delivered: boolean;     // true once the endpoint acknowledged the event
+  attempts: number;       // number of delivery attempts made so far
+  lastAttemptAt: string;  // ISO-8601 timestamp of the most recent attempt
+}
+```
+
+| Parameter | Type | Description |
+|---|---|---|
+| `eventId` | `string` | Webhook event ID (as sent in the `x-lumenflow-event-id` header) |
+
+---
+
 ## Types
 
 ### `Merchant`
@@ -1429,6 +1486,26 @@ await withRetry(async () => {
 ---
 
 ## Browser and Environment Compatibility
+
+### Lazy-loaded contract wrapper
+
+The contract wrapper (which pulls in the Stellar SDK XDR types) is **not** loaded
+at import time. It is fetched dynamically via `import()` on the first RPC call
+made through `LumenFlowClient`, which keeps the initial bundle small for browser
+consumers. No configuration is required — the first call simply resolves the
+wrapper before proceeding.
+
+```typescript
+import { LumenFlowClient } from '@lumenflow/sdk'; // no XDR code loaded yet
+
+const client = new LumenFlowClient({ contractId, rpcUrl, networkPassphrase });
+
+// The contract wrapper is loaded here, on the first RPC call:
+const merchant = await client.getMerchant(address);
+```
+
+If you need to warm the wrapper ahead of time (e.g. to avoid a delay on the first
+user interaction), make any read call during app initialisation.
 
 ### Supported Browsers
 

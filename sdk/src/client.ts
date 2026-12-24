@@ -6,6 +6,20 @@ feat/sdk-rpc-retry-integration
 
 import { LumenFlowError } from './errors';
 import { withRetry, RetryConfig, DEFAULT_RETRY_CONFIG } from './retry';
+import { WebhookStatusTracker } from './webhookStatus';
+
+/**
+ * Delivery status of a webhook event, as returned by
+ * {@link Client.getWebhookDeliveryStatus}.
+ */
+export interface WebhookDeliveryStatus {
+  /** `true` only when the event has been successfully delivered. */
+  delivered: boolean;
+  /** Total number of delivery attempts made so far. */
+  attempts: number;
+  /** ISO timestamp of the most recent attempt, or `""` if never attempted. */
+  lastAttemptAt: string;
+}
 
 export interface ClientConfig {
   /** Soroban RPC server URL */
@@ -14,17 +28,22 @@ export interface ClientConfig {
   contractId: string;
   /** Optional retry configuration */
   retryConfig?: Partial<RetryConfig>;
+  /** Optional webhook status tracker used by {@link Client.getWebhookDeliveryStatus}. */
+  webhookStatusTracker?: WebhookStatusTracker;
 }
 
 export class Client {
   private rpcUrl: string;
   private contractId: string;
   private retryConfig: RetryConfig;
+  private webhookStatusTracker: WebhookStatusTracker;
 
   constructor(config: ClientConfig) {
     this.rpcUrl = config.rpcUrl;
     this.contractId = config.contractId;
     this.retryConfig = { ...DEFAULT_RETRY_CONFIG, ...config.retryConfig };
+    this.webhookStatusTracker =
+      config.webhookStatusTracker ?? new WebhookStatusTracker();
   }
 
   /**
@@ -76,6 +95,30 @@ export class Client {
    */
   getRetryConfig(): RetryConfig {
     return { ...this.retryConfig };
+  }
+
+  /**
+   * Look up the delivery status of a webhook event.
+   *
+   * Delegates to the configured {@link WebhookStatusTracker} so merchants can
+   * programmatically confirm event delivery without checking the dashboard.
+   *
+   * @param eventId - The unique webhook event identifier.
+   * @returns A {@link WebhookDeliveryStatus} for the event, or `null` if the
+   *   event ID is unknown.
+   */
+  getWebhookDeliveryStatus(eventId: string): WebhookDeliveryStatus | null {
+    const status = this.webhookStatusTracker.getStatus(eventId);
+    if (!status) {
+      return null;
+    }
+    return {
+      delivered: status.state === 'delivered',
+      attempts: status.totalAttempts,
+      lastAttemptAt: status.lastAttemptAt
+        ? new Date(status.lastAttemptAt).toISOString()
+        : '',
+    };
   }
 }
 
@@ -144,10 +187,12 @@ import {
   GlobalStats,
   SubscriptionPlan,
   Subscription,
+  FeeConfig,
 } from "./types";
 import { LumenFlowError, PaymentErrorCode } from "./errors";
 import { withIdempotency, IdempotentResult } from "./idempotency";
 import { withRetry, RetryConfig, DEFAULT_RETRY_CONFIG } from "./retry";
+import { validateClientConfig } from "./config";
 
 /**
  * A function that signs a Stellar transaction.
@@ -170,6 +215,110 @@ export type Signer = (tx: Transaction) => Promise<Transaction> | Transaction;
  * Version compatibility is defined as matching major versions (semver).
  */
 export const SDK_CONTRACT_MAJOR_VERSION = 0;
+
+/**
+ * The minor version of the contract API this SDK is built against.
+ * Version compatibility is defined as matching minor versions (semver).
+ */
+export const SDK_CONTRACT_MINOR_VERSION = 2;
+
+/**
+ * Parses a semantic version string (e.g. `"0.2.0"`) into its numeric parts.
+ *
+ * @param version - The version string to parse.
+ * @returns The parsed `{ major, minor, patch }` numbers, or `null` when the
+ *   string is not a valid semantic version.
+ */
+export function parseSemver(
+  version: string
+): { major: number; minor: number; patch: number } | null {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
+  if (!match) {
+    return null;
+  }
+  return {
+    major: parseInt(match[1], 10),
+    minor: parseInt(match[2], 10),
+    patch: parseInt(match[3], 10),
+  };
+}
+
+/**
+ * Result of a contract/SDK version compatibility check.
+ */
+export interface VersionCheckResult {
+  /** Whether the deployed contract version is compatible with this SDK. */
+  compatible: boolean;
+  /** The raw version string reported by the contract. */
+  contractVersion: string;
+  /** The SDK version string. */
+  sdkVersion: string;
+  /** Human-readable description of the incompatibility, when applicable. */
+  message?: string;
+}
+
+/**
+ * Compares the deployed contract version against the SDK version.
+ *
+ * Compatibility requires the major **and** minor versions to match.
+ *
+ * @param contractVersion - The version string reported by the contract.
+ * @param sdkVersion - The SDK version string (defaults to {@link VERSION}).
+ * @returns A {@link VersionCheckResult} describing the outcome.
+ */
+export function checkVersionCompatibility(
+  contractVersion: string,
+  sdkVersion: string = VERSION
+): VersionCheckResult {
+  const contract = parseSemver(contractVersion);
+  const sdk = parseSemver(sdkVersion);
+
+  if (!contract) {
+    return {
+      compatible: false,
+      contractVersion,
+      sdkVersion,
+      message:
+        `[LumenFlowSDK] Contract returned an unparseable version string: ` +
+        `"${contractVersion}".`,
+    };
+  }
+
+  if (!sdk) {
+    return {
+      compatible: false,
+      contractVersion,
+      sdkVersion,
+      message: `[LumenFlowSDK] SDK version string is unparseable: "${sdkVersion}".`,
+    };
+  }
+
+  if (contract.major !== sdk.major) {
+    return {
+      compatible: false,
+      contractVersion,
+      sdkVersion,
+      message:
+        `[LumenFlowSDK] Contract version mismatch: SDK expects major version ` +
+        `${sdk.major} but contract reports "${contractVersion}" ` +
+        `(major ${contract.major}). Silent serialisation failures may occur.`,
+    };
+  }
+
+  if (contract.minor !== sdk.minor) {
+    return {
+      compatible: false,
+      contractVersion,
+      sdkVersion,
+      message:
+        `[LumenFlowSDK] Contract version mismatch: SDK expects minor version ` +
+        `${sdk.major}.${sdk.minor} but contract reports "${contractVersion}" ` +
+        `(minor ${contract.major}.${contract.minor}). Silent serialisation failures may occur.`,
+    };
+  }
+
+  return { compatible: true, contractVersion, sdkVersion };
+}
 
 export interface ClientConfig {
   /** The Soroban contract ID (e.g. `"CAAAA..."`). */
@@ -200,8 +349,8 @@ export interface ClientConfig {
    */
   skipVersionCheck?: boolean;
   /**
-   * Throw an error instead of logging a warning when the contract major version
-   * does not match the SDK's expected major version.
+   * Throw an error instead of logging a warning when the contract version
+   * does not match the SDK's expected version.
    * Defaults to `false`.
    */
   strictVersionCheck?: boolean;
@@ -246,6 +395,8 @@ export class LumenFlowClient {
   private skipVersionCheck: boolean;
   private strictVersionCheck: boolean;
   private retryConfig: RetryConfig;
+  private destroyed = false;
+  private readonly subscriptionStops = new Set<() => void>();
 
   /**
    * Creates a new {@link LumenFlowClient}.
@@ -260,6 +411,7 @@ export class LumenFlowClient {
    * });
    */
   constructor(config: ClientConfig) {
+    validateClientConfig(config);
     this.contract = new Contract(config.contractId);
     this.server = new rpc.Server(config.rpcUrl, {
       headers: { "X-SDK-Version": VERSION },
@@ -279,18 +431,60 @@ export class LumenFlowClient {
     return { ...this.retryConfig };
   }
 
+  /** `true` once {@link destroy} has been called on this client. */
+  get isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
+  /**
+   * Releases everything this client holds open.
+   *
+   * Every {@link subscribe} poller is stopped and its interval cleared, so a
+   * client that is no longer needed stops talking to the RPC endpoint. Safe to
+   * call more than once. After this call the client is unusable and every
+   * method that talks to the contract throws a
+   * {@link LumenFlowError} with code `ClientDestroyed`.
+   */
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    for (const stop of this.subscriptionStops) {
+      stop();
+    }
+    this.subscriptionStops.clear();
+  }
+
+  /**
+   * Guards contract access after {@link destroy}.
+   *
+   * @throws {LumenFlowError} with code `ClientDestroyed`.
+   */
+  private assertNotDestroyed(): void {
+    if (this.destroyed) {
+      throw new LumenFlowError(PaymentErrorCode.ClientDestroyed);
+    }
+  }
+
   /**
    * Check that the deployed contract version is compatible with this SDK.
    *
-   * Compatibility is defined as having the same major version (semver).
-   * Call this once after construction — it is invoked automatically by
-   * {@link init}.
+   * Compatibility is defined as having the same major **and** minor version
+   * (semver). Call this once after construction — it is invoked automatically
+   * by {@link init}.
    *
-   * @throws {Error} when `strictVersionCheck` is `true` and the major versions differ.
+   * @returns A Promise resolving to the {@link VersionCheckResult}.
+   * @throws {Error} when `strictVersionCheck` (or `strict`) is `true` and the
+   *   versions are incompatible.
    */
-  async checkContractVersion(): Promise<void> {
+  async checkContractVersion(): Promise<VersionCheckResult> {
+    const skipped: VersionCheckResult = {
+      compatible: true,
+      contractVersion: "unknown",
+      sdkVersion: VERSION,
+    };
+
     if (this.skipVersionCheck) {
-      return;
+      return skipped;
     }
 
     let rawVersion: string;
@@ -303,30 +497,21 @@ export class LumenFlowClient {
         "[LumenFlowSDK] Unable to fetch contract version for compatibility check:",
         err
       );
-      return;
+      return skipped;
     }
 
-    const contractMajor = parseInt(rawVersion.split(".")[0] ?? "0", 10);
-    if (isNaN(contractMajor)) {
-      console.warn(
-        `[LumenFlowSDK] Contract returned an unparseable version string: "${rawVersion}". ` +
-          "Skipping version check."
-      );
-      return;
-    }
+    const result = checkVersionCompatibility(rawVersion, VERSION);
 
-    if (contractMajor !== SDK_CONTRACT_MAJOR_VERSION) {
-      const message =
-        `[LumenFlowSDK] Contract version mismatch: SDK expects major version ` +
-        `${SDK_CONTRACT_MAJOR_VERSION} but contract reports "${rawVersion}" ` +
-        `(major ${contractMajor}). Silent serialisation failures may occur.`;
-
+    if (!result.compatible) {
+      const message = result.message ?? "[LumenFlowSDK] Version mismatch.";
       if (this.strictVersionCheck) {
         throw new Error(message);
       } else {
         console.warn(message);
       }
     }
+
+    return result;
   }
 
   /**
@@ -456,6 +641,43 @@ export class LumenFlowClient {
     await this.invoke("set_max_refunds_per_order", [
       new Address(admin),
       max,
+    ]);
+  }
+
+  /**
+   * Sets the optional maximum payment amount allowed for a merchant.
+   *
+   * Once configured, the contract enforces this limit during `process_payment`
+   * (and related payment flows): any payment whose amount exceeds the limit is
+   * rejected with {@link PaymentErrorCode.ExceedsMerchantLimit}.
+   *
+   * Pass `null` to remove the limit and allow payments of any amount.
+   *
+   * @param admin - Stellar address of the administrator (must sign).
+   * @param merchantAddress - Stellar address of the merchant whose limit is being set.
+   * @param limit - Maximum payment amount in the token's smallest unit (e.g. stroops
+   *   for XLM), or `null` to clear the limit and allow any amount.
+   * @returns A Promise that resolves when the limit has been updated.
+   * @throws {@link LumenFlowError} if the caller is not the admin.
+   * @throws {@link LumenFlowError} with `PaymentErrorCode.MerchantNotFound` if the merchant is not registered.
+   * @throws {@link LumenFlowError} with `PaymentErrorCode.ExceedsMerchantLimit` if the contract rejects the value.
+   *
+   * @example
+   * // Cap payments to this merchant at 100 XLM
+   * await client.setMerchantPaymentLimit("GADMIN...", "GMERCHANT...", 1_000_000_000n);
+   *
+   * // Remove the limit entirely
+   * await client.setMerchantPaymentLimit("GADMIN...", "GMERCHANT...", null);
+   */
+  async setMerchantPaymentLimit(
+    admin: string,
+    merchantAddress: string,
+    limit: bigint | null
+  ): Promise<void> {
+    await this.invoke("set_merchant_payment_limit", [
+      new Address(admin),
+      new Address(merchantAddress),
+      limit,
     ]);
   }
 
@@ -1151,6 +1373,82 @@ export class LumenFlowClient {
     ]);
   }
 
+  /**
+   * Assigns a third-party arbiter to a disputed refund (decentralized dispute
+   * resolution v1).
+   *
+   * Only the contract admin may call this entrypoint. The assignment is
+   * recorded in the admin audit log together with the dispute ID and the
+   * arbiter address. Any previously assigned arbiter for the dispute is
+   * replaced; the removal of the previous arbiter is also audit-logged.
+   *
+   * Once assigned, the arbiter is the only address permitted to call
+   * {@link arbiterVote} for this dispute — no further admin involvement is
+   * required to settle it.
+   *
+   * @param admin - Stellar address of the administrator (must sign).
+   * @param disputeId - ID of the disputed refund to assign the arbiter to.
+   * @param arbiter - Stellar address of the third-party arbiter.
+   * @returns A Promise that resolves when the assignment is recorded on-chain.
+   * @throws {@link LumenFlowError} if the caller is not the admin.
+   * @throws {@link LumenFlowError} if the refund is not in `Disputed` status.
+   *
+   * @example
+   * await client.assignArbiter("GADMIN...", "refund-001", "GARBITER...");
+   */
+  async assignArbiter(
+    admin: string,
+    disputeId: string,
+    arbiter: string
+  ): Promise<void> {
+    await this.invoke("assign_arbiter", [
+      new Address(admin),
+      disputeId,
+      new Address(arbiter),
+    ]);
+  }
+
+  /**
+   * Casts the assigned arbiter's binding vote on a disputed refund.
+   *
+   * Callable **only** by the arbiter previously assigned via
+   * {@link assignArbiter}; the contract enforces this with `require_auth` on
+   * the arbiter address. The vote is final and resolves the dispute
+   * immediately:
+   *
+   * - `DisputeOutcome.RefundGranted` — the refund is executed right away and
+   *   the funds are released back to the payer.
+   * - `DisputeOutcome.RefundDenied` — the refund is permanently rejected and
+   *   the funds remain with the merchant.
+   *
+   * @param arbiter - Stellar address of the assigned arbiter (must sign).
+   * @param disputeId - ID of the disputed refund being voted on.
+   * @param outcome - {@link DisputeOutcome} — either `DisputeOutcome.RefundGranted`
+   *   or `DisputeOutcome.RefundDenied`.
+   * @returns A Promise that resolves when the vote is recorded and the
+   *   resulting release or refund has been settled on-chain.
+   * @throws {@link LumenFlowError} if the caller is not the assigned arbiter.
+   * @throws {@link LumenFlowError} if the refund is not in `Disputed` status.
+   *
+   * @example
+   * await client.arbiterVote(
+   *   "GARBITER...",
+   *   "refund-001",
+   *   DisputeOutcome.RefundGranted,
+   * );
+   */
+  async arbiterVote(
+    arbiter: string,
+    disputeId: string,
+    outcome: DisputeOutcome
+  ): Promise<void> {
+    await this.invoke("arbiter_vote", [
+      new Address(arbiter),
+      disputeId,
+      outcome,
+    ]);
+  }
+
   // ── Multi-signature payments ──────────────────────────────────────────────
 
   /**
@@ -1320,21 +1618,29 @@ export class LumenFlowClient {
 
   /**
    * Cancels an active subscription, preventing future charges.
-   * Only the subscriber may cancel their own subscription.
    *
-   * @param subscriber - Stellar address of the subscriber (must sign).
+   * The merchant's proration policy (configured via `setProrationPolicy`) determines
+   * whether a partial refund is issued for the unused portion of the current cycle.
+   * Pass `requestProration: true` to claim a prorated refund when the merchant's
+   * policy is set to `Prorate`; it is ignored under `NoRefund` and `GracePeriod`.
+   *
+   * @param subscriber - Stellar address of the subscriber or merchant (must sign).
    * @param subscriptionId - ID of the subscription to cancel.
+   * @param requestProration - When `true`, requests a proportional refund for the
+   *   unused billing cycle if the merchant's policy allows it. Defaults to `false`.
    * @returns A Promise that resolves when the cancellation is confirmed.
    * @throws {@link LumenFlowError} if the subscription is already cancelled.
    * @throws {@link LumenFlowError} if the caller is not the subscription's owner.
    */
   async cancelSubscription(
     subscriber: string,
-    subscriptionId: string
+    subscriptionId: string,
+    requestProration: boolean = false
   ): Promise<void> {
     await this.invoke("cancel_subscription", [
       new Address(subscriber),
       subscriptionId,
+      requestProration,
     ]);
   }
 
@@ -1450,6 +1756,8 @@ export class LumenFlowClient {
   // ── Helpers ───────────────────────────────────────────────────────────────
 
   private async call(method: string, args: any[] = []): Promise<any> {
+    this.assertNotDestroyed();
+
     return withRetry(async () => {
       const tx = new TransactionBuilder(
         new SorobanRpc.Account("GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF", "0"),
@@ -1475,6 +1783,8 @@ export class LumenFlowClient {
   }
 
   private async invoke(method: string, args: any[] = []): Promise<any> {
+    this.assertNotDestroyed();
+
     return this.withLogging(`invoke:${method}`, () => this.executeInvoke(method, args));
   }
 
@@ -1554,5 +1864,106 @@ export class LumenFlowClient {
       }
     }
     return new Error(`Simulation failed: ${errorMsg}`);
+  }
+
+  // ── Event subscription ────────────────────────────────────────────────────
+
+  /**
+   * Subscribe to on-chain contract events of a given type.
+   *
+   * This is a high-level wrapper around the low-level event poller. It polls
+   * the Soroban RPC endpoint at a configurable interval, decodes each raw
+   * contract event into a typed {@link TypedEventPayload}, and invokes
+   * `handler` for every matching event.
+   *
+   * Handler errors are caught and logged so that a single faulty handler
+   * cannot crash the poller or prevent subsequent events from being delivered.
+   *
+   * @param eventType - The contract event type to listen for (e.g. `"payment_completed"`).
+   * @param handler - Callback invoked with the decoded, typed event payload.
+   * @param options - Optional configuration; `intervalMs` defaults to `5000` (5 s).
+   * @returns An {@link Unsubscribe} function that stops polling and clears the interval.
+   *
+   * @example
+   * const unsubscribe = client.subscribe("payment_completed", (event) => {
+   *   console.log("Payment completed:", event);
+   * });
+   *
+   * // Later, when no longer interested:
+   * unsubscribe();
+   */
+  subscribe(
+    eventType: string,
+    handler: (payload: TypedEventPayload) => void,
+    options: SubscribeOptions = {}
+  ): Unsubscribe {
+    this.assertNotDestroyed();
+
+    const intervalMs = options.intervalMs ?? 5000;
+    let stopped = false;
+    let inFlight = false;
+
+    const tick = async (): Promise<void> => {
+      if (stopped || inFlight) {
+        return;
+      }
+      inFlight = true;
+      try {
+        const rawEvents = await pollContractEvents({
+          server: this.server,
+          contractId: this.contract.contractId(),
+          eventType,
+        });
+
+        for (const raw of rawEvents) {
+          if (stopped) {
+            break;
+          }
+          let payload: TypedEventPayload;
+          try {
+            payload = parseLumenFlowEvent(raw);
+          } catch (decodeErr) {
+            console.warn(
+              "[LumenFlowSDK] Failed to decode contract event:",
+              decodeErr
+            );
+            continue;
+          }
+          try {
+            handler(payload);
+          } catch (handlerErr) {
+            console.error(
+              "[LumenFlowSDK] Event handler threw an error:",
+              handlerErr
+            );
+          }
+        }
+      } catch (pollErr) {
+        console.warn("[LumenFlowSDK] Event polling failed:", pollErr);
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const intervalId = setInterval(() => {
+      void tick();
+    }, intervalMs);
+
+    const stop = (): void => {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      clearInterval(intervalId);
+    };
+
+    // Track the poller so destroy() can stop it, and forget it once the
+    // caller unsubscribes on its own.
+    this.subscriptionStops.add(stop);
+
+    return () => {
+      this.subscriptionStops.delete(stop);
+      stop();
+    };
   }
 }

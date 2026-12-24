@@ -54,6 +54,34 @@ Maximum page size is capped at **100 records** regardless of the `limit` paramet
 
 ---
 
+## Ordering guarantees
+
+Both history entrypoints (`get_merchant_payment_history`, `get_payer_payment_history`)
+accept a `SortField` and a `SortOrder`. The ordering they produce has these
+guaranteed properties:
+
+1. **Deterministic.** For a fixed set of records, the same `SortField` and
+   `SortOrder` always return the records in the same sequence. The order does not
+   depend on storage layout, insertion order, or the order in which records were
+   last written.
+2. **Total.** `SortField::Date` sorts by `paid_at`; `SortField::Amount` sorts by
+   `amount`. Ties on the primary key are broken by `order_id`, compared
+   lexicographically as a byte string. Because `order_id` is unique, no two
+   records ever compare equal, so there is no ambiguous position for a cursor.
+3. **Consistent with the cursor.** The cursor is an `order_id`. Page N+1 starts
+   after the position of that record in the sorted sequence. With the
+   tie-breaking rule above, two requests that use the same sort settings and the
+   same cursor see the same order, so a page boundary that falls inside a group
+   of equal dates or equal amounts cannot duplicate or skip a record.
+4. **Direction applies to both keys.** `SortOrder::Descending` reverses the whole
+   comparator, so tied records are also returned in descending `order_id` order.
+
+Records that are added or removed between two page fetches can still change the
+result. Stability is guaranteed for a fixed record set, not across concurrent
+writes.
+
+---
+
 ## Alternatives Considered
 
 | Alternative | Reason not chosen |

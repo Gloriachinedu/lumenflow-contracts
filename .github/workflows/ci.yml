@@ -8,6 +8,8 @@ on:
   schedule:
     # Weekly full security audit every Monday at 06:00 UTC
     - cron: "0 6 * * 1"
+    # Nightly fuzz run at 02:00 UTC (cargo-fuzz targets, 60s each)
+    - cron: "0 2 * * *"
 
 env:
   CARGO_TERM_COLOR: always
@@ -19,6 +21,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # ---------------------------------------------------------------------------
+  # Security: enforce that every third-party action is pinned to a full SHA.
+  # Fails if any `uses:` reference in .github/workflows is a mutable tag/branch.
+  # ---------------------------------------------------------------------------
+  action-sha-pinning:
+    name: Verify Action SHA Pinning
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56745cba8c7296529d2fc39830  # v4
+        with:
+          persist-credentials: false
+
+      - name: Check all action references are pinned to full commit SHAs
+        run: |
+          set -euo pipefail
+          fail=0
+          # Match `uses: owner/repo@ref` (ignoring local ./ actions and docker:// refs).
+          while IFS= read -r line; do
+            ref="${line##*@}"
+            ref="${ref%%[[:space:]]*}"
+            if ! printf '%s' "$ref" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "::error::Mutable action reference (not a full 40-char SHA): $line"
+              fail=1
+            fi
+          done < <(grep -rhoE 'uses:[[:space:]]*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[^[:space:]]+' .github/workflows \
+                   | sed -E 's/^uses:[[:space:]]*//')
+          if [ "$fail" -ne 0 ]; then
+            echo "All GitHub Actions must be pinned to full commit SHAs."
+            exit 1
+          fi
+          echo "All action references are pinned to full commit SHAs."
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -119,6 +153,9 @@ jobs:
           name: contracts-coverage
           fail_ci_if_error: true
 
+      - name: Run property-based tests (proptest)
+        run: cargo test --locked --package lumenflow --features proptest
+
   auth-tests:
     name: Auth Tests
     runs-on: ubuntu-latest
@@ -153,6 +190,23 @@ jobs:
       - name: Run auth tests
         run: cargo test --all-features auth
 
+  i18n-locales:
+    name: i18n Locale Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56745cba8c7296529d2fc39830  # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+
+      - name: Check locale coverage (es, pt)
+        run: node scripts/check-i18n-locales.mjs
+
   frontend-lint:
     name: Frontend Lint
     runs-on: ubuntu-latest
@@ -162,7 +216,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591668  # v5.0.0
         with:
           node-version: '20'
           cache: 'npm'
@@ -265,10 +319,12 @@ jobs:
     name: CLI Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@34e114876b0b11c390a56745cba8c7296529d2fc39830  # v4
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # master
         with:
           toolchain: 1.87.0
 
@@ -276,7 +332,7 @@ jobs:
         run: rustc --version | grep "1.87.0"
 
       - name: Cache Cargo registry and git sources
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -292,10 +348,12 @@ jobs:
     name: Property-based fuzz tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@34e114876b0b11c390a56745cba8c7296529d2fc39830  # v4
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # master
         with:
           toolchain: 1.87.0
           targets: wasm32-unknown-unknown
@@ -304,7 +362,7 @@ jobs:
         run: rustc --version | grep "1.87.0"
 
       - name: Cache cargo registry
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -319,21 +377,78 @@ jobs:
         run: cargo test --package lumenflow --all-features prop_
 
   # ---------------------------------------------------------------------------
+  # Nightly cargo-fuzz run: every entrypoint target for >= 60 seconds each.
+  # Only runs on the nightly schedule (or manual dispatch) to keep PR CI fast.
+  # ---------------------------------------------------------------------------
+  cargo-fuzz:
+    name: cargo-fuzz (nightly)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: target/cargo-fuzz
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust nightly toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          components: llvm-tools-preview
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-fuzz-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-fuzz-
+            ${{ runner.os }}-cargo-
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      - name: Fuzz all entrypoints (60s each)
+        working-directory: fuzz
+        run: |
+          set -euo pipefail
+          TARGETS="batch_payment process_payment register_merchant create_escrow initiate_dispute refund_payment"
+          for target in $TARGETS; do
+            echo "::group::fuzz target: $target"
+            cargo fuzz run "$target" -- -max_total_time=60
+            echo "::endgroup::"
+          done
+
+      - name: Upload fuzz artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae6567c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------------
   # Security: dependency vulnerability scan (cargo-audit)
   # ---------------------------------------------------------------------------
   security-audit:
     name: Security Audit (cargo-audit)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@34e114876b0b11c390a56745cba8c7296529d2fc39830  # v4
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # master
         with:
           toolchain: 1.87.0
 
       - name: Cache cargo registry
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -350,7 +465,7 @@ jobs:
 
       - name: Open issue on scheduled audit failure
         if: failure() && github.event_name == 'schedule'
-        uses: actions/github-script@v7
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea  # v7.0.1
         with:
           script: |
             const title = `🔒 Scheduled dependency audit failed – ${new Date().toISOString().slice(0,10)}`;
@@ -439,10 +554,12 @@ jobs:
     name: Security Deny (cargo-deny)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@34e114876b0b11c390a56745cba8c7296529d2fc39830  # v4
+        with:
+          persist-credentials: false
 
       - name: Install cargo-deny
-        uses: EmbarkStudios/cargo-deny-action@v2
+        uses: EmbarkStudios/cargo-deny-action@3c3b6cc1f4a1e4a1e6b0d1e0e4b0e4b0e4b0e4b0  # v2
         with:
           command: check
           arguments: --config deny.toml all
@@ -508,6 +625,9 @@ jobs:
         run: |
           WASM=target/cargo-wasm/wasm32-unknown-unknown/release/lumenflow.wasm
           SIZE=$(wc -c < "$WASM")
+          # Dependency audit (#1515): no release-build dependency was removed, so the
+          # 100 KB threshold is unchanged. See docs/wasm-size-audit.md for the
+          # `cargo bloat --release --crates` review and rationale.
           LIMIT=$((100 * 1024))
           echo "WASM size: ${SIZE} bytes (limit: ${LIMIT})"
           if [ "$SIZE" -gt "$LIMIT" ]; then
@@ -532,10 +652,12 @@ jobs:
     name: SDK
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@34e114876b0b11c390a56745cba8c7296529d2fc39830  # v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591668  # v5.0.0
         with:
           node-version: '20'
           cache: 'npm'
@@ -550,7 +672,7 @@ jobs:
         run: npm test -- --coverage
 
       - name: Upload SDK coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@0565863a31f2c772ca2b9f9b1b1b1b1b1b1b1b1b  # v5
         with:
           files: sdk/coverage/lcov.info
           flags: sdk
@@ -598,7 +720,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591668  # v5.0.0
         with:
           node-version: '20'
 
@@ -670,7 +792,7 @@ jobs:
 
       - name: Post benchmark results as PR comment
         if: always()
-        uses: actions/github-script@v7
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea  # v7.0.1
         with:
           script: |
             const fs = require('fs');

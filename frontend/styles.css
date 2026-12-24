@@ -9,16 +9,19 @@
   --color-input-bg:      #ffffff;
   --color-hover-primary: #f0ecff;
 
-  /* Text */
+  /* Text — all values meet WCAG AA 4.5:1 against --color-bg / --color-surface */
   --color-text:          #1a1a2e;
-  --color-text-muted:    #595959;
-  --color-text-subtle:   #767676;
-  --color-text-hint:     #888888;
+  --color-text-muted:    #4a4a4a;
+  --color-text-subtle:   #595959;
+  --color-text-hint:     #595959;
 
-  /* Brand / Primary */
-  --color-primary:       #5a3fd6;
-  --color-primary-alt:   #6c47ff;
+  /* Brand / Primary — #4a2fc4 on #ffffff = 7.0:1 for button text */
+  --color-primary:       #4a2fc4;
+  --color-primary-alt:   #5a3fd6;
   --color-primary-text:  #ffffff;
+
+  /* Focus ring — 3:1+ against adjacent colours (WCAG 1.4.11) */
+  --color-focus-ring:    #4a2fc4;
 
   /* Borders */
   --color-border:        #dde1e7;
@@ -37,6 +40,8 @@
   --color-badge-refunded-text:  #b45309;
   --color-badge-partial-bg:     #fff8e1;
   --color-badge-partial-text:   #92600a;
+  --color-badge-pending-bg:     #eff4ff;
+  --color-badge-pending-text:   #1e3fad;
   --color-badge-unknown-bg:     #f0f0f0;
   --color-badge-unknown-text:   #595959;
 
@@ -67,13 +72,15 @@
     --color-hover-primary: #2a2050;
 
     --color-text:          #e8e8f0;
-    --color-text-muted:    #a0a0b8;
-    --color-text-subtle:   #8888a0;
-    --color-text-hint:     #6b6b85;
+    --color-text-muted:    #b8b8cc;
+    --color-text-subtle:   #a0a0b8;
+    --color-text-hint:     #a0a0b8;
 
-    --color-primary:       #7c5fff;
+    --color-primary:       #9d85ff;
     --color-primary-alt:   #8a67ff;
-    --color-primary-text:  #ffffff;
+    --color-primary-text:  #0f0f1a;
+
+    --color-focus-ring:    #9d85ff;
 
     --color-border:        #2e2e50;
     --color-border-light:  #252545;
@@ -89,6 +96,8 @@
     --color-badge-refunded-text:  #f59e0b;
     --color-badge-partial-bg:     #2e2200;
     --color-badge-partial-text:   #d4a017;
+    --color-badge-pending-bg:     #0a1230;
+    --color-badge-pending-text:   #6b8fff;
     --color-badge-unknown-bg:     #2a2a40;
     --color-badge-unknown-text:   #a0a0b8;
 
@@ -116,13 +125,15 @@
   --color-hover-primary: #2a2050;
 
   --color-text:          #e8e8f0;
-  --color-text-muted:    #a0a0b8;
-  --color-text-subtle:   #8888a0;
-  --color-text-hint:     #6b6b85;
+  --color-text-muted:    #b8b8cc;
+  --color-text-subtle:   #a0a0b8;
+  --color-text-hint:     #a0a0b8;
 
-  --color-primary:       #7c5fff;
+  --color-primary:       #9d85ff;
   --color-primary-alt:   #8a67ff;
-  --color-primary-text:  #ffffff;
+  --color-primary-text:  #0f0f1a;
+
+  --color-focus-ring:    #9d85ff;
 
   --color-border:        #2e2e50;
   --color-border-light:  #252545;
@@ -138,6 +149,8 @@
   --color-badge-refunded-text:  #f59e0b;
   --color-badge-partial-bg:     #2e2200;
   --color-badge-partial-text:   #d4a017;
+  --color-badge-pending-bg:     #0a1230;
+  --color-badge-pending-text:   #6b8fff;
   --color-badge-unknown-bg:     #2a2a40;
   --color-badge-unknown-text:   #a0a0b8;
 
@@ -163,13 +176,15 @@
   --color-hover-primary: #f0ecff;
 
   --color-text:          #1a1a2e;
-  --color-text-muted:    #595959;
-  --color-text-subtle:   #767676;
-  --color-text-hint:     #888888;
+  --color-text-muted:    #4a4a4a;
+  --color-text-subtle:   #595959;
+  --color-text-hint:     #595959;
 
-  --color-primary:       #5a3fd6;
-  --color-primary-alt:   #6c47ff;
+  --color-primary:       #4a2fc4;
+  --color-primary-alt:   #5a3fd6;
   --color-primary-text:  #ffffff;
+
+  --color-focus-ring:    #4a2fc4;
 
   --color-border:        #dde1e7;
   --color-border-light:  #eeeeee;
@@ -185,6 +200,8 @@
   --color-badge-refunded-text:  #b45309;
   --color-badge-partial-bg:     #fff8e1;
   --color-badge-partial-text:   #92600a;
+  --color-badge-pending-bg:     #eff4ff;
+  --color-badge-pending-text:   #1e3fad;
   --color-badge-unknown-bg:     #f0f0f0;
   --color-badge-unknown-text:   #595959;
 
@@ -203,6 +220,39 @@
 
 /* ── Reset ─────────────────────────────────────────────────────────────────── */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+/* ── Skip to main content link (WCAG 2.4.1) ─────────────────────────────────── */
+.skip-link {
+  position: absolute;
+  top: -100px;
+  left: 0;
+  z-index: 10000;
+  padding: 0.75rem 1.25rem;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  background: var(--color-primary);
+  color: var(--color-primary-text);
+  font-size: 1rem;
+  font-weight: 700;
+  text-decoration: none;
+  border-radius: 0 0 8px 0;
+  box-shadow: 0 2px 8px var(--color-shadow-strong);
+  transition: top 0.15s;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  top: 0;
+  left: 0;
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Suppress the focus outline on the main landmark when targeted by the skip link */
+#main-content:focus {
+  outline: none;
+}
 
 /* ── Base ───────────────────────────────────────────────────────────────────── */
 body {
@@ -331,9 +381,76 @@ button, input, textarea, select { min-height: 44px; min-width: 44px; }
 .btn-link:hover { text-decoration: underline; }
 
 /* Focus styles for keyboard users — 3:1 contrast ratio (WCAG 1.4.11) */
+.btn:focus-visible, .btn-icon:focus-visible, .btn-link:focus-visible,
+input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+/* Fallback for browsers without :focus-visible support */
 .btn:focus, .btn-icon:focus, .btn-link:focus, input:focus, select:focus, textarea:focus {
-  outline: none;
-  box-shadow: 0 0 0 3px rgba(90, 63, 214, 0.25);
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+/* ── Pagination controls ────────────────────────────────────────────────────── */
+.pagination-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  margin-top: 1.25rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--color-border-light);
+}
+
+.page-meta {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  line-height: 1.4;
+}
+
+.page-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* Pagination buttons: 44px touch targets, clear disabled and hover states */
+.pagination-bar .btn {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.5rem 1rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  border-radius: 8px;
+  border: 1.5px solid var(--color-primary);
+  background: var(--color-surface);
+  color: var(--color-primary);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s, box-shadow 0.12s;
+}
+
+.pagination-bar .btn:hover:not(:disabled) {
+  background: var(--color-hover-primary);
+  opacity: 1;
+}
+
+.pagination-bar .btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+  border-color: var(--color-border);
+  color: var(--color-text-subtle);
+  background: var(--color-surface-2);
+}
+
+/* High-contrast, 2px+ focus ring with offset for keyboard users (WCAG 2.4.7 / 1.4.11) */
+.pagination-bar .btn:focus-visible {
+  outline: 3px solid var(--color-primary);
+  outline-offset: 2px;
+  box-shadow: none;
 }
 
 /* ── Badges ─────────────────────────────────────────────────────────────────── */
@@ -345,11 +462,27 @@ button, input, textarea, select { min-height: 44px; min-width: 44px; }
   font-weight: 600;
   padding: 0.25rem 0.6rem;
   border-radius: 999px;
+  border: 1px solid transparent;
+  transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
 }
 .badge-completed { background: var(--color-badge-completed-bg); color: var(--color-badge-completed-text); }
 .badge-refunded  { background: var(--color-badge-refunded-bg);  color: var(--color-badge-refunded-text);  }
 .badge-partial   { background: var(--color-badge-partial-bg);   color: var(--color-badge-partial-text);   }
+.badge-pending   { background: var(--color-badge-pending-bg);   color: var(--color-badge-pending-text);   }
 .badge-unknown   { background: var(--color-badge-unknown-bg);   color: var(--color-badge-unknown-text);   }
+
+/* ── Screen-reader-only utility (for aria-live announcer regions) ───────────── */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 
 /* ── Alerts ─────────────────────────────────────────────────────────────────── */
 .alert {
@@ -398,6 +531,278 @@ button, input, textarea, select { min-height: 44px; min-width: 44px; }
   text-align: left;
 }
 
+/* ── Onboarding Stepper ─────────────────────────────────────────────────────── */
+.stepper {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  list-style: none;
+  margin: 0 0 1.5rem;
+  padding: 0;
+}
+
+.stepper .step {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  min-width: 0;
+}
+
+.stepper .step-marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.stepper .step-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Active step — highlighted with brand colour */
+.stepper .step[aria-current="step"] {
+  color: var(--color-primary);
+}
+.stepper .step[aria-current="step"] .step-marker {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-primary-text);
+}
+
+/* Completed step — checkmark replaces the number */
+.stepper .step.is-complete {
+  color: var(--color-text);
+}
+.stepper .step.is-complete .step-marker {
+  background: var(--color-badge-completed-bg);
+  border-color: var(--color-badge-completed-text);
+  color: var(--color-badge-completed-text);
+}
+.stepper .step.is-complete .step-marker::before {
+  content: '✓';
+  font-size: 0.875rem;
+}
+.stepper .step.is-complete .step-marker .step-number {
+  display: none;
+}
+
+/* Connector line between steps */
+.stepper .step-connector {
+  flex: 1 1 1rem;
+  min-width: 1rem;
+  height: 2px;
+  background: var(--color-border);
+  border-radius: 1px;
+}
+.stepper .step-connector.is-complete {
+  background: var(--color-badge-completed-text);
+}
+
+/* Keyboard focus for interactive step markers */
+.stepper .step:focus-visible,
+.stepper .step-marker:focus-visible {
+  outline: 3px solid var(--color-primary);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+@media (max-width: 480px) {
+  .stepper {
+    gap: 0.4rem 0.5rem;
+  }
+  .stepper .step {
+    font-size: 0.75rem;
+  }
+  .stepper .step-connector {
+    flex-basis: 0.5rem;
+    min-width: 0.5rem;
+  }
+}
+
+/* ── Empty State (e.g. zero-payment history) ────────────────────────────────── */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 3rem 1rem;
+  gap: 0.75rem;
+}
+
+.empty-state .empty-illustration {
+  width: 160px;
+  max-width: 60%;
+  height: auto;
+  margin-bottom: 0.5rem;
+}
+
+.empty-state h2,
+.empty-state .empty-title {
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--color-text);
+  margin: 0;
+}
+
+.empty-state p,
+.empty-state .empty-message {
+  font-size: 0.9rem;
+  color: var(--color-text-muted);
+  margin: 0;
+  max-width: 32ch;
+}
+
+.empty-state .btn,
+.empty-state .empty-cta {
+  margin-top: 0.75rem;
+}
+
+.empty-state .btn:focus-visible,
+.empty-state .empty-cta:focus-visible {
+  outline: 3px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* ── Payment Receipt QR Code ─────────────────────────────────────────────────── */
+.qr-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ── Error Boundary Card ─────────────────────────────────────────────────────── */
+.error-boundary-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  margin: 1.25rem auto;
+  padding: 1rem;
+  max-width: 240px;
+  width: 100%;
+  text-align: center;
+  /* White background guarantees QR contrast/scannability in dark mode too */
+  background: #ffffff;
+  border: 1px solid var(--color-border-light);
+  border-radius: 12px;
+}
+
+.qr-container canvas,
+.qr-container img,
+.qr-container svg,
+.qr-image {
+  display: block;
+  width: 100%;
+  max-width: 200px;
+  height: auto;
+  aspect-ratio: 1 / 1;
+  /* Keep QR modules crisp when scaled */
+  image-rendering: pixelated;
+  background: #ffffff;
+}
+
+.qr-caption {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: #4a4a4a;
+  word-break: break-all;
+  margin: 0;
+}
+
+.qr-download-btn {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  border-radius: 8px;
+  border: 1.5px solid var(--color-primary);
+  background: var(--color-surface);
+  color: var(--color-primary);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.qr-download-btn:hover {
+  background: var(--color-hover-primary);
+}
+
+.qr-download-btn:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.error-boundary-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.75rem;
+  max-width: 480px;
+  width: 100%;
+  margin: 2rem auto;
+  padding: 2rem 1.5rem;
+  background: var(--color-surface);
+  border: 1.5px solid var(--color-border);
+  border-radius: 12px;
+  box-shadow: 0 2px 16px var(--color-shadow-strong);
+  color: var(--color-text);
+}
+
+.error-boundary-card .error-boundary-icon {
+  font-size: 2.5rem;
+  line-height: 1;
+}
+
+.error-boundary-card h2,
+.error-boundary-card .error-boundary-title {
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--color-text);
+  margin: 0;
+}
+
+.error-boundary-card p,
+.error-boundary-card .error-boundary-message {
+  font-size: 0.9rem;
+  color: var(--color-text-muted);
+  margin: 0;
+  max-width: 40ch;
+}
+
+.error-boundary-card .btn,
+.error-boundary-card .error-boundary-retry {
+  margin-top: 0.75rem;
+  background: var(--color-primary);
+  color: var(--color-primary-text);
+}
+
+.error-boundary-card .btn:focus-visible,
+.error-boundary-card .error-boundary-retry:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
 /* ── Dark Mode Toggle Button ─────────────────────────────────────────────────── */
 #lf-dark-toggle {
   position: fixed;
@@ -420,7 +825,7 @@ button, input, textarea, select { min-height: 44px; min-width: 44px; }
 }
 #lf-dark-toggle:hover { transform: scale(1.1); }
 #lf-dark-toggle:focus-visible {
-  outline: 3px solid var(--color-primary);
+  outline: 3px solid var(--color-focus-ring);
   outline-offset: 2px;
 }
 
@@ -502,6 +907,14 @@ button, input, textarea, select { min-height: 44px; min-width: 44px; }
   .badge {
     animation: none !important;
   }
+
+  /* Error boundary card — always visible, no motion */
+  .error-boundary-card {
+    animation: none !important;
+    transition: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
 }
 
 /* ── Print ──────────────────────────────────────────────────────────────────── */
@@ -569,6 +982,15 @@ button, input, textarea, select { min-height: 44px; min-width: 44px; }
     display: none !important;
   }
 
+  /* Error boundary card stays visible when printing */
+  .error-boundary-card {
+    display: flex !important;
+    box-shadow: none !important;
+    border: 1px solid #ccc !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
   /* ── Page and layout ── */
 
   /* A4 width with safe margins; 'auto' height lets the browser paginate */
@@ -617,46 +1039,41 @@ button, input, textarea, select { min-height: 44px; min-width: 44px; }
     max-width: 48pt !important;
   }
 
-  /* ── Links: show URL inline for paper readers ── */
-  a[href]::after {
-    content: " (" attr(href) ")";
-    font-size: 0.8em;
-    color: #555;
-  }
-  /* Suppress URL display for icon-only links and anchors */
-  a[href^="#"]::after,
-  a[href^="javascript:"]::after,
-  .no-print-url::after {
-    content: "" !important;
+  /* ── Payment receipt QR code ── */
+
+  /* Keep the QR container and its image visible on paper, even though the
+     generic button rules above hide most controls. */
+  .qr-container,
+  .qr-container canvas,
+  .qr-container img,
+  .qr-container svg,
+  .qr-image {
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    background: #ffffff !important;
   }
 
-  /* ── Typography: use system serif for crisp print rendering ── */
-  body,
-  .card,
-  .receipt-card {
-    font-family: Georgia, "Times New Roman", serif;
+  .qr-container {
+    margin: 12pt auto !important;
+    padding: 6pt !important;
+    max-width: 180pt !important;
+    border: 1px solid #ccc !important;
+    border-radius: 0 !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
   }
 
-  code,
-  pre,
-  .mono {
-    font-family: "Courier New", Courier, monospace;
-    font-size: 9pt;
+  .qr-container canvas,
+  .qr-container img,
+  .qr-container svg,
+  .qr-image {
+    max-width: 150pt !important;
+    width: 150pt !important;
+    height: auto !important;
+    image-rendering: pixelated;
   }
 
-  /* ── Tables ── */
-  table {
-    border-collapse: collapse;
-    width: 100%;
-  }
-
-  th, td {
-    border: 1px solid #ccc;
-    padding: 4pt 6pt;
-    text-align: left;
-  }
-
-  thead {
-    display: table-header-group; /* repeat header on each printed page */
-  }
-}
+  .qr-caption {
+    color: #000 !important;
+    font-size: 8pt !important
