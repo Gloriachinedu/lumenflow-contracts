@@ -57,6 +57,7 @@ mod storage_size_tests {
             verified: true,
             registered_at: u64::MAX,
             total_received: i128::MAX,
+            referral_count: 0,
         }
     }
 

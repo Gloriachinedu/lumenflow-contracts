@@ -1085,6 +1085,7 @@ pub enum AdminActionType {
     LiftGlobalSuspension,
     RotateAdmin,
     CancelAdminRotation,
+    UpdateMerchantCategory,
     Other,
 }
 

@@ -4285,6 +4285,70 @@ fn test_update_merchant_custom_category_valid_succeeds() {
     assert_eq!(stored.category, MerchantCategory::Custom(str(&env, "Artisan Crafts")));
 }
 
+#[test]
+fn test_update_merchant_category_self_service_success() {
+    let (env, client) = setup();
+    let merchant = Address::generate(&env);
+    client.register_merchant(
+        &merchant,
+        &str(&env, "Store"),
+        &str(&env, "desc"),
+        &str(&env, "c@c.com"),
+        &MerchantCategory::Retail,
+    );
+
+    client.update_merchant_category(&merchant, &merchant, &MerchantCategory::Digital);
+
+    let stored = client.get_merchant(&merchant);
+    assert_eq!(stored.category, MerchantCategory::Digital);
+}
+
+#[test]
+fn test_update_merchant_category_self_service_rate_limit() {
+    let (env, client) = setup();
+    let merchant = Address::generate(&env);
+    client.register_merchant(
+        &merchant,
+        &str(&env, "Store"),
+        &str(&env, "desc"),
+        &str(&env, "c@c.com"),
+        &MerchantCategory::Retail,
+    );
+
+    client.update_merchant_category(&merchant, &merchant, &MerchantCategory::Digital);
+
+    let result = client.try_update_merchant_category(
+        &merchant,
+        &merchant,
+        &MerchantCategory::Services,
+    );
+    assert_eq!(result, Err(Ok(PaymentError::CategoryUpdateTooSoon)));
+
+    env.ledger().set_timestamp(30 * 24 * 60 * 60);
+    client.update_merchant_category(&merchant, &merchant, &MerchantCategory::Services);
+    assert_eq!(client.get_merchant(&merchant).category, MerchantCategory::Services);
+}
+
+#[test]
+fn test_update_merchant_category_admin_override() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    let merchant = Address::generate(&env);
+    client.set_admin(&admin);
+    client.register_merchant(
+        &merchant,
+        &str(&env, "Store"),
+        &str(&env, "desc"),
+        &str(&env, "c@c.com"),
+        &MerchantCategory::Retail,
+    );
+
+    client.update_merchant_category(&merchant, &merchant, &MerchantCategory::Digital);
+    client.update_merchant_category(&admin, &merchant, &MerchantCategory::Services);
+
+    assert_eq!(client.get_merchant(&merchant).category, MerchantCategory::Services);
+}
+
 // ── Contract event subscription and provenance tests (#301) ──────────────────
 //
 // Event structure:

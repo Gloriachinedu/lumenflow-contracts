@@ -846,6 +846,26 @@ export class LumenFlowClient {
   }
 
   /**
+   * Update a merchant's category (self-service, rate-limited to once per 30 days).
+   * Admins may call this for any merchant at any time.
+   *
+   * @param caller - Merchant (self) or admin address (must sign).
+   * @param merchantAddress - Merchant whose category will change.
+   * @param category - New category.
+   */
+  async updateMerchantCategory(
+    caller: string,
+    merchantAddress: string,
+    category: MerchantCategory
+  ): Promise<void> {
+    await this.invoke("update_merchant_category", [
+      new Address(caller),
+      new Address(merchantAddress),
+      serializeMerchantCategory(category),
+    ]);
+  }
+
+  /**
    * Deactivates a merchant, preventing them from receiving payments.
    * Only an admin can deactivate a merchant.
    *

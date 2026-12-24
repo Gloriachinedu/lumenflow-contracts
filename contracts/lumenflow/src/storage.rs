@@ -292,6 +292,8 @@ pub enum DataKey {
     /// Secondary index mapping (merchant, external_id) → LumenFlow order_id
     /// for external order management system integration (issue #1694).
     ExternalIdIndex(Address, String),
+    /// Last self-service merchant category change timestamp (issue #1663).
+    MerchantCategoryUpdatedAt(Address),
 }
 =======
 
@@ -2454,7 +2456,6 @@ pub fn clear_merchant_limit_usage(env: &Env, merchant: &Address) {
         .persistent()
         .remove(&DataKey::MLRD(merchant.clone()));
 }
-=======
 // ── Admin key rotation (Issue #1681) ─────────────────────────────────────────
 
 /// Default lifetime of a pending admin key rotation: 48 hours in seconds.
@@ -2522,4 +2523,20 @@ pub fn log_admin_rotation_audit(
         ledger_sequence: env.ledger().sequence(),
     };
     append_admin_audit_entry(env, &entry);
+=======
+
+// ── Merchant category self-service rate limit (Issue #1663) ───────────────────
+
+pub fn get_merchant_category_updated_at(env: &Env, merchant: &Address) -> Option<u64> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MerchantCategoryUpdatedAt(merchant.clone()))
+}
+
+pub fn set_merchant_category_updated_at(env: &Env, merchant: &Address, ts: u64) {
+    let key = DataKey::MerchantCategoryUpdatedAt(merchant.clone());
+    env.storage().persistent().set(&key, &ts);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, MERCHANT_TTL_LEDGERS, MERCHANT_TTL_LEDGERS);
 }

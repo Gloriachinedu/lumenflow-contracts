@@ -1756,6 +1756,64 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Self-service merchant category update (issue #1663).
+    ///
+    /// Merchants may change their own category, but at most once per 30 days.
+    /// An admin may call this at any time (no rate limit) to override the
+    /// category on behalf of a merchant.
+    ///
+    /// # Errors
+    /// * [`PaymentError::MerchantNotFound`] — unknown merchant.
+    /// * [`PaymentError::MerchantInactive`] — merchant is deactivated.
+    /// * [`PaymentError::InvalidInput`] — invalid category.
+    /// * [`PaymentError::Unauthorized`] — caller is neither the merchant nor admin.
+    /// * [`PaymentError::CategoryUpdateTooSoon`] — merchant self-change within 30 days.
+    pub fn update_merchant_category(
+        env: Env,
+        caller: Address,
+        merchant_address: Address,
+        category: MerchantCategory,
+    ) -> Result<(), PaymentError> {
+        caller.require_auth();
+        require_not_paused(&env)?;
+        validate_merchant_category(&category)?;
+
+        let mut merchant =
+            storage::get_merchant(&env, &merchant_address).ok_or(PaymentError::MerchantNotFound)?;
+        if !merchant.active {
+            return Err(PaymentError::MerchantInactive);
+        }
+
+        let is_admin = storage::get_admin(&env) == Some(caller.clone());
+        let is_merchant = caller == merchant_address;
+        if !is_admin && !is_merchant {
+            return Err(PaymentError::Unauthorized);
+        }
+
+        // Merchants are rate-limited to one self-service change per 30 days.
+        // Admin overrides are not rate-limited.
+        if is_merchant && !is_admin {
+            if let Some(last) = storage::get_merchant_category_updated_at(&env, &merchant_address) {
+                let now = env.ledger().timestamp();
+                const CATEGORY_CHANGE_COOLDOWN_SECS: u64 = 30 * 24 * 60 * 60;
+                if now.saturating_sub(last) < CATEGORY_CHANGE_COOLDOWN_SECS {
+                    return Err(PaymentError::CategoryUpdateTooSoon);
+                }
+            }
+            storage::set_merchant_category_updated_at(&env, &merchant_address, env.ledger().timestamp());
+        }
+
+        merchant.category = category.clone();
+        storage::set_merchant(&env, &merchant);
+
+        Self::append_audit(&env, AdminActionType::UpdateMerchantCategory, &caller, String::from_str(&env, ""));
+        env.events().publish(
+            ("lumenflow", "merchant_category_updated"),
+            (merchant_address, caller),
+        );
+        Ok(())
+    }
+
     /// Deactivate (suspend) a merchant (admin only).
     ///
     /// Deactivated merchants cannot receive new payments. The global active-merchant
