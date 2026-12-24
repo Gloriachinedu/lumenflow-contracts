@@ -10992,6 +10992,94 @@ fn test_differential_v03_to_v04_empty_state_upgrade() {
     assert_eq!(before.merchants.len(), 0);
     assert_eq!(before.payments.len(), 0);
     assert_eq!(before.refunds.len(), 0);
+// ── Refund payment_created_at audit tests (issue #1640) ───────────────────────
+
+/// A refund created via `initiate_refund` must record the linked payment's
+/// creation timestamp in `payment_created_at`.
+#[test]
+fn test_refund_records_payment_created_at() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    make_payment(&env, &client, &merchant, &payer, &token, "AUDIT_PCA", 1_000);
+
+    let payment = client.get_payment_by_id(&payer, &str(&env, "AUDIT_PCA"));
+
+    // Advance the ledger so the refund timestamp differs from the payment's.
+    env.ledger().with_mut(|l| l.timestamp += 100);
+
+    client.initiate_refund(
+        &payer,
+        &str(&env, "AUDIT_PCA_R1"),
+        &str(&env, "AUDIT_PCA"),
+        &250,
+        &str(&env, "audit"),
+    );
+
+    let refund = client.get_refund(&str(&env, "AUDIT_PCA_R1"));
+    assert_eq!(refund.payment_created_at, Some(payment.created_at));
+    assert_ne!(refund.refunded_at, payment.created_at);
+}
+
+/// `payment_created_at` is populated at initiation time and preserved through
+/// approval and execution of the refund.
+#[test]
+fn test_refund_payment_created_at_preserved_after_execution() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    make_payment(&env, &client, &merchant, &payer, &token, "AUDIT_PCA_EXEC", 1_000);
+
+    let payment = client.get_payment_by_id(&payer, &str(&env, "AUDIT_PCA_EXEC"));
+
+    client.initiate_refund(
+        &payer,
+        &str(&env, "AUDIT_PCA_EXEC_R1"),
+        &str(&env, "AUDIT_PCA_EXEC"),
+        &400,
+        &str(&env, "audit exec"),
+    );
+
+    env.ledger().with_mut(|l| l.timestamp += 50);
+    client.approve_refund(&merchant, &str(&env, "AUDIT_PCA_EXEC_R1"));
+    client.execute_refund(&str(&env, "AUDIT_PCA_EXEC_R1"));
+
+    let refund = client.get_refund(&str(&env, "AUDIT_PCA_EXEC_R1"));
+    assert_eq!(refund.payment_created_at, Some(payment.created_at));
+}
+
+/// Legacy refund records stored without `payment_created_at` must still
+/// deserialize and behave correctly (field is optional for backwards compat).
+#[test]
+fn test_legacy_refund_without_payment_created_at_deserializes() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    make_payment(&env, &client, &merchant, &payer, &token, "AUDIT_LEGACY", 1_000);
+
+    client.initiate_refund(
+        &payer,
+        &str(&env, "AUDIT_LEGACY_R1"),
+        &str(&env, "AUDIT_LEGACY"),
+        &100,
+        &str(&env, "legacy"),
+    );
+
+    // Simulate a legacy record by clearing the optional field in storage.
+    env.as_contract(&client.address, || {
+        let mut refund = storage::get_refund(&env, &str(&env, "AUDIT_LEGACY_R1")).unwrap();
+        refund.payment_created_at = None;
+        storage::set_refund(&env, &str(&env, "AUDIT_LEGACY_R1"), &refund);
+    });
+
+    let refund = client.get_refund(&str(&env, "AUDIT_LEGACY_R1"));
+    assert_eq!(refund.payment_created_at, None);
+    assert_eq!(refund.amount, 100);
+
+    // Legacy refunds must still be approvable and executable.
+    client.approve_refund(&merchant, &str(&env, "AUDIT_LEGACY_R1"));
+    client.execute_refund(&str(&env, "AUDIT_LEGACY_R1"));
+
+    let after = client.get_refund(&str(&env, "AUDIT_LEGACY_R1"));
+    assert_eq!(after.payment_created_at, None);
+    assert!(matches!(
+        after.status,
+        crate::types::RefundStatus::Completed
+    ));
 }
 
 // ── Idempotent create_escrow tests (issue #1704) ──────────────────────────────
@@ -11107,4 +11195,5 @@ fn test_create_escrow_conflicting_parameters_fails() {
     // Original record must be unchanged.
     let stored = client.get_escrow(&escrow_id);
     assert_eq!(stored, original);
+}
 }

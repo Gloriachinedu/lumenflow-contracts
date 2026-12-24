@@ -175,6 +175,13 @@ export interface RefundRecord {
   reason: string;
   status: RefundStatus;
   createdAt: bigint;
+  /**
+   * Timestamp at which the linked payment was created, captured when the
+   * refund record was created. Mirrors the Rust `Option<u64>`; absent
+   * (`undefined`/`null`) for legacy refund records created before this
+   * field was introduced.
+   */
+  paymentCreatedAt?: bigint | null;
 }
 
 export enum DisputeOutcome {

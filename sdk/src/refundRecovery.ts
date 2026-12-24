@@ -144,6 +144,12 @@ export interface RecoverRefundResult {
   stepsApplied: RefundStep[];
   /** true when the refund was already at/beyond the target phase on entry. */
   alreadyComplete: boolean;
+  /**
+   * Original payment creation timestamp (ms) copied onto the refund record for
+   * auditing. Optional: absent on legacy refund records created before the
+   * field was introduced.
+   */
+  paymentCreatedAt?: number;
 }
 
 /** Raised when the refund cannot be recovered without human/dispute action. */
@@ -237,6 +243,21 @@ export async function recoverRefund(
     try {
       const record = await ops.getRefund(refundId);
       return record ? record.status : null;
+    } catch (err) {
+      if (isRefundNotFound(err)) return null;
+      throw err;
+    }
+  };
+
+  /**
+   * Reads the full refund record, tolerating `null`/`RefundNotFound`. The
+   * optional `paymentCreatedAt` audit field is preserved as-is (it may be
+   * absent on legacy records) and never assumed to be present.
+   */
+  const readRecord = async (): Promise<RefundRecord | null> => {
+    try {
+      const record = await ops.getRefund(refundId);
+      return record ?? null;
     } catch (err) {
       if (isRefundNotFound(err)) return null;
       throw err;
@@ -355,11 +376,15 @@ export async function recoverRefund(
     status = await readStatus();
   }
 
+  const finalRecord = await readRecord();
+
   return {
     refundId,
     finalStatus: status ?? RefundStatus.Pending,
     stepsApplied,
     alreadyComplete,
+    // Preserved verbatim when present; `undefined` for legacy records.
+    paymentCreatedAt: finalRecord?.paymentCreatedAt,
   };
 }
 
@@ -374,6 +399,11 @@ export interface StuckRefundCandidate {
   status: RefundStatus;
   /** Unix timestamp in milliseconds when the refund was created. */
   createdAtMs: number;
+  /**
+   * Unix timestamp in milliseconds when the linked payment was created.
+   * Optional for backwards compatibility with legacy refund records.
+   */
+  paymentCreatedAt?: number;
 }
 
 /** Page returned by the list function. */
