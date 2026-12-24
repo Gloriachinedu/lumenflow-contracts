@@ -379,3 +379,48 @@ export interface CrossAssetPaymentEvent {
   path: string[];
   timestamp: bigint;
 }
+
+/**
+ * A single recipient in a split payment.
+ *
+ * Mirrors the Rust `SplitRecipient` struct used by the `split_payment`
+ * entrypoint.  `amount` is the gross amount allocated to `address` before
+ * any platform fee is deducted.
+ */
+export interface SplitRecipient {
+  address: string;
+  amount: bigint;
+}
+
+/**
+ * Parameters for the `split_payment` contract entrypoint.
+ *
+ * The sum of `recipients[].amount` must equal `total`.  When the fee module
+ * is enabled, the platform fee is deducted from `total` before the remaining
+ * amount is distributed.  All transfers are atomic: either every recipient
+ * is paid or the whole call fails.
+ */
+export interface SplitPaymentParams {
+  /** Total payment amount to distribute across recipients. */
+  total: bigint;
+  /** Recipients and their allocated amounts. */
+  recipients: SplitRecipient[];
+  /** Token used for the payment (e.g. "native" or "CODE:ISSUER"). */
+  token: string;
+  /** Optional memo attached to the payment. */
+  memo?: string;
+}
+
+/**
+ * Result of the `get_merchant_by_name` read-only entrypoint.
+ *
+ * `name` is the normalized (lowercased, trimmed) lookup key that resolved to
+ * `address`.  The contract returns `PaymentError::MerchantNotFound` when no
+ * merchant matches the supplied name.
+ */
+export interface MerchantNameLookupResult {
+  /** Normalized merchant name used for the lookup. */
+  name: string;
+  /** Address of the merchant registered under `name`. */
+  address: string;
+}

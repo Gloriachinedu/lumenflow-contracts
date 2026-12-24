@@ -657,6 +657,43 @@ pub struct FeeConfig {
     pub bps: u32,
 }
 
+// ── Split payments ────────────────────────────────────────────────────────────
+
+/// A single recipient in a `split_payment` distribution.
+///
+/// `amount` is the exact amount (in stroops) credited to `address`. The sum of
+/// all recipient amounts must equal the payment total after any platform fee
+/// has been deducted.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitRecipient {
+    pub address: Address,
+    pub amount: i128,
+}
+
+/// Data payload for `lumenflow/split_payment`.
+///
+/// Emitted once per `split_payment` call after every recipient transfer has
+/// succeeded. `total_amount` is the gross amount debited from the payer,
+/// `platform_fee` is the fee deducted before distribution, and `distributed`
+/// is the sum of the amounts actually sent to recipients.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitPaymentEvent {
+    pub order_id: String,
+    pub payer: Address,
+    pub token: Address,
+    /// Gross amount debited from the payer.
+    pub total_amount: i128,
+    /// Platform fee deducted before distribution (0 when the fee module is disabled).
+    pub platform_fee: i128,
+    /// Sum of the amounts distributed to recipients.
+    pub distributed: i128,
+    /// Number of recipients that received a transfer.
+    pub recipient_count: u32,
+    pub timestamp: u64,
+}
+
 // ── Cross-asset payments ──────────────────────────────────────────────────────
 
 /// Data payload for `lumenflow/cross_asset_payment`.
