@@ -93,6 +93,34 @@ describe('resolveConfig', () => {
     const cfg = resolveConfig({ network: 'testnet' });
     expect(cfg.contractId).toBeUndefined();
   });
+
+  it('includes turretEndpoint when a valid URL is provided', () => {
+    const cfg = resolveConfig({
+      network: 'testnet',
+      turretEndpoint: 'https://turret.example.com/validate',
+    });
+    expect(cfg.turretEndpoint).toBe('https://turret.example.com/validate');
+  });
+
+  it('leaves turretEndpoint undefined when not provided', () => {
+    const cfg = resolveConfig({ network: 'testnet' });
+    expect(cfg.turretEndpoint).toBeUndefined();
+  });
+
+  it('throws when turretEndpoint is not a valid URL', () => {
+    expect(() =>
+      resolveConfig({ network: 'testnet', turretEndpoint: 'not-a-url' }),
+    ).toThrow(/turretEndpoint/);
+  });
+
+  it('throws when turretEndpoint uses an unsupported protocol', () => {
+    expect(() =>
+      resolveConfig({
+        network: 'testnet',
+        turretEndpoint: 'ftp://turret.example.com/validate',
+      }),
+    ).toThrow(/turretEndpoint/);
+  });
 });
 
 describe('LumenFlowClient', () => {
@@ -122,6 +150,31 @@ describe('LumenFlowClient', () => {
       const client = new LumenFlowClient({ network: net });
       expect(client.network).toBe(client.config.network);
     }
+  });
+
+  it('exposes configured turretEndpoint', () => {
+    const client = new LumenFlowClient({
+      network: 'testnet',
+      turretEndpoint: 'https://turret.example.com/validate',
+    });
+    expect(client.config.turretEndpoint).toBe(
+      'https://turret.example.com/validate',
+    );
+  });
+
+  it('leaves turretEndpoint undefined when not configured', () => {
+    const client = new LumenFlowClient({ network: 'testnet' });
+    expect(client.config.turretEndpoint).toBeUndefined();
+  });
+
+  it('rejects an invalid turretEndpoint', () => {
+    expect(
+      () =>
+        new LumenFlowClient({
+          network: 'testnet',
+          turretEndpoint: 'invalid-endpoint',
+        }),
+    ).toThrow(/turretEndpoint/);
   });
 });
 
