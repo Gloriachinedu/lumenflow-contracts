@@ -572,6 +572,10 @@
     }
   });
 </script>
+<!-- Global error boundary: catches unhandled errors and promise rejections and
+     renders a recoverable error card with a 'Try again' button. Same-origin so
+     it satisfies the page CSP (script-src 'self'). -->
+<script type="module" src="./error-boundary.js"></script>
 <!-- CSP violation reporter: logs policy violations to the console in development -->
 <script>
   document.addEventListener('securitypolicyviolation', function(e) {
