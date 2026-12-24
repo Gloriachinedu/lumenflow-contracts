@@ -1161,6 +1161,76 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+  /webhooks/replay:
+    post:
+      summary: Replay missed webhook deliveries.
+      description: |
+        Triggers an idempotent replay of webhook events for the authenticated
+        merchant within the requested time window. Events are replayed in
+        chronological order and deduplicated against event IDs that have
+        already been delivered, so repeated replays never deliver the same
+        event twice.
+
+        The maximum replay window is 72 hours (`to - from <= 259200` seconds).
+        Replay requests are rate limited to 1 request per merchant per 10
+        minutes.
+      operationId: replayWebhooks
+      tags:
+        - Webhooks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: |
+            Start of the replay window as a Unix timestamp in seconds. Must be
+            at least 72 hours before `to`.
+          schema:
+            type: integer
+            format: int64
+            example: 1700000000
+        - name: to
+          in: query
+          required: true
+          description: |
+            End of the replay window as a Unix timestamp in seconds. Must not
+            be more than 72 hours after `from`.
+          schema:
+            type: integer
+            format: int64
+            example: 1700003600
+      responses:
+        '200':
+          description: Replay accepted and processed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookReplayResponse'
+        '400':
+          description: |
+            Invalid replay window. Returned when `from` or `to` is missing,
+            malformed, `from` is greater than `to`, or the window exceeds the
+            maximum of 72 hours.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          description: |
+            Replay rate limit exceeded (1 replay request per merchant per 10
+            minutes).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 components:
   securitySchemes:
     bearerAuth:
@@ -1233,6 +1303,30 @@ components:
           type: integer
           format: int64
           nullable: true
+    WebhookReplayResponse:
+      type: object
+      required:
+        - replayed
+        - skipped
+      properties:
+        replayed:
+          type: integer
+          format: int32
+          description: Number of events replayed.
+        skipped:
+          type: integer
+          format: int32
+          description: |
+            Number of events skipped because they were already delivered
+            (deduplicated by event ID).
+        from:
+          type: integer
+          format: int64
+          description: Start of the replayed window (Unix timestamp in seconds).
+        to:
+          type: integer
+          format: int64
+          description: End of the replayed window (Unix timestamp in seconds).
     EmptyResponse:
       type: object
       nullable: true
