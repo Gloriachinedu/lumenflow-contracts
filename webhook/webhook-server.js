@@ -33,6 +33,8 @@
 
 'use strict';
 
+// DATA: PII - see docs/data-classification.md
+
 // ---------------------------------------------------------------------------
 // Distributed tracing (OpenTelemetry)
 //
@@ -50,6 +52,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { MemoryIdempotencyStore } = require('./idempotency-store');
+const http = require('http');
 const {
   csrfMiddleware,
   createCsrfToken,
@@ -347,6 +350,304 @@ class MerchantRateLimiter {
 const deliveryRateLimiter = new MerchantRateLimiter(RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_MS);
 
 // ---------------------------------------------------------------------------
+// Event replay
+//
+// Merchants can trigger an idempotent replay of events that were missed due
+// to a webhook outage via POST /webhooks/replay?from=<ts>&to=<ts>.
+//
+//  - Authenticated with a merchant API key (X-API-Key header).
+//  - Replay window is capped at MAX_REPLAY_WINDOW_MS (72 hours).
+//  - At most one replay request per merchant per REPLAY_RATE_LIMIT_WINDOW_MS
+//    (10 minutes).
+//  - Events are replayed in chronological order and deduplicated against the
+//    idempotency store so already-delivered events are skipped.
+// ---------------------------------------------------------------------------
+
+const MAX_REPLAY_WINDOW_MS = parseInt(
+  process.env.MAX_REPLAY_WINDOW_MS || String(72 * 60 * 60 * 1000),
+  10,
+);
+const REPLAY_RATE_LIMIT_WINDOW_MS = parseInt(
+  process.env.REPLAY_RATE_LIMIT_WINDOW_MS || String(10 * 60 * 1000),
+  10,
+);
+
+/**
+ * Parses the configured merchant API keys.
+ *
+ * MERCHANT_API_KEYS may be a JSON object mapping merchantId -> apiKey, or a
+ * comma-separated list of `merchantId:apiKey` pairs.
+ *
+ * @param {string|undefined} raw
+ * @returns {Map<string, string>} apiKey -> merchantId
+ */
+function parseMerchantApiKeys(raw) {
+  const keys = new Map();
+  if (!raw) return keys;
+
+  const trimmed = String(raw).trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      for (const [merchantId, apiKey] of Object.entries(parsed)) {
+        if (apiKey) keys.set(String(apiKey), merchantId);
+      }
+      return keys;
+    } catch {
+      return keys;
+    }
+  }
+
+  for (const pair of trimmed.split(',')) {
+    const idx = pair.indexOf(':');
+    if (idx === -1) continue;
+    const merchantId = pair.slice(0, idx).trim();
+    const apiKey = pair.slice(idx + 1).trim();
+    if (merchantId && apiKey) keys.set(apiKey, merchantId);
+  }
+  return keys;
+}
+
+const merchantApiKeys = parseMerchantApiKeys(process.env.MERCHANT_API_KEYS);
+
+/**
+ * Authenticates a merchant from the X-API-Key header.
+ *
+ * @param {http.IncomingMessage} req
+ * @param {Map<string, string>} [keys]
+ * @returns {string|null} merchantId, or null when unauthenticated.
+ */
+function authenticateMerchant(req, keys = merchantApiKeys) {
+  const provided = req.headers['x-api-key'];
+  if (!provided || typeof provided !== 'string') return null;
+
+  const providedBuf = Buffer.from(provided, 'utf8');
+  for (const [apiKey, merchantId] of keys) {
+    const expectedBuf = Buffer.from(apiKey, 'utf8');
+    if (expectedBuf.length !== providedBuf.length) continue;
+    if (crypto.timingSafeEqual(expectedBuf, providedBuf)) return merchantId;
+  }
+  return null;
+}
+
+/**
+ * Per-merchant replay rate limiter: one replay request per window.
+ */
+class ReplayRateLimiter {
+  constructor(windowMs) {
+    this.windowMs = windowMs;
+    this.lastRequest = new Map(); // merchantId -> timestamp
+  }
+
+  /**
+   * @param {string} merchantId
+   * @param {number} [now]
+   * @returns {{allowed: boolean, retryAfterSeconds?: number}}
+   */
+  check(merchantId, now = Date.now()) {
+    const last = this.lastRequest.get(merchantId);
+    if (last !== undefined && now - last < this.windowMs) {
+      const retryAfterMs = this.windowMs - (now - last);
+      return {
+        allowed: false,
+        retryAfterSeconds: Math.max(1, Math.ceil(retryAfterMs / 1000)),
+      };
+    }
+    this.lastRequest.set(merchantId, now);
+    return { allowed: true };
+  }
+}
+
+const replayRateLimiter = new ReplayRateLimiter(REPLAY_RATE_LIMIT_WINDOW_MS);
+
+/**
+ * Parses a timestamp query parameter (unix ms, unix seconds, or ISO string).
+ *
+ * @param {string|null} value
+ * @returns {number|null} Unix timestamp in milliseconds, or null if invalid.
+ */
+function parseTimestampParam(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const str = String(value).trim();
+  if (/^\d+$/.test(str)) {
+    const num = Number(str);
+    if (!Number.isFinite(num)) return null;
+    // Treat values below 1e12 as seconds.
+    return num < 1e12 ? num * 1000 : num;
+  }
+  const parsed = Date.parse(str);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Extracts the timestamp (ms) of a stored event.
+ *
+ * @param {object} event
+ * @returns {number|null}
+ */
+function eventTimestamp(event) {
+  if (!event || typeof event !== 'object') return null;
+  const candidates = [
+    event.timestamp,
+    event.created_at,
+    event.createdAt,
+    event.ledger_close_time,
+    event.ledgerCloseTime,
+  ];
+  for (const candidate of candidates) {
+    if (candidate === undefined || candidate === null) continue;
+    const ts = parseTimestampParam(candidate);
+    if (ts !== null) return ts;
+  }
+  return null;
+}
+
+/**
+ * Extracts the unique event identifier used for deduplication.
+ *
+ * @param {object} event
+ * @returns {string|null}
+ */
+function eventId(event) {
+  if (!event || typeof event !== 'object') return null;
+  const id = event.paging_token || event.pagingToken || event.id || event.event_id;
+  return id ? String(id) : null;
+}
+
+/**
+ * Loads stored events within [from, to] ordered chronologically.
+ *
+ * @param {number} from  Unix ms (inclusive).
+ * @param {number} to    Unix ms (inclusive).
+ * @returns {Promise<object[]>}
+ */
+async function loadEventsInRange(from, to) {
+  let events = [];
+  if (typeof idempotencyStore.listEvents === 'function') {
+    events = await idempotencyStore.listEvents({ from, to });
+  } else if (typeof idempotencyStore.getAll === 'function') {
+    events = await idempotencyStore.getAll();
+  } else if (typeof idempotencyStore.entries === 'function') {
+    events = await idempotencyStore.entries();
+  }
+
+  const filtered = [];
+  for (const entry of events || []) {
+    const event = entry && entry.event ? entry.event : entry;
+    const ts = eventTimestamp(event);
+    if (ts === null || ts < from || ts > to) continue;
+    filtered.push({ event, ts });
+  }
+
+  filtered.sort((a, b) => a.ts - b.ts);
+  return filtered.map((item) => item.event);
+}
+
+/**
+ * Replays stored events in [from, to] for a merchant, skipping events that
+ * have already been delivered.
+ *
+ * @param {{from: number, to: number, merchantId?: string}} options
+ * @returns {Promise<{replayed: number, skipped: number, total: number}>}
+ */
+async function replayEvents({ from, to, merchantId }) {
+  const events = await loadEventsInRange(from, to);
+  let replayed = 0;
+  let skipped = 0;
+
+  for (const event of events) {
+    const id = eventId(event);
+    if (!id) {
+      skipped += 1;
+      continue;
+    }
+
+    const existing = await idempotencyStore.get(id);
+    if (existing && existing.status === 'delivered') {
+      skipped += 1;
+      continue;
+    }
+
+    const eventName = Array.isArray(event.topic)
+      ? event.topic[1]
+      : String(event.topic || event.event || 'unknown');
+    const data = event.value !== undefined ? event.value : event.data;
+    const eventMerchant =
+      event.merchant_id || event.merchantId || (data && data.merchant_id) || merchantId;
+
+    await deliverWithRetry(eventName, data, event.ledger, id, eventMerchant);
+
+    await idempotencyStore.add(id, {
+      receivedAt: new Date().toISOString(),
+      status: 'delivered',
+      event: eventName,
+      ledger: event.ledger,
+    });
+
+    replayed += 1;
+  }
+
+  return { replayed, skipped, total: events.length };
+}
+
+/**
+ * Handles POST /webhooks/replay.
+ *
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ * @param {URL} url
+ * @param {object} [deps]  Injectable dependencies for testing.
+ * @returns {Promise<void>}
+ */
+async function handleReplayRequest(req, res, url, deps = {}) {
+  const keys = deps.merchantApiKeys || merchantApiKeys;
+  const limiter = deps.replayRateLimiter || replayRateLimiter;
+  const replay = deps.replayEvents || replayEvents;
+
+  const merchantId = authenticateMerchant(req, keys);
+  if (!merchantId) {
+    return sendJson(res, 401, { error: 'Unauthorized: invalid or missing API key' });
+  }
+
+  const from = parseTimestampParam(url.searchParams.get('from'));
+  const to = parseTimestampParam(url.searchParams.get('to'));
+
+  if (from === null || to === null) {
+    return sendJson(res, 400, {
+      error: 'Invalid or missing "from"/"to" timestamp parameters',
+    });
+  }
+
+  if (from > to) {
+    return sendJson(res, 400, { error: '"from" must be earlier than or equal to "to"' });
+  }
+
+  if (to - from > MAX_REPLAY_WINDOW_MS) {
+    return sendJson(res, 400, {
+      error: `Replay window exceeds maximum of ${MAX_REPLAY_WINDOW_MS / 3600000} hours`,
+    });
+  }
+
+  const rate = limiter.check(merchantId);
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+    return sendJson(res, 429, {
+      error: 'Replay rate limit exceeded',
+      retryAfterSeconds: rate.retryAfterSeconds,
+    });
+  }
+
+  const summary = await replay({ from, to, merchantId });
+  return sendJson(res, 200, {
+    replayed: summary.replayed,
+    skipped: summary.skipped,
+    total: summary.total,
+    from,
+    to,
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Cursor persistence
 // ---------------------------------------------------------------------------
 
@@ -585,6 +886,11 @@ function createServer() {
       return sendJson(res, 200, { token });
     }
 
+    // ── Event replay endpoint ──────────────────────────────────────────────
+    if (method === 'POST' && url.pathname === '/webhooks/replay') {
+      return handleReplayRequest(req, res, url);
+    }
+
     // ── CSRF guard for all state-changing routes ───────────────────────────
     if (STATE_CHANGING_METHODS.has(method)) {
       const body = await readJsonBody(req);
@@ -767,6 +1073,14 @@ module.exports = {
   deliverWithRetry,
   applySecurityHeaders,
   SECURITY_HEADERS,
+  parseMerchantApiKeys,
+  authenticateMerchant,
+  ReplayRateLimiter,
+  replayRateLimiter,
+  parseTimestampParam,
+  replayEvents,
+  handleReplayRequest,
+  createServer,
 };
 
 // ---------------------------------------------------------------------------

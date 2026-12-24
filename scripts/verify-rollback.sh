@@ -29,6 +29,11 @@
 #   MERCHANT_ADDRESS     — Merchant public address
 #   PAYER_ADDRESS        — Payer public address
 #   SKIP_SMOKE           — Set to "true" to skip the smoke test (dry-run mode)
+#   SMOKE_TIMEOUT_SECONDS — Max time to wait for smoke tests (default: 300 = 5 min)
+#   PAGE_ONCALL          — Set to "false" to disable on-call paging on failure (default: true)
+#   ONCALL_WEBHOOK_URL   — Webhook URL used to page the on-call team
+#   ONCALL_PAGE_CMD      — Optional custom command invoked to page on-call
+#   ROLLBACK_GATE        — Set to "true" when invoked automatically by rollback scripts
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,6 +41,10 @@ WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 NETWORK="${NETWORK:-testnet}"
 SKIP_SMOKE="${SKIP_SMOKE:-false}"
+SMOKE_TIMEOUT_SECONDS="${SMOKE_TIMEOUT_SECONDS:-300}"
+PAGE_ONCALL="${PAGE_ONCALL:-true}"
+ROLLBACK_GATE="${ROLLBACK_GATE:-false}"
+=======
 
 # Colour output helpers (no-op when not in a terminal)
 red()    { printf '\033[0;31m%s\033[0m\n' "$*"; }
@@ -48,6 +57,47 @@ FAIL=0
 step_pass() { green "  ✅ $*"; PASS=$((PASS + 1)); }
 step_fail() { red   "  ❌ $*"; FAIL=$((FAIL + 1)); }
 step_warn() { yellow "  ⚠️  $*"; }
+
+# Page the on-call team immediately when a rollback verification fails.
+page_oncall() {
+  local reason="$1"
+
+  if [[ "$PAGE_ONCALL" != "true" ]]; then
+    yellow "  ⚠️  On-call paging disabled (PAGE_ONCALL=$PAGE_ONCALL)"
+    return 0
+  fi
+
+  red "  🚨 PAGING ON-CALL TEAM: $reason"
+
+  if [[ -n "${ONCALL_PAGE_CMD:-}" ]]; then
+    if bash -c "$ONCALL_PAGE_CMD" <<<"$reason"; then
+      green "  ✅ On-call paged via ONCALL_PAGE_CMD"
+    else
+      red "  ❌ ONCALL_PAGE_CMD failed — page on-call manually!"
+    fi
+    return 0
+  fi
+
+  if [[ -n "${ONCALL_WEBHOOK_URL:-}" ]]; then
+    local payload
+    payload="$(printf '{"text":"🚨 ROLLBACK VERIFICATION FAILED (%s/%s): %s"}' \
+      "$NETWORK" "$STABLE_CONTRACT_ID" "$reason")"
+    if command -v curl &> /dev/null; then
+      if curl -fsS -X POST -H 'Content-Type: application/json' \
+          -d "$payload" "$ONCALL_WEBHOOK_URL" > /dev/null; then
+        green "  ✅ On-call paged via webhook"
+      else
+        red "  ❌ Webhook page failed — page on-call manually!"
+      fi
+    else
+      red "  ❌ curl not found — cannot send webhook page; page on-call manually!"
+    fi
+    return 0
+  fi
+
+  yellow "  ⚠️  No ONCALL_WEBHOOK_URL or ONCALL_PAGE_CMD configured — page on-call manually!"
+}
+=======
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -162,14 +212,28 @@ else
     mkdir -p "$WORKSPACE_ROOT/rollback-verify-results"
     SMOKE_LOG="$WORKSPACE_ROOT/rollback-verify-results/smoke-$(date +%Y%m%d-%H%M%S).log"
 
-    if bash "$WORKSPACE_ROOT/scripts/smoke_test.sh" 2>&1 | tee "$SMOKE_LOG"; then
+    SMOKE_STATUS=0
+    if command -v timeout &> /dev/null; then
+      timeout "${SMOKE_TIMEOUT_SECONDS}s" \
+        bash "$WORKSPACE_ROOT/scripts/smoke_test.sh" 2>&1 | tee "$SMOKE_LOG" || SMOKE_STATUS=$?
+    else
+      bash "$WORKSPACE_ROOT/scripts/smoke_test.sh" 2>&1 | tee "$SMOKE_LOG" || SMOKE_STATUS=$?
+    fi
+
+    if [[ "$SMOKE_STATUS" -eq 0 ]]; then
       step_pass "Smoke test passed against stable contract $STABLE_CONTRACT_ID"
       echo "       Log: $SMOKE_LOG"
+    elif [[ "$SMOKE_STATUS" -eq 124 ]]; then
+      step_fail "Smoke test TIMED OUT after ${SMOKE_TIMEOUT_SECONDS}s against stable contract $STABLE_CONTRACT_ID"
+      echo "       Log: $SMOKE_LOG"
+      page_oncall "Smoke test timed out after ${SMOKE_TIMEOUT_SECONDS}s (network=$NETWORK, contract=$STABLE_CONTRACT_ID)"
     else
       step_fail "Smoke test FAILED against stable contract $STABLE_CONTRACT_ID"
       echo "       Log: $SMOKE_LOG"
       echo "       Review the log above for the failing step."
+      page_oncall "Smoke test failed (exit=$SMOKE_STATUS, network=$NETWORK, contract=$STABLE_CONTRACT_ID)"
     fi
+=======
   fi
 fi
 
@@ -194,6 +258,13 @@ else
   echo "  Stable contract : $STABLE_CONTRACT_ID"
   echo "  Network         : $NETWORK"
   echo ""
+  if [[ "$ROLLBACK_GATE" == "true" ]]; then
+    red "  ROLLBACK CONSIDERED FAILED — smoke tests did not pass within ${SMOKE_TIMEOUT_SECONDS}s."
+    echo ""
+  fi
+  page_oncall "Rollback verification failed with $FAIL failed check(s) (network=$NETWORK, contract=$STABLE_CONTRACT_ID)"
+  echo ""
+=======
   echo "  Recommended actions:"
   echo "  1. Review the failures above."
   echo "  2. Check the canonical contract ID file: $CONTRACT_ID_FILE"
