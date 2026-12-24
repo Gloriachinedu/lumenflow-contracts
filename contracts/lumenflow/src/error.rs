@@ -39,6 +39,9 @@ pub enum PaymentError {
     InvalidSignature = 23,
     /// The payment request has expired. Remediation: Create a new payment request.
     PaymentExpired = 24,
+    /// The payment has already been processed (e.g. completed, cancelled, or otherwise no longer pending).
+    /// Remediation: Only pending payments can be cancelled by the payer; no action is needed for already-processed payments.
+    AlreadyProcessed = 28,
     /// The signature timestamp is older than the configured expiry window (default 5 minutes).
     /// Remediation: Generate a fresh signature with a current timestamp and resubmit.
     SignatureExpired = 27,

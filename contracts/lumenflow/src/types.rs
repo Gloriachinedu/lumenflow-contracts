@@ -175,6 +175,7 @@ pub enum PaymentStatus {
     Completed,
     PartiallyRefunded,
     FullyRefunded,
+    Cancelled,
 }
 
 #[contracttype]
@@ -909,6 +910,14 @@ pub struct PaymentStatusUpdatedEvent {
     pub status: PaymentStatus,
     pub refunded_amount: i128,
     pub original_amount: i128,
+}
+
+/// Data payload for `lumenflow/payment_cancelled_by_payer`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PaymentCancelledByPayerEvent {
+    pub order_id: String,
+    pub payer: Address,
 }
 
 // ── Diagnostic event payloads (issue #1589) ───────────────────────────────────

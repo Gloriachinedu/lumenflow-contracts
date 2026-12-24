@@ -46,7 +46,21 @@ export type CrossAssetPaymentEvent = {
   reference?: string;
 };
 
+/**
+ * Decoded payload of a `PaymentCancelledByPayerEvent` emitted by the contract
+ * when a payer cancels their own pending payment request.
+ */
+export type PaymentCancelledByPayerEvent = {
+  /** Order identifier of the cancelled payment. */
+  orderId: bigint;
+  /** Payer address (or identifier) that cancelled the payment. */
+  payer: string;
+  /** Optional payment reference/memo. */
+  reference?: string;
+};
+
 const CROSS_ASSET_PAYMENT_EVENT = 'cross_asset_payment';
+const PAYMENT_CANCELLED_BY_PAYER_EVENT = 'payment_cancelled_by_payer';
 const MERCHANT_LIMIT_APPROACHING_EVENT = 'merchant_limit_approaching';
 
 /**
@@ -408,6 +422,38 @@ export function decodeCrossAssetPaymentEvent(
     sendAmount,
     destAmount,
     exchangeRate,
+    reference: typeof reference === 'string' ? reference : undefined,
+  };
+}
+
+/**
+ * Decode a raw `LumenFlowEvent` into a typed `PaymentCancelledByPayerEvent`.
+ *
+ * Returns `null` when the event is not a payer-cancelled payment event or its
+ * payload cannot be parsed.
+ */
+export function decodePaymentCancelledByPayerEvent(
+  event: LumenFlowEvent,
+): PaymentCancelledByPayerEvent | null {
+  const isCancelledByPayer =
+    event.topics[1] === PAYMENT_CANCELLED_BY_PAYER_EVENT ||
+    event.type === PAYMENT_CANCELLED_BY_PAYER_EVENT;
+  if (!isCancelledByPayer) return null;
+
+  let payload: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(event.value);
+    if (!parsed || typeof parsed !== 'object') return null;
+    payload = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  const reference = payload.reference ?? payload.memo;
+
+  return {
+    orderId: toBigInt(payload.order_id ?? payload.orderId),
+    payer: String(payload.payer ?? ''),
     reference: typeof reference === 'string' ? reference : undefined,
   };
 }
@@ -867,6 +913,7 @@ export function subscribe(
 export const events = {
   subscribe,
   decodeCrossAssetPaymentEvent,
+  decodePaymentCancelledByPayerEvent,
   decodeMerchantLimitApproachingEvent,
   deserializeEvent,
 };

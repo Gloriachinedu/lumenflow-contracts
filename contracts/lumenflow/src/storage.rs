@@ -626,6 +626,23 @@ pub fn set_payment(env: &Env, payment: &PaymentOrder) {
         .extend_ttl(&key, LEDGERS_TO_LIVE, LEDGERS_TO_LIVE);
 }
 
+/// Persist an updated payment status for `order_id` in a single atomic write
+/// and refresh the payment TTL.
+///
+/// Returns `PaymentError::PaymentNotFound` if no payment record exists for
+/// `order_id`.  Callers are responsible for authorization and for validating
+/// the status transition before invoking this helper.
+pub fn update_payment_status(
+    env: &Env,
+    order_id: &String,
+    status: crate::types::PaymentStatus,
+) -> Result<PaymentOrder, PaymentError> {
+    let mut payment = get_payment(env, order_id).ok_or(PaymentError::PaymentNotFound)?;
+    payment.status = status;
+    set_payment(env, &payment);
+    Ok(payment)
+}
+
 /// Extend the TTL of an existing payment record without rewriting it.
 /// Used by refund/dispute flows that reference a payment but do not modify it.
 pub fn extend_payment_ttl(env: &Env, order_id: &String) {

@@ -34,6 +34,7 @@ use types::{
     SubscriptionPlan, SubscriptionStatus, SuspiciousActivityReason,
     AdminActionType, AdminAuditEntry, EscrowHold, EscrowHoldStatus,
     PaymentProcessedDiagnostic, RefundIssuedDiagnostic, BatchPaymentCompletedDiagnostic,
+    PaymentCancelledByPayerEvent,
     MerchantLimitApproachingEvent,
 };
 
@@ -2249,6 +2250,43 @@ impl PaymentProcessingContract {
             },
         );
 
+        Ok(())
+    }
+
+    /// Cancel a pending payment request. Payer only.
+    ///
+    /// Allows the payer to self-cancel a payment that is still in `Pending`
+    /// state before the merchant processes it.
+    ///
+    /// # Arguments
+    /// * `order_id` - The unique order identifier of the pending payment.
+    ///
+    /// # Returns
+    /// `Ok(())` on success.
+    ///
+    /// # Errors
+    /// * [`PaymentError::PaymentNotFound`] — no payment exists with `order_id`.
+    /// * [`PaymentError::AlreadyProcessed`] — payment status is not `Pending`.
+    pub fn cancel_pending_payment(env: Env, order_id: String) -> Result<(), PaymentError> {
+        let mut payment =
+            storage::get_payment(&env, &order_id).ok_or(PaymentError::PaymentNotFound)?;
+
+        payment.payer.require_auth();
+
+        if payment.status != PaymentStatus::Pending {
+            return Err(PaymentError::AlreadyProcessed);
+        }
+
+        payment.status = PaymentStatus::Cancelled;
+        storage::set_payment(&env, &payment);
+
+        env.events().publish(
+            ("lumenflow", "payment_cancelled_by_payer"),
+            PaymentCancelledByPayerEvent {
+                order_id,
+                payer: payment.payer,
+            },
+        );
         Ok(())
     }
 
