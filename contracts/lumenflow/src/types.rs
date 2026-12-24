@@ -29,6 +29,23 @@ pub struct Merchant {
     pub total_received: i128,
     /// Number of merchants that registered using this merchant's referral address.
     pub referral_count: u32,
+    /// Optional maximum payment amount this merchant will accept. `None` means
+    /// no limit is enforced (issue #1592).
+    pub max_payment_amount: Option<i128>,
+}
+
+/// Per-merchant profile settings that can be configured by the merchant.
+///
+/// `refund_window_secs` overrides the global refund window for this merchant
+/// when set. When `None`, the contract-wide default is used.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MerchantProfile {
+    /// The merchant this profile belongs to.
+    pub merchant: Address,
+    /// Merchant-specific refund window in seconds. When `None`, the global
+    /// default refund window applies.
+    pub refund_window_secs: Option<u64>,
 }
 
 /// Summary entry returned by `get_referral_stats`. Contains the referring
@@ -41,6 +58,113 @@ pub struct ReferralStats {
     pub referral_count: u32,
     /// Referral reward in basis points (e.g. 50 = 0.5 % fee reduction).
     pub reward_bps: u32,
+}
+
+// ── Merchant tiers ────────────────────────────────────────────────────────────
+
+/// Volume-based merchant tier. Assigned automatically from the merchant's
+/// rolling 30-day payment volume against the configured thresholds.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MerchantTier {
+    Standard,
+    Silver,
+    Gold,
+    Platinum,
+}
+
+/// Admin-configurable tier thresholds and fee reductions.
+///
+/// Each threshold is the minimum rolling 30-day volume (in stroops) required
+/// to reach that tier. `*_reduction_bps` is the percentage of the platform fee
+/// waived for merchants in that tier (e.g. 5000 = 50 % reduction).
+/// Defaults: Standard = full fee, Silver = 25 % reduction,
+/// Gold = 50 % reduction, Platinum = 100 % reduction (no fee).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MerchantTierConfig {
+    pub silver_threshold: i128,
+    pub gold_threshold: i128,
+    pub platinum_threshold: i128,
+    pub silver_reduction_bps: u32,
+    pub gold_reduction_bps: u32,
+    pub platinum_reduction_bps: u32,
+}
+
+/// Snapshot returned by `get_merchant_tier`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MerchantTierInfo {
+    /// The merchant's current tier.
+    pub tier: MerchantTier,
+    /// Rolling 30-day payment volume used to determine the tier.
+    pub rolling_volume: i128,
+    /// Effective platform fee in basis points after the tier reduction.
+    pub fee_bps: u32,
+    /// Volume required to reach the next tier, or `None` if already Platinum.
+    pub next_tier_threshold: Option<i128>,
+}
+
+/// Data payload for `lumenflow/merchant_tier_changed`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MerchantTierChangedEvent {
+    pub merchant: Address,
+    pub previous_tier: MerchantTier,
+    pub new_tier: MerchantTier,
+    pub rolling_volume: i128,
+}
+
+// ── Merchant limit notifications (issue #1649) ────────────────────────────────
+
+/// The configured limit that a merchant is approaching.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MerchantLimitKind {
+    /// The merchant's `max_payment_amount` limit.
+    PaymentAmount,
+    /// The merchant's rate limit quota.
+    RateLimit,
+}
+
+/// Data payload for `lumenflow/merchant_limit_approaching`.
+///
+/// Emitted when a merchant's usage of a configured limit reaches the
+/// notification threshold (80 % by default) so the merchant can adjust their
+/// integration or request a limit increase.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MerchantLimitApproachingEvent {
+    /// The merchant approaching the limit.
+    pub merchant: Address,
+    /// Which limit is being approached.
+    pub limit_kind: MerchantLimitKind,
+    /// Current usage against the limit.
+    pub current_usage: i128,
+    /// The configured limit value.
+    pub configured_limit: i128,
+    /// Threshold percentage at which the notification was triggered (e.g. 80).
+    pub threshold_percent: u32,
+}
+
+/// Per-merchant usage tracking for limit notifications.
+///
+/// Records the current usage against each configured limit along with
+/// deduplication flags so that a notification is only emitted once per
+/// threshold crossing.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MerchantLimitUsage {
+    /// The merchant this usage record belongs to.
+    pub merchant: Address,
+    /// Current usage against the `max_payment_amount` limit.
+    pub payment_amount_usage: i128,
+    /// Current usage against the rate limit quota.
+    pub rate_limit_usage: i128,
+    /// Whether the payment-amount threshold notification has already been sent.
+    pub payment_amount_notified: bool,
+    /// Whether the rate-limit threshold notification has already been sent.
+    pub rate_limit_notified: bool,
 }
 
 // ── Payment ───────────────────────────────────────────────────────────────────
@@ -56,6 +180,9 @@ pub enum PaymentStatus {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaymentOrder {
+    /// Unique order identifier. Must be non-empty and at most 64 bytes
+    /// (`MAX_ORDER_ID_LEN`); longer values are rejected with
+    /// `PaymentError::InvalidOrderId`.
     pub order_id: String,
     pub merchant_address: Address,
     pub payer: Address,
@@ -70,15 +197,19 @@ pub struct PaymentOrder {
     pub platform_fee: i128,
 }
 
+/// Public, unauthenticated read-only summary of a payment.
+///
+/// Returned by `get_payment_summary`, which is callable without payer or
+/// merchant auth so third-party explorers and dashboards can query it.
+/// Deliberately excludes sensitive fields such as the payer address.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaymentSummary {
     pub order_id: String,
-    pub merchant_address: Address,
+    pub merchant: Address,
     pub amount: i128,
-    pub token: Address,
     pub status: PaymentStatus,
-    pub paid_at: u64,
+    pub created_at: u64,
 }
 
 #[contracttype]
@@ -95,6 +226,9 @@ pub struct PaymentRequest {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BatchPaymentItem {
+    /// Unique order identifier. Must be non-empty and at most 64 bytes
+    /// (`MAX_ORDER_ID_LEN`); longer values are rejected with
+    /// `PaymentError::InvalidOrderId`.
     pub order_id: String,
     pub merchant_address: Address,
     pub token_address: Address,
@@ -219,14 +353,54 @@ pub struct PaymentPage {
 
 /// A pending commitment created by `commit_merchant_registration`.
 /// Stored until the merchant calls `reveal_merchant_registration`.
+///
+/// # Multisig flow usage
+///
+/// `MerchantCommitment` participates in the multisig payment flow as the
+/// commit-reveal anchor for merchant registration:
+///
+/// 1. **Construction** — the merchant builds a pre-image by concatenating the
+///    XDR-encoded `merchant_address` bytes, the UTF-8 `name` bytes, and a
+///    random `nonce` (all as `Bytes`), then hashes the result with SHA-256 to
+///    produce `commitment_hash`. Only the hash is submitted on-chain via
+///    `commit_merchant_registration`; the pre-image stays off-chain.
+/// 2. **Storage** — the contract persists this struct keyed by
+///    `merchant_address` until the merchant calls
+///    `reveal_merchant_registration`, at which point the stored commitment is
+///    read back and validated.
+/// 3. **Verification** — on reveal, the contract recomputes the SHA-256 hash
+///    of the supplied pre-image and compares it against `commitment_hash`.
+///    A mismatch aborts the reveal. The commitment is also checked against
+///    `committed_at_ledger` to ensure the reveal occurs within the allowed
+///    window, preventing stale commitments from being reused.
+///
+/// Multisig signers can therefore verify a merchant's registration by
+/// inspecting the on-chain commitment and independently recomputing the hash
+/// from the revealed pre-image.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MerchantCommitment {
     /// The address that submitted the commitment.
+    ///
+    /// This is the merchant's Stellar `Address` (XDR-encoded when hashed into
+    /// the commitment pre-image). It is also the storage key under which the
+    /// pending commitment is held, and the address that must authorize the
+    /// subsequent `reveal_merchant_registration` call in the multisig flow.
     pub merchant_address: Address,
     /// SHA-256 hash of the pre-image: `merchant_address_bytes ++ name_bytes ++ nonce_bytes`.
+    ///
+    /// Stored as raw `Bytes` (32 bytes, the SHA-256 digest). The pre-image is
+    /// never stored on-chain; it is supplied by the merchant at reveal time
+    /// and re-hashed to verify this commitment. Any mismatch between the
+    /// recomputed digest and this value causes the reveal to fail.
     pub commitment_hash: Bytes,
     /// Ledger sequence at which this commitment was submitted.
+    ///
+    /// Recorded as a `u32` ledger sequence number (not a Unix timestamp). Used
+    /// during verification to enforce the commit-reveal window: a reveal is
+    /// only accepted if the current ledger sequence is within the configured
+    /// expiry relative to this value, preventing stale or replayed commitments
+    /// from being revealed in the multisig flow.
     pub committed_at_ledger: u32,
 }
 
@@ -280,6 +454,23 @@ pub struct EscrowRecord {
     pub unlock_at: u64,
     pub status: EscrowStatus,
     pub created_at: u64,
+}
+
+/// Paginated result returned by `list_active_escrows`.
+///
+/// Contains only escrows whose status is `EscrowStatus::Locked`, sorted by
+/// `unlock_at` ascending (soonest expiring first).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PaginatedEscrows {
+    /// The escrows on the requested page.
+    pub escrows: Vec<EscrowRecord>,
+    /// The 1-based page number that was requested.
+    pub page: u32,
+    /// The maximum number of records per page that was requested.
+    pub limit: u32,
+    /// Total number of active (locked) escrows before pagination is applied.
+    pub total: u32,
 }
 
 /// Escrow state for conditional (condition-hash) holds.
@@ -354,6 +545,21 @@ pub struct EscrowCancelledEvent {
     pub amount: i128,
 }
 
+/// Data payload for `lumenflow/emergency_withdrawal`.
+///
+/// Emitted when an admin triggers an emergency withdrawal of stuck escrow
+/// funds to the governance treasury after the emergency lock period.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EmergencyWithdrawalEvent {
+    /// The escrow order_id from which funds were withdrawn.
+    pub escrow_id: String,
+    /// Amount transferred to the treasury in stroops.
+    pub amount: i128,
+    /// The treasury address that received the funds.
+    pub recipient: Address,
+}
+
 // ── Dispute ───────────────────────────────────────────────────────────────────
 
 /// Full lifecycle state machine for a dispute.
@@ -374,6 +580,33 @@ pub enum DisputeStatus {
     Resolved,
     /// Admin has escalated the dispute (e.g. to an external arbitration layer).
     Escalated,
+}
+
+impl DisputeStatus {
+    /// Returns `true` if a transition from `self` to `target` is allowed.
+    ///
+    /// The only legal transitions are:
+    ///
+    /// ```text
+    /// Open         → UnderReview
+    /// Open         → Escalated
+    /// UnderReview  → Escalated
+    /// UnderReview  → Resolved
+    /// Escalated    → Resolved
+    /// ```
+    ///
+    /// Every other source→target pair (including self-transitions and any
+    /// transition out of `Resolved`, which is terminal) returns `false`.
+    pub fn can_transition_to(&self, target: &DisputeStatus) -> bool {
+        matches!(
+            (self, target),
+            (DisputeStatus::Open, DisputeStatus::UnderReview)
+                | (DisputeStatus::Open, DisputeStatus::Escalated)
+                | (DisputeStatus::UnderReview, DisputeStatus::Escalated)
+                | (DisputeStatus::UnderReview, DisputeStatus::Resolved)
+                | (DisputeStatus::Escalated, DisputeStatus::Resolved)
+        )
+    }
 }
 
 /// Final outcome recorded when a dispute is resolved.
@@ -408,6 +641,85 @@ pub struct DisputeRecord {
     pub created_at: u64,
 }
 
+// ── Fee module ────────────────────────────────────────────────────────────────
+
+/// Protocol fee configuration.
+///
+/// The fee is expressed in basis points (1 bps = 0.01 %). A `bps` value of `0`
+/// disables the fee module entirely: no fee is deducted and no extra token
+/// transfer is performed during payment processing.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FeeConfig {
+    /// Address that receives the deducted protocol fee.
+    pub recipient: Address,
+    /// Fee in basis points. Must be ≤ 10_000 (100 %). `0` disables the module.
+    pub bps: u32,
+}
+
+// ── Split payments ────────────────────────────────────────────────────────────
+
+/// A single recipient in a `split_payment` distribution.
+///
+/// `amount` is the exact amount (in stroops) credited to `address`. The sum of
+/// all recipient amounts must equal the payment total after any platform fee
+/// has been deducted.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitRecipient {
+    pub address: Address,
+    pub amount: i128,
+}
+
+/// Data payload for `lumenflow/split_payment`.
+///
+/// Emitted once per `split_payment` call after every recipient transfer has
+/// succeeded. `total_amount` is the gross amount debited from the payer,
+/// `platform_fee` is the fee deducted before distribution, and `distributed`
+/// is the sum of the amounts actually sent to recipients.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitPaymentEvent {
+    pub order_id: String,
+    pub payer: Address,
+    pub token: Address,
+    /// Gross amount debited from the payer.
+    pub total_amount: i128,
+    /// Platform fee deducted before distribution (0 when the fee module is disabled).
+    pub platform_fee: i128,
+    /// Sum of the amounts distributed to recipients.
+    pub distributed: i128,
+    /// Number of recipients that received a transfer.
+    pub recipient_count: u32,
+    pub timestamp: u64,
+}
+
+// ── Cross-asset payments ──────────────────────────────────────────────────────
+
+/// Data payload for `lumenflow/cross_asset_payment`.
+///
+/// Emitted by `process_payment_cross_asset` after a DEX path payment has been
+/// executed. `exchange_rate` is the effective rate expressed in basis points
+/// scaled by 10_000 (i.e. `received_amount * 10_000 / send_amount`).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CrossAssetPaymentEvent {
+    pub order_id: String,
+    pub payer: Address,
+    pub merchant: Address,
+    /// Asset the payer sent.
+    pub send_asset: Address,
+    /// Asset the merchant received.
+    pub dest_asset: Address,
+    /// Amount of `send_asset` debited from the payer.
+    pub send_amount: i128,
+    /// Amount of `dest_asset` credited to the merchant.
+    pub received_amount: i128,
+    /// Effective exchange rate in basis points (received * 10_000 / sent).
+    pub exchange_rate: u32,
+    pub timestamp: u64,
+}
+
 // ── Suspicious Activity ───────────────────────────────────────────────────────
 
 #[contracttype]
@@ -426,6 +738,30 @@ pub enum SubscriptionStatus {
     Active,
     Cancelled,
     Completed,
+    /// A charge attempt failed (e.g. insufficient balance). The subscription
+    /// remains chargeable once the subscriber tops up their balance.
+    PastDue,
+    /// The merchant paused charging while a failed payment is being sorted out
+    /// with the payer. No cycle is charged until the subscription is resumed.
+    Suspended,
+}
+
+/// Merchant-configurable policy for handling mid-cycle subscription cancellations.
+///
+/// Set per-merchant via `set_proration_policy`. Applies whenever a subscriber
+/// cancels before their current billing cycle has elapsed.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProrationPolicy {
+    /// No refund is issued on cancellation. The subscriber retains access for
+    /// the remainder of the paid cycle (default).
+    NoRefund,
+    /// The unused portion of the current cycle is refunded immediately.
+    /// Refund amount = plan_amount × (remaining_secs / interval_secs).
+    Prorate,
+    /// A fixed grace period (in seconds) is offered after cancellation.
+    /// No refund is issued, but no further charges occur during the grace window.
+    GracePeriod(u64),
 }
 
 #[contracttype]
@@ -451,7 +787,23 @@ pub struct Subscription {
     /// Timestamp the interval is measured from: subscribe time until the first
     /// charge, then the time of the most recent charge.
     pub last_charged_at: u64,
+    /// Timestamp at/after which the next charge is permitted. Advanced by the
+    /// plan interval on every successful charge.
+    pub next_due_at: u64,
     pub created_at: u64,
+}
+
+/// Data payload for `lumenflow/subscription_charged`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubscriptionChargedEvent {
+    pub subscription_id: String,
+    pub merchant: Address,
+    pub subscriber: Address,
+    pub amount: i128,
+    pub token: Address,
+    pub charged_at: u64,
+    pub next_due_at: u64,
 }
 
 // ── Event payload types ───────────────────────────────────────────────────────
@@ -555,6 +907,59 @@ pub struct PaymentStatusUpdatedEvent {
     pub original_amount: i128,
 }
 
+// ── Diagnostic event payloads (issue #1589) ───────────────────────────────────
+//
+// These events are emitted on performance-critical paths so that off-chain
+// monitoring (see `lumenflow_exporter.py`) can track contract execution
+// metrics. Each payload carries a `ledger_sequence_delta` — the difference
+// between the ledger sequence at which the operation was observed and the
+// ledger sequence at which it was initiated — which serves as a
+// duration-equivalent measure of execution latency.
+
+/// Topic symbol for the payment-processed diagnostic event.
+pub const TOPIC_PAYMENT_PROCESSED_DIAGNOSTIC: &str = "payment_processed_diagnostic";
+/// Topic symbol for the refund-issued diagnostic event.
+pub const TOPIC_REFUND_ISSUED_DIAGNOSTIC: &str = "refund_issued_diagnostic";
+/// Topic symbol for the batch-payment-completed diagnostic event.
+pub const TOPIC_BATCH_PAYMENT_COMPLETED_DIAGNOSTIC: &str = "batch_payment_completed_diagnostic";
+
+/// Data payload for `lumenflow/payment_processed_diagnostic`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PaymentProcessedDiagnostic {
+    pub order_id: String,
+    pub merchant: Address,
+    pub token: Address,
+    pub amount: i128,
+    /// Ledger sequence delta (duration-equivalent) for this operation.
+    pub ledger_sequence_delta: u32,
+}
+
+/// Data payload for `lumenflow/refund_issued_diagnostic`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RefundIssuedDiagnostic {
+    pub refund_id: String,
+    pub order_id: String,
+    pub merchant: Address,
+    pub token: Address,
+    pub amount: i128,
+    /// Ledger sequence delta (duration-equivalent) for this operation.
+    pub ledger_sequence_delta: u32,
+}
+
+/// Data payload for `lumenflow/batch_payment_completed_diagnostic`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BatchPaymentCompletedDiagnostic {
+    /// Number of payments successfully processed in the batch.
+    pub batch_size: u32,
+    /// Aggregate amount processed across the batch.
+    pub total_amount: i128,
+    /// Ledger sequence delta (duration-equivalent) for the whole batch.
+    pub ledger_sequence_delta: u32,
+}
+
 // ── Admin Audit Log ───────────────────────────────────────────────────────────
 
 /// The type of admin action recorded in the audit log.
@@ -573,6 +978,7 @@ pub enum AdminActionType {
     SetMultisigExpiryDuration,
     SetRefundWindow,
     SetMinRefundAmount,
+    SetMerchantRefundWindow,
     DeactivateMerchant,
     ReactivateMerchant,
     VerifyMerchant,
@@ -582,6 +988,9 @@ pub enum AdminActionType {
     SetPauseGuardians,
     UpgradeContract,
     ConfirmMerchantDataDeletion,
+    EmergencyWithdraw,
+    SuspendMerchant,
+    UnsuspendMerchant,
     Other,
 }
 

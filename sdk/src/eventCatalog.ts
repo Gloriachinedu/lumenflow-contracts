@@ -89,6 +89,13 @@ export const EVENT_CATALOG: readonly CatalogEntry[] = [
   entry('merchant_unverified', false, [['merchant_address', 'address']]),
   entry('merchant_deactivated', false, [['merchant_address', 'address']]),
   entry('merchant_reactivated', false, [['merchant_address', 'address']]),
+  // ── Merchant Suspension (Issue #1591) ────────────────────────────────────
+  entry('merchant_suspended', true, [
+    ['merchant', 'address'],
+    ['reason', 'symbol'],
+    ['timestamp', 'u64'],
+    ['admin', 'address'],
+  ]),
   entry('payment_archived', false, [['order_id', 'string']]),
   entry('payment_request_paid', false, [['request_id', 'string']]),
   entry('subscription_created', false, [
@@ -126,6 +133,22 @@ export const EVENT_CATALOG: readonly CatalogEntry[] = [
     ['escrow_id', 'string'],
     ['payer', 'address'],
     ['amount', 'i128'],
+  ]),
+  // ── Escrow Expiry Warning (Issue #1623) ───────────────────────────────────
+  entry('escrow_expiry_warning', false, [
+    ['escrow_id', 'string'],
+    ['payer', 'address'],
+    ['merchant', 'address'],
+    ['unlock_at', 'u64'],
+    ['lead_time', 'u64'],
+  ]),
+  // ── Merchant Limit Approaching (Issue #1649) ──────────────────────────────
+  entry('merchant_limit_approaching', true, [
+    ['merchant', 'address'],
+    ['limit_kind', 'symbol'],
+    ['current_usage', 'i128'],
+    ['configured_limit', 'i128'],
+    ['threshold_percentage', 'u32'],
   ]),
 ] as const;
 

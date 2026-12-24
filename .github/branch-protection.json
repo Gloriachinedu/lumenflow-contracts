@@ -8,7 +8,12 @@
       "Lint",
       "Test",
       "Auth Tests",
-      "Build WASM"
+      "Build WASM",
+      "CI",
+      "Coverage",
+      "Security Scan",
+      "OpenAPI Validation",
+      "Scorecard"
     ]
   },
   "enforce_admins": true,

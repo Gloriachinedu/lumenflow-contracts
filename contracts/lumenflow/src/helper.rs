@@ -60,6 +60,17 @@ pub fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// Compute the number of ledgers elapsed since `start_ledger`.
+///
+/// Used as a duration proxy in diagnostic events: Soroban contracts cannot
+/// observe wall-clock time, so the ledger sequence delta is the canonical
+/// measure of how long an operation took. Saturating subtraction guarantees
+/// a non-negative result even if `start_ledger` is in the future (e.g. a
+/// caller-supplied value).
+pub fn ledger_sequence_delta(env: &Env, start_ledger: u32) -> u32 {
+    env.ledger().sequence().saturating_sub(start_ledger)
+}
+
 pub const MAX_PAGE_LIMIT: u32 = 100;
 pub const REFUND_WINDOW_SECS: u64 = 30 * 24 * 3600; // 30 days
 pub const MULTISIG_EXPIRY_SECS: u64 = 7 * 24 * 3600; // 7 days
@@ -318,6 +329,58 @@ pub fn require_valid_memo(memo: &String) -> Result<(), PaymentError> {
     } else {
         Ok(())
     }
+}
+
+// ── Merchant name normalization (Issue #1732) ─────────────────────────────────
+
+/// Normalize a merchant name for secondary-index lookups.
+///
+/// The normalized form is the name with leading/trailing ASCII whitespace
+/// trimmed and all ASCII uppercase letters converted to lowercase.  Both the
+/// index writer (`register_merchant` / name changes) and the reader
+/// (`get_merchant_by_name`) must go through this helper so lookups are
+/// consistent.
+pub fn normalize_merchant_name(env: &Env, name: &String) -> String {
+    let raw = name.to_string();
+    let trimmed = raw.trim();
+    let mut out = std::string::String::with_capacity(trimmed.len());
+    for ch in trimmed.chars() {
+        out.push(ch.to_ascii_lowercase());
+    }
+    String::from_str(env, &out)
+}
+
+// ── Split payment validation (Issue #1712) ────────────────────────────────────
+
+/// Validate a list of split-payment recipients against the payment total.
+///
+/// Rules:
+///   - The recipient list must be non-empty.
+///   - Every recipient amount must be strictly positive.
+///   - The sum of all recipient amounts must equal `total` exactly.
+///
+/// Returns [`PaymentError::InvalidInput`] for an empty list or a sum mismatch,
+/// and [`PaymentError::InvalidAmount`] for a non-positive recipient amount.
+pub fn validate_split_recipients(
+    recipients: &Vec<(Address, i128)>,
+    total: i128,
+) -> Result<(), PaymentError> {
+    if recipients.is_empty() {
+        return Err(PaymentError::InvalidInput);
+    }
+    let mut sum: i128 = 0;
+    for (_, amount) in recipients.iter() {
+        if amount <= 0 {
+            return Err(PaymentError::InvalidAmount);
+        }
+        sum = sum
+            .checked_add(amount)
+            .ok_or(PaymentError::InvalidAmount)?;
+    }
+    if sum != total {
+        return Err(PaymentError::InvalidInput);
+    }
+    Ok(())
 }
 
 // ── Regression tests — Issue #1098 timing-safe comparison audit ───────────────

@@ -1,5 +1,7 @@
   import { CONTRACT_ID, RPC_URL, formatAmount, formatDate, renderModeBanner, formatTokenAmount, convertToXlm, getTokenMetadata, copyButtonHtml, initCopyButtons } from './lumenflow-shared.js';
   import { validateOrderId } from './validation.js';
+  import { receiptCache } from './receipt-cache.js';
+  import QRCode from 'https://cdn.jsdelivr.net/npm/qrcode@1.5.3/+esm';
 
   // ── Routing ────────────────────────────────────────────────────────────────
   // Supports both:
@@ -73,11 +75,111 @@
   // ── Status badge (local to receipt page) ──────────────────────────────────
   function statusBadge(status) {
     const map = {
+      Pending:           { label: '⏳ Pending',           cls: 'badge-pending'   },
       Completed:         { label: '✔ Completed',          cls: 'badge-completed' },
+      Failed:            { label: '✗ Failed',             cls: 'badge-failed'    },
       PartiallyRefunded: { label: '↩ Partially Refunded', cls: 'badge-partial'   },
       FullyRefunded:     { label: '↩ Fully Refunded',     cls: 'badge-refunded'  },
     };
     return map[status] || { label: status || 'Unknown', cls: 'badge-unknown' };
+  }
+
+  // ── Live status polling ────────────────────────────────────────────────────
+  const POLL_INTERVAL_MS = 5000;
+  const TERMINAL_STATUSES = new Set(['Completed', 'Failed']);
+
+  const pollState = {
+    orderId: null,
+    status: null,
+    timerId: null,
+    active: false,
+    visibilityHandler: null,
+  };
+
+  function announceStatus(status) {
+    const announcer = document.getElementById('status-announcer');
+    if (announcer) announcer.textContent = `Payment status updated to ${status}`;
+  }
+
+  function applyStatusUpdate(status) {
+    const { label, cls } = statusBadge(status);
+    const badge = document.getElementById('status-badge');
+    if (badge) {
+      badge.textContent = label;
+      badge.className = 'badge ' + cls;
+    }
+    announceStatus(status);
+  }
+
+  function stopPolling() {
+    if (pollState.timerId !== null) {
+      clearTimeout(pollState.timerId);
+      pollState.timerId = null;
+    }
+    pollState.active = false;
+  }
+
+  function teardownPolling() {
+    stopPolling();
+    if (pollState.visibilityHandler) {
+      document.removeEventListener('visibilitychange', pollState.visibilityHandler);
+      pollState.visibilityHandler = null;
+    }
+    pollState.orderId = null;
+  }
+
+  async function pollOnce() {
+    if (!pollState.active || !pollState.orderId) return;
+    if (document.hidden) return;
+
+    const orderId = pollState.orderId;
+    let fresh = null;
+    try {
+      fresh = await fetchPayment(orderId);
+    } catch {
+      fresh = null;
+    }
+
+    // Bail out if polling was stopped while the request was in flight.
+    if (!pollState.active || pollState.orderId !== orderId) return;
+
+    const newStatus = fresh && fresh.payment ? fresh.payment.status : null;
+    if (newStatus && newStatus !== pollState.status) {
+      pollState.status = newStatus;
+      applyStatusUpdate(newStatus);
+    }
+
+    if (newStatus && TERMINAL_STATUSES.has(newStatus)) {
+      stopPolling();
+      return;
+    }
+
+    if (pollState.active && !document.hidden) {
+      pollState.timerId = setTimeout(pollOnce, POLL_INTERVAL_MS);
+    }
+  }
+
+  function startPolling(orderId) {
+    teardownPolling();
+    pollState.orderId = orderId;
+    pollState.status = 'Pending';
+    pollState.active = true;
+
+    pollState.visibilityHandler = () => {
+      if (document.hidden) {
+        stopPolling();
+      } else if (pollState.active && pollState.orderId) {
+        stopPolling();
+        pollState.active = true;
+        pollOnce();
+      }
+    };
+    document.addEventListener('visibilitychange', pollState.visibilityHandler);
+
+    window.addEventListener('pagehide', teardownPolling, { once: true });
+    window.addEventListener('unload', teardownPolling, { once: true });
+
+    pollState.timerId = setTimeout(pollOnce, POLL_INTERVAL_MS);
   }
 
   async function fetchPayment(orderId) {
@@ -162,9 +264,79 @@
     };
   }
 
+  // ── Verification QR code ───────────────────────────────────────────────────
+
+  function buildVerificationUrl(orderId) {
+    return `https://lumenflow.app/receipt?order_id=${encodeURIComponent(orderId)}`;
+  }
+
+  /**
+   * Renders a client-side QR code encoding the verification URL into the
+   * receipt's QR container, sets accessible alt text, and wires the PNG
+   * download button. Works for both demo and live-contract render paths.
+   */
+  async function renderVerificationQr(orderId) {
+    const container = document.getElementById('qr-code-container');
+    if (!container) return;
+
+    const url = buildVerificationUrl(orderId);
+    container.innerHTML = '';
+
+    const canvas = document.createElement('canvas');
+    canvas.className = 'qr-canvas';
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', url);
+    container.appendChild(canvas);
+
+    try {
+      await QRCode.toCanvas(canvas, url, { width: 200, margin: 1 });
+    } catch {
+      // Fallback: render as an <img> with alt text so the URL is still exposed.
+      const img = document.createElement('img');
+      img.className = 'qr-canvas';
+      img.alt = url;
+      img.src = await QRCode.toDataURL(url, { width: 200, margin: 1 });
+      container.innerHTML = '';
+      container.appendChild(img);
+    }
+
+    const downloadBtn = document.getElementById('qr-download-btn');
+    if (downloadBtn) {
+      downloadBtn.onclick = () => {
+        const source = container.querySelector('canvas') || container.querySelector('img');
+        if (!source) return;
+        const filename = `lumenflow-receipt-${orderId}.png`;
+        const triggerDownload = (href) => {
+          const a = document.createElement('a');
+          a.href = href;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        };
+
+        if (source.tagName === 'CANVAS') {
+          if (typeof source.toBlob === 'function') {
+            source.toBlob((blob) => {
+              if (!blob) return;
+              const objectUrl = URL.createObjectURL(blob);
+              triggerDownload(objectUrl);
+              setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+            }, 'image/png');
+          } else {
+            triggerDownload(source.toDataURL('image/png'));
+          }
+        } else {
+          triggerDownload(source.src);
+        }
+      };
+    }
+  }
+
   // ── Render ─────────────────────────────────────────────────────────────────
 
   function renderReceipt({ payment, merchant, refunds }) {
+    renderVerificationQr(payment.order_id);
     const orderIdEl = document.getElementById('field-order-id');
     orderIdEl.innerHTML = `<code>${escapeHtml(payment.order_id)}</code>${copyButtonHtml(payment.order_id, 'Copy order ID')}`;
 
@@ -212,34 +384,83 @@
       const list = document.getElementById('refunds-list');
       refunds.forEach(r => {
         const needsHelp = r.status === 'Pending' || r.status === 'Rejected';
-        const disputeHtml = r.dispute_reason
-          ? `<div class="dispute-section">
-               <strong>⚠ Dispute Note</strong>
-               ${escapeHtml(r.dispute_reason)}
-             </div>`
-          : '';
-        const helpHtml = needsHelp
-          ? `<a class="help-link" href="mailto:support@lumenflow.io?subject=Refund%20query">Need help? Contact support →</a>`
-          : '';
 
         const item = document.createElement('div');
         item.className = 'refund-item';
-        item.innerHTML = `
-          <div class="refund-row">
-            <span>
-              <em class="refund-status-icon">${refundStatusIcon(r.status)}</em>
-              <strong>${escapeHtml(refundStatusLabel(r.status))}</strong>
-              ${r.dispute_reason ? '<span class="dispute-badge">⚠ Disputed</span>' : ''}
-            </span>
-            <span><strong>${formatTokenAmount(r.amount, payment.token)}</strong></span>
-          </div>
-          <div class="refund-row" style="font-size:0.8rem;color:#666;">
-            <span><strong>Reason:</strong> ${escapeHtml(r.reason || '—')}</span>
-            <span>${formatDate(r.created_at)}</span>
-          </div>
-          ${disputeHtml}
-          ${buildRefundTimeline(r)}
-          ${helpHtml}`;
+
+        // Row 1 — status + amount (all untrusted values via textContent)
+        const row1 = document.createElement('div');
+        row1.className = 'refund-row';
+
+        const statusSpan = document.createElement('span');
+        const statusIcon = document.createElement('em');
+        statusIcon.className = 'refund-status-icon';
+        statusIcon.textContent = refundStatusIcon(r.status);
+        const statusStrong = document.createElement('strong');
+        statusStrong.textContent = refundStatusLabel(r.status);
+        statusSpan.appendChild(statusIcon);
+        statusSpan.appendChild(statusStrong);
+        if (r.dispute_reason) {
+          const disputeBadge = document.createElement('span');
+          disputeBadge.className = 'dispute-badge';
+          disputeBadge.textContent = '⚠ Disputed';
+          statusSpan.appendChild(disputeBadge);
+        }
+
+        const amountSpan = document.createElement('span');
+        const amountStrong = document.createElement('strong');
+        amountStrong.textContent = formatTokenAmount(r.amount, payment.token);
+        amountSpan.appendChild(amountStrong);
+
+        row1.appendChild(statusSpan);
+        row1.appendChild(amountSpan);
+
+        // Row 2 — reason + date
+        const row2 = document.createElement('div');
+        row2.className = 'refund-row';
+        row2.style.fontSize = '0.8rem';
+        row2.style.color = '#666';
+
+        const reasonSpan = document.createElement('span');
+        const reasonLabel = document.createElement('strong');
+        reasonLabel.textContent = 'Reason:';
+        reasonSpan.appendChild(reasonLabel);
+        reasonSpan.appendChild(document.createTextNode(' ' + (r.reason || '—')));
+
+        const dateSpan = document.createElement('span');
+        dateSpan.textContent = formatDate(r.created_at);
+
+        row2.appendChild(reasonSpan);
+        row2.appendChild(dateSpan);
+
+        item.appendChild(row1);
+        item.appendChild(row2);
+
+        // Dispute note (reason escaped via textContent)
+        if (r.dispute_reason) {
+          const disputeSection = document.createElement('div');
+          disputeSection.className = 'dispute-section';
+          const disputeTitle = document.createElement('strong');
+          disputeTitle.textContent = '⚠ Dispute Note';
+          disputeSection.appendChild(disputeTitle);
+          disputeSection.appendChild(document.createTextNode(' ' + r.dispute_reason));
+          item.appendChild(disputeSection);
+        }
+
+        // Timeline (built from trusted, formatted dates only)
+        const timelineWrap = document.createElement('div');
+        timelineWrap.innerHTML = buildRefundTimeline(r);
+        item.appendChild(timelineWrap);
+
+        // Help link (static markup)
+        if (needsHelp) {
+          const helpLink = document.createElement('a');
+          helpLink.className = 'help-link';
+          helpLink.href = 'mailto:support@lumenflow.io?subject=Refund%20query';
+          helpLink.textContent = 'Need help? Contact support →';
+          item.appendChild(helpLink);
+        }
+
         list.appendChild(item);
       });
       document.getElementById('refunds-section').style.display = 'block';
@@ -334,14 +555,52 @@
     document.title = `Receipt ${orderId} – LumenFlow`;
     document.getElementById('loading').style.display = 'block';
 
-    const data = await fetchPayment(orderId);
+    // Invalidate cached receipts whenever a refund is processed for this order.
+    if (typeof receiptCache.initRefundInvalidation === 'function') {
+      receiptCache.initRefundInvalidation();
+    } else if (typeof receiptCache.subscribeToRefunds === 'function') {
+      receiptCache.subscribeToRefunds();
+    }
+
+    const refreshingEl = document.getElementById('refreshing-indicator');
+    const showRefreshing = () => { if (refreshingEl) refreshingEl.style.display = 'inline'; };
+    const hideRefreshing = () => { if (refreshingEl) refreshingEl.style.display = 'none'; };
+
+    let data;
+    try {
+      const entry = await receiptCache.getWithRevalidate(
+        orderId,
+        () => fetchPayment(orderId),
+        {
+          onRevalidated: (fresh) => {
+            hideRefreshing();
+            if (fresh) renderReceipt(fresh);
+          },
+        }
+      );
+
+      // Support both a bare value and a { data, stale } cache entry shape.
+      if (entry && typeof entry === 'object' && 'data' in entry) {
+        data = entry.data;
+        if (entry.stale) showRefreshing();
+      } else {
+        data = entry;
+      }
+    } catch (err) {
+      hideRefreshing();
+      data = null;
+    }
 
     document.getElementById('loading').style.display = 'none';
 
     if (!data) {
+      hideRefreshing();
       document.getElementById('missing-id').textContent = orderId;
       document.getElementById('not-found').style.display = 'block';
     } else {
       renderReceipt(data);
+      if (data.payment && data.payment.status === 'Pending') {
+        startPolling(orderId);
+      }
     }
   })();

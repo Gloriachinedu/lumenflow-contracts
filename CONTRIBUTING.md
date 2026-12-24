@@ -78,9 +78,14 @@ cargo build --target wasm32-unknown-unknown --release --package lumenflow
 # Full lint + test + coverage pipeline
 ./scripts/test.sh
 
+# Run contract benchmarks
+cargo bench --manifest-path contracts/lumenflow/Cargo.toml
+
 # Start a local Stellar node and deploy
 SOURCE_ACCOUNT=<secret-key> ./scripts/local_up.sh
 ```
+
+> **Benchmarks:** See [docs/benchmarking.md](docs/benchmarking.md) for step-by-step instructions on running benchmarks locally, interpreting Soroban CPU-instruction and memory-byte budgets, reading and updating `contracts/lumenflow/benches/baseline.json`, and triggering the CI benchmark job manually.
 
 ---
 
@@ -98,15 +103,34 @@ SOURCE_ACCOUNT=<secret-key> ./scripts/local_up.sh
 
 Every pull request is automatically labeled by the CI workflow (`.github/workflows/pr-size-label.yml`) based on the total number of lines changed (additions + deletions):
 
-| Label    | Lines changed | Description                              |
-|----------|---------------|------------------------------------------|
-| `size/XS` | < 50          | Extra-small — trivial fix or tiny change |
-| `size/S`  | 50 – 200      | Small — focused, easy to review          |
-| `size/M`  | 200 – 500     | Medium — moderate scope                  |
-| `size/L`  | 500 – 1000    | Large — consider splitting if possible   |
-| `size/XL` | > 1000        | Extra-large — please split into smaller PRs |
+| Label     | Lines changed | Description                                        |
+|-----------|---------------|----------------------------------------------------|
+| `size/XS` | < 50          | Extra-small — trivial fix or tiny change           |
+| `size/S`  | 50 – 200      | Small — focused, easy to review                    |
+| `size/M`  | 200 – 500     | Medium — moderate scope                            |
+| `size/L`  | 500 – 800     | Large — consider splitting if possible             |
+| `size/XL` | > 800         | Extra-large — split requested, may be blocked      |
 
 Aim for `size/XS` or `size/S` whenever possible. Large PRs are harder to review thoroughly and more likely to introduce bugs. If your PR is labeled `size/L` or `size/XL`, consider breaking it into smaller, independent PRs — one per logical concern.
+
+#### Size enforcement
+
+The size label is not just informational — it gates review:
+
+- **Over 800 changed lines** — the PR is labeled `size/XL` and a bot posts a comment asking you to split the change into smaller, independent PRs.
+- **Over 1500 changed lines** — the PR is **blocked** until it receives review approval from **two maintainers**. Splitting the PR is strongly preferred over requesting the extra review.
+
+#### Exclusions
+
+Auto-generated files are **not** counted toward the line total, so regenerating a lockfile will not inflate your PR's size label. Excluded files include:
+
+- `Cargo.lock`
+- `package-lock.json`
+- `yarn.lock`
+- `pnpm-lock.yaml`
+- Other lockfiles and generated artifacts (e.g. `*.lock`, `bun.lockb`)
+
+If you believe a generated file is being counted incorrectly, open an issue against the DevOps team.
 
 ---
 
@@ -116,6 +140,54 @@ We pin the Rust toolchain to a specific stable version in `rust-toolchain.toml` 
 1. Update `channel` in `rust-toolchain.toml`.
 2. Update the `toolchain` version and the `Verify toolchain version` step in `.github/workflows/ci.yml`.
 3. Update this document if the recommended setup changes.
+
+### Node.js Compatibility Matrix
+
+The SDK and repository scripts are tested against the active Node.js LTS releases. The
+currently supported versions are **Node.js 18, 20, and 22**, and CI runs both the SDK
+test suite and the script checks on every one of them:
+
+| Node.js LTS | SDK tests (`sdk/`) | Script checks (`check:i18n`, `check:roadmap`) |
+|-------------|--------------------|-----------------------------------------------|
+| 18          | ✅                 | ✅                                            |
+| 20          | ✅                 | ✅                                            |
+| 22          | ✅                 | ✅                                            |
+
+The matrix is defined in `.github/workflows/compat-matrix.yml`:
+
+- the `sdk-matrix` job runs `npm ci && npm run build && npm test` in `sdk/` for each
+  Node.js version in the matrix;
+- the script jobs run `npm ci && npm run check:i18n && npm run check:roadmap` at the
+  repository root for each Node.js version in the matrix.
+
+#### Updating the matrix for a new Node.js LTS
+
+When a new Node.js LTS release becomes active (and the oldest supported version reaches
+end-of-life), update the matrix in the same PR:
+
+1. Add the new LTS version to the `node-version` lists in `.github/workflows/compat-matrix.yml`
+   (both the `sdk-matrix` job and the script jobs).
+2. Drop the oldest EOL version from those lists.
+3. Update the version comments/notes in the workflow file and in the table above.
+4. Verify `sdk/package.json` (`engines` and `devDependencies`) is compatible with the new
+   version, and confirm the scripts in `scripts/` (`check-i18n-locales.mjs`,
+   `check-roadmap-tracking.mjs`) run cleanly on it.
+5. Open a `ci:` PR referencing the relevant issue (e.g. `ci: add Node.js 24 to compat matrix`).
+
+#### Running the checks locally
+
+Run the same checks CI runs, using the Node.js version you want to verify:
+
+```bash
+# Script checks (repository root)
+npm ci && npm run check:i18n && npm run check:roadmap
+
+# SDK tests
+cd sdk && npm ci && npm run build && npm test
+```
+
+Use a version manager such as `nvm` (`nvm use 18`, `nvm use 20`, `nvm use 22`) to repeat
+the checks across all supported LTS versions.
 
 ### GitHub Actions Pinning Policy
 
@@ -131,10 +203,31 @@ All `uses:` entries in workflow files **must** reference a full commit SHA, not 
 
 This prevents supply-chain attacks where a tag is silently moved to malicious code.
 
+#### CI enforcement
+
+Every pull request runs a dedicated CI step that scans all files under
+`.github/workflows/` and fails if any `uses:` entry references a mutable tag,
+branch, or `@latest`. **PRs that introduce or leave a mutable action reference
+will fail CI and cannot be merged.** The check is implemented by the custom
+linter at `scripts/check_action_pins.sh`, which is also runnable locally:
+
+```bash
+./scripts/check_action_pins.sh
+```
+
+The linter exits non-zero and prints the offending file, line number, and
+reference for each violation. Run it before pushing to catch problems early.
+
+#### Updating a pinned action
+
 To update a pinned action:
 1. Find the new commit SHA for the desired release on the action's GitHub releases page.
-2. Replace the SHA in the workflow file and update the version comment.
-3. Dependabot is configured to open PRs for these updates automatically (weekly).
+2. Replace the SHA in the workflow file and update the version comment (e.g. `# v4.1.7`).
+3. Run `./scripts/check_action_pins.sh` to confirm the pin is valid.
+4. Dependabot is configured to open PRs for these updates automatically (weekly).
+
+> **Note:** Dependabot PRs also go through the SHA-pinning check, so a
+> Dependabot bump that reintroduces a tag reference will be blocked until fixed.
 
 ### Container Image Scanning
 
@@ -152,6 +245,37 @@ To suppress a false-positive finding, add a `.trivyignore` file at the
 repository root with the CVE IDs to skip, one per line, and include a comment
 explaining why the finding is not applicable.
 
+## Secret Handling and Test Keys
+
+**Never commit real private keys, seed phrases, or mnemonics to this repository.**
+This applies to source files, test fixtures, documentation, CI configuration, and
+commit messages alike. Any key that has ever been pushed to a public branch must
+be treated as compromised and rotated immediately.
+
+### Test keys
+
+- Generate all test keypairs with `scripts/generate_smoke_keypair.sh`. The script
+  produces a fresh keypair for each environment (local, CI, testnet) — do not
+  reuse keys across environments or copy them between machines.
+- Documentation and examples must use obviously fake placeholders such as
+  `S_EXAMPLE...` (secret) and `G_EXAMPLE...` (public). Never paste a working key
+  into a doc, README, or code comment.
+- Previously published testnet keys used in older docs and fixtures are
+  **deprecated and unfunded**. They must not be reused; if you find one, replace
+  it with a placeholder and note the deprecation in your PR.
+
+### Enforcement
+
+The `pre-commit` hook runs [gitleaks](https://github.com/gitleaks/gitleaks) with
+`.gitleaks.toml` and blocks commits containing detected secrets. Install it with
+`./scripts/install_hooks.sh`. For emergencies only, `SKIP_SECRET_SCAN=1 git commit ...`
+skips the scan and prints a warning — use it solely to work around a broken hook
+configuration, never to bypass a real finding.
+
+If you believe a real key was committed, do not just delete it in a follow-up
+commit: rotate the key, report it per [SECURITY.md](SECURITY.md), and coordinate
+with maintainers to purge it from history.
+
 ## Development Setup
 
 ### Secret Scanning Hook
@@ -165,6 +289,53 @@ Install gitleaks, then enable the repository's pre-commit scan:
 The hook scans the repository with `.gitleaks.toml` before each commit. Add
 reviewed false-positive exceptions to that configuration. For emergencies only,
 `SKIP_SECRET_SCAN=1 git commit ...` skips the scan and prints a warning.
+
+### Credential Hygiene
+
+Never commit real credentials — private keys, API tokens, webhook secrets,
+seed phrases, or `.env` files — to the repository. Even if a secret is removed in
+a later commit, it remains in the git history and must be treated as compromised.
+
+- Keep secrets in environment variables or a local `.env` file (git-ignored),
+  never in source files, fixtures, or documentation examples.
+- Use obviously fake placeholder values in tests and docs (e.g.
+  `S...EXAMPLE...`), and add reviewed exceptions to `.gitleaks.toml` or
+  `.gitleaksignore` when a fixture trips the scanner.
+- GitHub Secret Scanning is enabled on the repository and alerts maintainers
+  when a known credential pattern is pushed. CI also runs gitleaks on every PR
+  diff, so a leaked secret blocks the merge.
+- If you accidentally commit a secret: **rotate/revoke it immediately**, then
+  notify a maintainer so the history can be cleaned up. Removing the commit is
+  not sufficient — assume the value is public.
+
+### Subresource Integrity (SRI) for CDN Resources
+
+All `<script src="...">` and `<link rel="stylesheet">` tags that load from an
+external origin **must** include `integrity` and `crossorigin="anonymous"`
+attributes. A CI step verifies this on every PR.
+
+```html
+<script
+  src="https://cdn.example.com/lib.min.js"
+  integrity="sha384-<base64-hash>"
+  crossorigin="anonymous"></script>
+```
+
+**When upgrading a CDN dependency**, regenerate the hashes:
+
+```bash
+# Generate an SRI hash for a single file
+openssl dgst -sha384 -binary lib.min.js | openssl base64 -A
+# or, for a remote URL
+curl -s https://cdn.example.com/lib.min.js \
+  | openssl dgst -sha384 -binary \
+  | openssl base64 -A
+```
+
+Prefix the output with `sha384-` and paste it into the `integrity` attribute.
+Commit the updated HTML together with the version bump, and confirm the CI
+integrity check passes. Never disable or weaken the check to work around a
+mismatch — a failing hash means the served file differs from what you reviewed.
 
 ```bash
 # Install Rust stable + WASM target
@@ -306,7 +477,32 @@ We aim to make LumenFlow accessible to a global audience, particularly the Latin
 
 When adding a new translation, please follow the naming convention `README.[lang].md` and add a link in the language selector at the top of the main `README.md`.
 
+#### Frontend UI Locales
+
+The frontend UI supports exactly three locales:
+
+| Locale | File |
+|--------|------|
+| English (base) | `frontend/locales/en.json` |
+| Spanish | `frontend/locales/es.json` |
+| Portuguese | `frontend/locales/pt.json` |
+
+**Every new translation key must be added to all three locale files in the same pull request.** English (`en.json`) is the base locale: any key present there must also exist in `es.json` and `pt.json`. Missing translations silently fall back to the English key string, which breaks the non-English UIs.
+
+Key parity is enforced by:
+
+```bash
+node scripts/check-i18n-locales.mjs
+```
+
+The script reports every key that is missing per locale, and CI fails if any locale is missing keys present in the base English locale. Run it locally before opening a PR:
+
+```bash
+node scripts/check-i18n-locales.mjs
+```
+
 ### Code Style
+=======
 
 - Follow standard Rust idioms (`rustfmt` enforced in CI).
 - No `unwrap()` in contract code — use `?` with typed errors.
@@ -375,7 +571,15 @@ Commit any updated snapshot files with your change.
 
 All commit messages **must** follow the [Conventional Commits](https://www.conventionalcommits.org/) specification.
 This is enforced by the `commit-msg` git hook installed via `scripts/install_hooks.sh`.
+Because pull requests are squash-merged, the **PR title** becomes the commit message on `main`, so the
+`PR Title Lint` workflow applies the same rules to it (`.commitlintrc.json` drives both checks).
 The changelog is generated automatically from these messages on every release.
+
+**Pull request titles must also follow the same Conventional Commits format.** CI runs
+[commitlint](https://commitlint.js.org/) against every PR title, so a non-conforming title
+fails the `commitlint` check and blocks the merge. Because PRs are typically squash-merged,
+the PR title becomes the commit message on `main` — which is what feeds the automated
+`CHANGELOG.md` generation.
 
 #### Format
 
@@ -463,11 +667,37 @@ The `commit-msg` hook (installed by `scripts/install_hooks.sh`) rejects any comm
 header does not match the pattern above **before** the commit is recorded locally.
 CI also lints commit messages on every pull request so non-conforming commits cannot merge.
 
+In addition, the `commitlint` CI job validates **PR titles** against the same rules
+(configured in `commitlint.config.js`). A failing title check must be fixed by editing the
+PR title — amending commits will not clear it. You can run the same check locally with:
+
+```bash
+echo "feat(payments): add batch processing endpoint" | npx commitlint
+```
+
+#### How commit types map to `CHANGELOG.md`
+
+`CHANGELOG.md` is generated automatically by semantic-release on every release, using the
+categories in `changelog.config.js`. Only the following types appear in the changelog:
+
+| Commit type | Changelog section |
+|---|---|
+| `feat` | 🚀 Features |
+| `fix` | 🐛 Bug Fixes |
+| `perf` | ⚡ Performance |
+| `security` | 🔒 Security |
+
+Other valid types (`docs`, `style`, `refactor`, `test`, `ci`, `chore`, `revert`, `build`) are
+accepted by commitlint but are omitted from the changelog. Breaking changes (marked with `!`
+or a `BREAKING CHANGE:` footer) are always surfaced in a dedicated **⚠ BREAKING CHANGES**
+section regardless of type.
+
 ### Pull Requests
 
 - Keep PRs focused — one feature or fix per PR.
 - Fill out the PR template completely.
 - Link the related issue with `Closes #N`.
+- **PR titles must follow Conventional Commits** (e.g. `feat(payments): add batch processing endpoint`). The `commitlint` CI job enforces this — see [Commits](#commits) for the full type list and breaking-change syntax.
 - All CI checks must pass before merge.
 
 ### Architecture Decision Records (ADRs)
@@ -502,12 +732,11 @@ Use `scripts/release.sh <version>` to automate steps 1–4. Complete the remaini
 - [ ] Run `./scripts/release.sh <new-version>` — this will:
   - [ ] Bump `version` in `contracts/lumenflow/Cargo.toml`
   - [ ] Update `Cargo.lock`
-  - [ ] Prepend a new section to `CHANGELOG.md`
   - [ ] Commit the changes as `chore: release v<version>`
   - [ ] Create an annotated (or signed) git tag `v<version>`
-- [ ] Fill in the release notes in `CHANGELOG.md` and amend the commit if needed
 - [ ] Push branch and tag: `git push origin main && git push origin v<version>`
-- [ ] Verify the `release.yml` CI workflow completes and the GitHub Release is created
+- [ ] Verify the `release.yml` CI workflow completes: semantic-release generates `CHANGELOG.md` from the conventional commits since the last tag, and the GitHub Release is created
+- [ ] Review the generated `CHANGELOG.md` section and the GitHub Release notes for accuracy
 - [ ] Announce the release in Discord / GitHub Discussions
 
 ## Reporting Security Issues
@@ -517,26 +746,31 @@ Do **not** open a public issue for security vulnerabilities. See [SECURITY.md](S
 ## Stale Issue and PR Policy
 
 To keep the issue tracker clean and actionable, LumenFlow uses an automated stale bot
-(`.github/workflows/stale.yml`) that runs daily.
+(`.github/workflows/stale.yml`) that runs daily. The same thresholds apply to both
+issues and pull requests.
 
-### Issues
-
-| Threshold | Action |
-|-----------|--------|
-| 60 days with no activity | Labelled `stale` with a comment asking for an update |
-| 14 further days with no activity | Automatically closed with an explanatory comment |
-
-### Pull Requests
+### Thresholds
 
 | Threshold | Action |
 |-----------|--------|
-| 30 days with no activity | Labelled `stale` with a comment asking for an update |
-| 7 further days with no activity | Automatically closed with an explanatory comment |
+| 60 days with no activity | Labelled `stale` with a warning comment asking for an update |
+| 14 further days with no activity (74 days total) | Automatically closed with an explanatory comment |
 
 ### Exemptions
 
-Issues and PRs labelled **`pinned`** or **`security`** are never labelled stale or
-automatically closed.
+Issues and PRs labelled **`pinned`**, **`security`**, or **`roadmap`** are never
+labelled stale or automatically closed.
+
+### Keeping an item active
+
+Any of the following counts as activity and resets the stale timer:
+
+- Posting a comment on the issue or PR
+- Pushing a new commit to the PR branch
+- Removing the `stale` label
+
+The workflow is configured with `remove-stale-when-updated`, so the `stale` label is
+cleared automatically as soon as new activity is detected.
 
 If your issue or PR is closed by the stale bot, feel free to reopen it — there is no
 penalty for reopening work that is still relevant.
