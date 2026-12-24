@@ -180,6 +180,9 @@ pub enum PaymentStatus {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaymentOrder {
+    /// Unique order identifier. Must be non-empty and at most 64 bytes
+    /// (`MAX_ORDER_ID_LEN`); longer values are rejected with
+    /// `PaymentError::InvalidOrderId`.
     pub order_id: String,
     pub merchant_address: Address,
     pub payer: Address,
@@ -223,6 +226,9 @@ pub struct PaymentRequest {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BatchPaymentItem {
+    /// Unique order identifier. Must be non-empty and at most 64 bytes
+    /// (`MAX_ORDER_ID_LEN`); longer values are rejected with
+    /// `PaymentError::InvalidOrderId`.
     pub order_id: String,
     pub merchant_address: Address,
     pub token_address: Address,
