@@ -37,6 +37,10 @@ updates:
     open-pull-requests-limit: 10
 
   # ── GitHub Actions (weekly) ──────────────────────────────────────────────
+  #
+  # Kept weekly so pinned action SHAs (required by the OpenSSF Scorecard
+  # "Pinned-Dependencies" check) are refreshed promptly. Grouping keeps the
+  # PR volume low while still surfacing every action bump.
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -49,6 +53,13 @@ updates:
     reviewers:
       - "maintainer-team"
     open-pull-requests-limit: 10
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
 
   # ── npm (weekly) ─────────────────────────────────────────────────────────
 
@@ -107,6 +118,24 @@ updates:
   # npm — Integration / contract tests (tests/package.json)
   - package-ecosystem: "npm"
     directory: "/tests"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "dependencies"
+    reviewers:
+      - "maintainer-team"
+    open-pull-requests-limit: 10
+
+  # ── Docker (weekly) ──────────────────────────────────────────────────────
+  #
+  # Base images are pinned by digest; weekly updates keep them current for
+  # the OpenSSF Scorecard "Pinned-Dependencies" and "Dependency-Update-Tool"
+  # checks.
+
+  - package-ecosystem: "docker"
+    directory: "/"
     target-branch: "main"
     schedule:
       interval: "weekly"

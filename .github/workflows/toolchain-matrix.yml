@@ -3,7 +3,8 @@
 # Runs three independent matrix jobs to verify that the project builds and
 # tests correctly across the range of toolchain versions we want to support:
 #
-#   • rust-matrix      — stable, beta, and the pinned 1.87.0
+#   • rust-matrix      — stable, beta, and the MSRV declared in Cargo.toml
+#   • msrv             — MSRV (rust-version from Cargo.toml) build/test check
 #   • node-matrix      — Node.js 18, 20, and 22 (SDK test suite)
 #   • terraform-matrix — Terraform 1.6.x, 1.7.x, 1.8.x (smoke-test; no .tf files yet)
 #
@@ -20,6 +21,9 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  schedule:
+    # Nightly run at 03:00 UTC to catch MSRV regressions early.
+    - cron: "0 3 * * *"
 
 env:
   CARGO_TERM_COLOR: always
@@ -41,7 +45,7 @@ jobs:
         toolchain:
           - stable
           - beta
-          - "1.87.0"   # pinned version used in production CI
+          - msrv       # resolved from [workspace.package] rust-version in Cargo.toml
 
     steps:
       - name: Checkout repository
@@ -49,23 +53,39 @@ jobs:
         with:
           persist-credentials: false
 
+      # Resolve the MSRV from the root Cargo.toml when running the msrv leg.
+      - name: Resolve MSRV from Cargo.toml
+        id: msrv
+        run: |
+          if [ "${{ matrix.toolchain }}" = "msrv" ]; then
+            MSRV=$(grep -m1 -E '^\s*rust-version\s*=' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+            if [ -z "$MSRV" ]; then
+              echo "ERROR: could not determine rust-version from Cargo.toml"
+              exit 1
+            fi
+            echo "Resolved MSRV: $MSRV"
+            echo "version=$MSRV" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${{ matrix.toolchain }}" >> "$GITHUB_OUTPUT"
+          fi
+
       # Install the Rust toolchain for the current matrix cell.
-      - name: Install Rust ${{ matrix.toolchain }}
+      - name: Install Rust ${{ steps.msrv.outputs.version }}
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # master
         with:
-          toolchain: ${{ matrix.toolchain }}
+          toolchain: ${{ steps.msrv.outputs.version }}
           targets: wasm32-unknown-unknown
 
       # Edge-case / failure guard: verify that rustc reports the toolchain we
       # requested.  For named channels (stable/beta) we just confirm rustc runs;
-      # for the pinned version we match the exact string.
+      # for the MSRV leg we match the exact version string.
       - name: Verify Rust toolchain version
         run: |
           RUSTC_VERSION=$(rustc --version)
           echo "Active toolchain: $RUSTC_VERSION"
-          if [ "${{ matrix.toolchain }}" = "1.87.0" ]; then
-            echo "$RUSTC_VERSION" | grep -F "1.87.0" || \
-              { echo "ERROR: expected rustc 1.87.0, got: $RUSTC_VERSION"; exit 1; }
+          if [ "${{ matrix.toolchain }}" = "msrv" ]; then
+            echo "$RUSTC_VERSION" | grep -F "${{ steps.msrv.outputs.version }}" || \
+              { echo "ERROR: expected rustc ${{ steps.msrv.outputs.version }}, got: $RUSTC_VERSION"; exit 1; }
           fi
 
       - name: Cache cargo registry
@@ -77,6 +97,11 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ matrix.toolchain }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-${{ matrix.toolchain }}-
+
+      # MSRV leg: check every workspace member and target compiles on the MSRV.
+      - name: Check workspace on MSRV
+        if: matrix.toolchain == 'msrv'
+        run: cargo check --workspace --all-targets --locked
 
       # Normal path: run the full test suite.
       - name: Run tests
@@ -90,7 +115,7 @@ jobs:
   # catching accidental MSRV bumps before they ship.
   # ---------------------------------------------------------------------------
   msrv:
-    name: MSRV (Rust 1.81.0)
+    name: MSRV (Rust from Cargo.toml)
     runs-on: ubuntu-latest
 
     steps:
@@ -99,10 +124,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust 1.81.0 (MSRV)
+      # Derive the MSRV from the root Cargo.toml's [workspace.package] rust-version.
+      - name: Resolve MSRV from Cargo.toml
+        id: msrv
+        run: |
+          MSRV=$(grep -m1 -E '^\s*rust-version\s*=' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$MSRV" ]; then
+            echo "ERROR: could not determine rust-version from Cargo.toml"
+            exit 1
+          fi
+          echo "Resolved MSRV: $MSRV"
+          echo "version=$MSRV" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust ${{ steps.msrv.outputs.version }} (MSRV)
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # master
         with:
-          toolchain: "1.81.0"
+          toolchain: ${{ steps.msrv.outputs.version }}
           targets: wasm32-unknown-unknown
 
       # Hard failure guard: confirm the installed rustc matches the declared MSRV
@@ -111,8 +148,8 @@ jobs:
         run: |
           RUSTC_VERSION=$(rustc --version)
           echo "Active toolchain: $RUSTC_VERSION"
-          echo "$RUSTC_VERSION" | grep -F "1.81.0" || \
-            { echo "ERROR: expected rustc 1.81.0 (MSRV), got: $RUSTC_VERSION"; exit 1; }
+          echo "$RUSTC_VERSION" | grep -F "${{ steps.msrv.outputs.version }}" || \
+            { echo "ERROR: expected rustc ${{ steps.msrv.outputs.version }} (MSRV), got: $RUSTC_VERSION"; exit 1; }
 
       - name: Cache cargo registry (MSRV)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -121,8 +158,13 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-msrv-1.81.0-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-msrv-1.81.0-
+          key: ${{ runner.os }}-cargo-msrv-${{ steps.msrv.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-msrv-${{ steps.msrv.outputs.version }}-
+
+      # Check every workspace member and target compiles on the MSRV.  Fails the
+      # job if any member requires a newer compiler.
+      - name: Check workspace on MSRV
+        run: cargo check --workspace --all-targets --locked
 
       # Build and test on the MSRV.  Uses --locked to ensure Cargo.lock is
       # respected and no newer dependency versions are silently pulled in.
@@ -208,7 +250,7 @@ jobs:
 
       # Install the Terraform CLI for the current matrix cell.
       - name: Set up Terraform ${{ matrix.terraform-version }}
-        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269ef065  # v3.1.2
+        uses: hashicorp/setup-terraform@b75000b53e9ce4de2b4712237bbdb711bdc92aba  # v3.1.2
         with:
           terraform_version: ${{ matrix.terraform-version }}
 

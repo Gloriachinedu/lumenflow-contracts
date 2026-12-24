@@ -5,15 +5,73 @@ export interface PaginatedPage<T> {
   nextCursor?: string | null;
 }
 
+/**
+ * Cursor stability behaviour
+ * --------------------------
+ * Cursor-based pagination is not snapshot-isolated by default. If new payments
+ * (or other records) are written between page fetches, a cursor may point into
+ * a shifting result set, which can cause records to be returned twice
+ * (duplicates) or to be skipped entirely.
+ *
+ * To opt into a stable view, pass `stableSnapshot: true`. The pagination helper
+ * then captures a ledger sequence anchor at the start of pagination (either
+ * from the supplied `ledgerSequence` option or by calling `getLedgerSequence`)
+ * and filters out any item whose ledger sequence is greater than that anchor.
+ * Records written concurrently after the anchor was captured are therefore
+ * excluded, preventing duplicates and skips.
+ */
 export interface FetchAllPagesOptions<T> {
   fetchPage: (cursor?: string | null) => Promise<PaginatedPage<T>>;
   initialCursor?: string | null;
   maxPages?: number;
+  /** When true, captures a ledger sequence anchor and filters out newer records. */
+  stableSnapshot?: boolean;
+  /** Explicit ledger sequence anchor to use when `stableSnapshot` is enabled. */
+  ledgerSequence?: number;
+  /** Callback used to resolve the ledger sequence anchor when `stableSnapshot` is enabled. */
+  getLedgerSequence?: () => number | Promise<number>;
 }
 
 export interface PaginateOptions {
   initialCursor?: string | null;
   maxPages?: number;
+  /** When true, captures a ledger sequence anchor and filters out newer records. */
+  stableSnapshot?: boolean;
+  /** Explicit ledger sequence anchor to use when `stableSnapshot` is enabled. */
+  ledgerSequence?: number;
+  /** Callback used to resolve the ledger sequence anchor when `stableSnapshot` is enabled. */
+  getLedgerSequence?: () => number | Promise<number>;
+}
+
+async function resolveLedgerAnchor(options: {
+  stableSnapshot?: boolean;
+  ledgerSequence?: number;
+  getLedgerSequence?: () => number | Promise<number>;
+}): Promise<number | null> {
+  if (!options.stableSnapshot) {
+    return null;
+  }
+  if (typeof options.ledgerSequence === 'number') {
+    return options.ledgerSequence;
+  }
+  if (options.getLedgerSequence) {
+    return await options.getLedgerSequence();
+  }
+  return null;
+}
+
+function filterByLedgerAnchor<T>(items: T[], anchor: number | null): T[] {
+  if (anchor === null) {
+    return items;
+  }
+  return items.filter((item) => {
+    const record = item as unknown as { ledgerSequence?: number; ledger?: number };
+    const sequence = record?.ledgerSequence ?? record?.ledger;
+    if (typeof sequence !== 'number') {
+      return true;
+    }
+    return sequence <= anchor;
+  });
 }
 
 export async function fetchAllPages<T>(options: FetchAllPagesOptions<T>): Promise<T[]> {
@@ -21,6 +79,7 @@ export async function fetchAllPages<T>(options: FetchAllPagesOptions<T>): Promis
   let cursor = options.initialCursor ?? null;
   let pageCount = 0;
   const maxPages = options.maxPages ?? 100;
+  const ledgerAnchor = await resolveLedgerAnchor(options);
 
   while (true) {
     if (pageCount >= maxPages) {
@@ -32,7 +91,7 @@ export async function fetchAllPages<T>(options: FetchAllPagesOptions<T>): Promis
       throw new LumenFlowError(PaymentErrorCode.InvalidInput, 'Invalid pagination response: items array is required');
     }
 
-    pages.push(...page.items);
+    pages.push(...filterByLedgerAnchor(page.items, ledgerAnchor));
     pageCount += 1;
 
     if (!page.nextCursor) {
@@ -49,8 +108,11 @@ export async function fetchAllPages<T>(options: FetchAllPagesOptions<T>): Promis
   return pages;
 }
 
-export async function fetchAllPayments<T>(fetchPage: (cursor?: string | null) => Promise<PaginatedPage<T>>): Promise<T[]> {
-  return fetchAllPages({ fetchPage });
+export async function fetchAllPayments<T>(
+  fetchPage: (cursor?: string | null) => Promise<PaginatedPage<T>>,
+  options: Omit<FetchAllPagesOptions<T>, 'fetchPage'> = {},
+): Promise<T[]> {
+  return fetchAllPages({ ...options, fetchPage });
 }
 
 /**
@@ -67,6 +129,7 @@ export async function* paginate<T>(
   let cursor = options.initialCursor ?? null;
   let pageCount = 0;
   const maxPages = options.maxPages ?? 100;
+  const ledgerAnchor = await resolveLedgerAnchor(options);
 
   while (true) {
     if (pageCount >= maxPages) {
@@ -88,7 +151,7 @@ export async function* paginate<T>(
       throw new LumenFlowError(PaymentErrorCode.InvalidInput, 'Invalid pagination response: items array is required');
     }
 
-    for (const item of page.items) {
+    for (const item of filterByLedgerAnchor(page.items, ledgerAnchor)) {
       yield item;
     }
 
