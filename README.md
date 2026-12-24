@@ -1248,6 +1248,43 @@ All Critical findings will have remediation PRs before mainnet deployment. A re-
 
 [MIT](LICENSE) © 2026 LumenFlow Contributors
 
+## License Policy
+
+Dependency licenses and security advisories are enforced automatically. Every pull request runs `cargo deny check` in CI, and any denied license or unresolved security advisory blocks the merge.
+
+### Allowed licenses
+
+The following licenses are permitted for dependencies (see [`deny.toml`](deny.toml)):
+
+- MIT
+- Apache-2.0
+- Apache-2.0 WITH LLVM-exception
+- ISC
+- BSD-2-Clause
+- BSD-3-Clause
+- Unicode-DFS-2016
+- CC0-1.0
+- Zlib
+
+### Requesting an exception
+
+If a dependency uses a license outside this list, it must be explicitly allowed rather than silently accepted:
+
+1. Add the license (or crate) to the `licenses.exceptions` list in [`deny.toml`](deny.toml).
+2. Document the rationale for the exception and an expiry/review date in a comment next to the entry.
+3. Mirror the exception in [`audit.toml`](audit.toml) so the advisory and license policies stay in sync.
+4. Explain the exception in the pull request description so reviewers can evaluate it.
+
+Exceptions without a documented rationale and expiry will be rejected during review.
+
+### Running the check locally
+
+```bash
+make deny
+```
+
+This runs `cargo deny check` against the workspace using the repository's `deny.toml` and `audit.toml` configuration, matching what CI executes on every pull request.
+
 ## Handsoff notes
 
 <!-- handsoff-issue-1332 -->
