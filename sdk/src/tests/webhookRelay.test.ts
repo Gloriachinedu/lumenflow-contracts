@@ -25,7 +25,7 @@ import {
   idempotencyKey,
 } from '../webhookRelay';
 import { Logger, LogLevel } from '../logging';
-import { redact } from '../logRedaction';
+import { redactLogData } from '../security/logRedaction';
 
 const noSleep = () => Promise.resolve();
 
@@ -353,13 +353,43 @@ describe('WebhookRelay — structured logging', () => {
   });
 
   it('uses logRedaction to redact raw payloads before logging', () => {
-    const redacted = redact({
+    const redacted = redactLogData({
       private_key: 'SABCDEFGHIJKLMNOPQRSTUVWXYZ234567',
       payload: { amount: 1000 },
     }) as Record<string, unknown>;
 
     expect(redacted.private_key).toBe('[REDACTED]');
     expect(JSON.stringify(redacted)).not.toContain('SABCDEFGHIJKLMNOPQRSTUVWXYZ234567');
+  });
+
+  it('redacts all sensitive fields (privateKey, secret, signature, authorization, password) in log output', async () => {
+    const { fn } = scriptedWebhook([], 200);
+    const { logger, lines } = captureLogger();
+    const relay = new WebhookRelay({ deliver: fn, sleep: noSleep, logger });
+
+    const secrets = {
+      privateKey: 'SABCDEFGHIJKLMNOPQRSTUVWXYZ234567',
+      secret: 'super-secret-value',
+      signature: 'sig-abcdef123456',
+      authorization: 'Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
+      password: 'hunter2-password',
+    };
+
+    await relay.relay(
+      event({
+        value: {
+          order_id: 'ORDER-1',
+          ...secrets,
+        },
+      }),
+      { correlationId: 'corr-redact-all' },
+    );
+
+    const serialised = JSON.stringify(lines);
+    for (const raw of Object.values(secrets)) {
+      expect(serialised).not.toContain(raw);
+    }
+    expect(serialised).toContain('[REDACTED]');
   });
 });
 

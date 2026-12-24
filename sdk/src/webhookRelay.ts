@@ -30,7 +30,7 @@ Looking at this task, I need to add structured logging to `webhookRelay.ts`. The
  * payloads, keys) are redacted via {@link redactLogFields} before logging.
  */
 
-import { redactLogFields } from './logRedaction';
+import { redactSecrets } from './security/logRedaction';
 
 export interface RelayEvent {
   /** Horizon paging token — the preferred idempotency key. */
@@ -214,7 +214,8 @@ export function generateCorrelationId(): string {
 
 /** Default sink: writes a single JSON line per entry to `console`. */
 function defaultLogSink(entry: RelayLogEntry): void {
-  const line = JSON.stringify(entry);
+  // Defense in depth: redact again at the sink so no caller can bypass it.
+  const line = JSON.stringify(redactSecrets(entry));
   switch (entry.level) {
     case 'error':
       console.error(line);
@@ -363,14 +364,14 @@ export class WebhookRelay {
     if (LOG_LEVEL_RANK[level] < LOG_LEVEL_RANK[this.logLevel]) {
       return;
     }
-    const redacted = redactLogFields(fields) as Record<string, unknown>;
-    const entry: RelayLogEntry = {
+    const redacted = redactSecrets(fields) as Record<string, unknown>;
+    const entry: RelayLogEntry = redactSecrets({
       level,
       correlationId: this.correlationId,
       operation,
       duration_ms: durationMs,
       ...redacted,
-    };
+    }) as RelayLogEntry;
     try {
       this.logSink(entry);
     } catch {

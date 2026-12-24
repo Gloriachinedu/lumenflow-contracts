@@ -205,7 +205,49 @@ For the full deletion procedure, see [PRIVACY.md § 5](../PRIVACY.md#5-right-to-
 
 ---
 
+## Production Log Redaction
+
+All production log output is filtered through the redaction layer before it is written to any sink (stdout, log aggregation, monitoring exporter). A leaked private key, webhook secret, or signature in a log line is treated as a critical security incident.
+
+### Canonical sensitive field set
+
+The following field names are redacted wherever they appear in a log record (matching is case-insensitive and ignores `_` / `-` separators):
+
+| Field | Aliases / variants |
+|-------|--------------------|
+| `privateKey` | `private_key`, `secretKey`, `secret_key`, `signingKey`, `signing_key` |
+| `secret` | `webhookSecret`, `webhook_secret`, `clientSecret`, `client_secret`, `apiSecret`, `api_secret` |
+| `signature` | `sig`, `x-signature`, `x_signature`, `hmac` |
+| `authorization` | `auth`, `authHeader`, `auth_header`, `x-api-key`, `x_api_key`, `apiKey`, `api_key` |
+| `password` | `passwd`, `pwd`, `passphrase` |
+
+### Redaction placeholder
+
+Every redacted value is replaced with the literal string `[REDACTED]`. The placeholder is never truncated, hashed, or partially masked — the original value must not be recoverable from the log line.
+
+### Recursive sanitization behaviour
+
+Redaction is applied recursively to the entire log record before serialization:
+
+- **Nested objects** — every key at any depth is checked against the sensitive field set; matching values are replaced with `[REDACTED]`.
+- **Arrays** — each element is sanitized recursively, so secrets inside arrays of objects (e.g. `headers: [{ name, value }]`) are redacted.
+- **Headers** — HTTP header maps are sanitized key-by-key; `authorization`, `x-api-key`, and `x-signature` are always redacted regardless of casing.
+- **Strings** — free-form log messages are scanned for inline `key=value` / `key: value` patterns and JSON fragments; the value portion of any sensitive key is replaced with `[REDACTED]` while the surrounding message is preserved.
+- **Cycles and depth** — recursive traversal is depth-limited and cycle-safe so sanitization can never throw or hang on malformed input.
+
+### Shared rules across components
+
+The SDK and the monitoring exporter implement the same rule set and must be kept in sync:
+
+- `sdk/src/security/logRedaction.ts` — canonical field set, placeholder, and recursive sanitizer used by the webhook relay, event poller, and all SDK logging.
+- `monitoring/exporter/redact.py` — Python equivalent applied to exporter log lines and metric labels before emission.
+
+Any change to the sensitive field set or placeholder must be made in both implementations and covered by the integration test that injects a secret-bearing log line and asserts it is redacted in the output.
+
+---
+
 ## Access Control by Data Tier
+=======
 
 | Tier | Read access | Write / update access | Delete / anonymise access |
 |------|-------------|----------------------|--------------------------|
