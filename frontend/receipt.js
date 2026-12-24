@@ -420,6 +420,8 @@ function renderReceipt({ payment, merchant, refunds, payerSummary }) {
 
   renderPayerSummary(payerSummary);
 
+  renderVerificationQr(payment.order_id);
+
   document.getElementById('receipt-content').style.display = 'block';
 }
 
@@ -431,6 +433,72 @@ function copyLink() {
       }
     })
     .catch(() => prompt('Copy this link:', window.location.href));
+}
+
+// ── Verification QR code (issue #1665) ────────────────────────────────────────
+// Generated client-side with a pure-JS library (no server round-trip).
+// Encodes: https://lumenflow.app/receipt?order_id=X
+
+const QR_VERIFY_BASE_URL = 'https://lumenflow.app/receipt';
+
+/**
+ * Builds the verification URL encoded in the receipt QR code.
+ * @param {string} orderId
+ * @returns {string}
+ */
+function buildVerificationUrl(orderId) {
+  return `${QR_VERIFY_BASE_URL}?order_id=${encodeURIComponent(orderId)}`;
+}
+
+/**
+ * Renders the verification QR code into the receipt page.
+ * The QR image carries alt text containing the encoded URL for accessibility,
+ * and is visible in print via the print stylesheet.
+ *
+ * @param {string} orderId
+ */
+async function renderVerificationQr(orderId) {
+  const container = document.getElementById('verification-qr');
+  if (!container) return;
+
+  const url = buildVerificationUrl(orderId);
+  container.textContent = '';
+
+  try {
+    const QRCode = await import('https://cdn.jsdelivr.net/npm/qrcode@1.5.3/+esm');
+    const dataUrl = await QRCode.toDataURL(url, {
+      width: 220,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+    });
+
+    const img = document.createElement('img');
+    img.src = dataUrl;
+    img.alt = `Payment verification QR code: ${url}`;
+    img.width = 220;
+    img.height = 220;
+    img.className = 'verification-qr-img';
+    container.appendChild(img);
+
+    const downloadBtn = document.createElement('button');
+    downloadBtn.type = 'button';
+    downloadBtn.className = 'btn btn-secondary qr-download-btn';
+    downloadBtn.textContent = 'Download QR (PNG)';
+    downloadBtn.addEventListener('click', () => {
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.download = `receipt-qr-${orderId}.png`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    });
+    container.appendChild(downloadBtn);
+
+    container.style.display = 'block';
+  } catch {
+    // QR generation is non-critical; hide the section if the library fails.
+    container.style.display = 'none';
+  }
 }
 
 // ── Bootstrap ─────────────────────────────────────────────────────────────────
