@@ -11193,6 +11193,110 @@ fn test_cancel_pending_payment_not_found_fails() {
 
     let result = client.try_cancel_pending_payment(&payer, &str(&env, "CANCEL_PENDING_MISSING"));
     assert_eq!(result, Err(Ok(PaymentError::PaymentNotFound)));
+// ── MerchantStats auto-update on refund and dispute resolution (#1651) ────────
+
+/// A sequence of payments, refunds, and dispute resolutions must keep
+/// `MerchantStats` counters (`total_refunded`, `refund_count`,
+/// `resolved_dispute_count`) in sync with the underlying state.
+#[test]
+fn test_merchant_stats_updated_after_payments_refunds_and_disputes() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+
+    // Two payments.
+    make_payment(&env, &client, &merchant, &payer, &token, "STAT_SEQ_1", 1_000);
+    make_payment(&env, &client, &merchant, &payer, &token, "STAT_SEQ_2", 2_000);
+
+    // Two refunds (one per payment).
+    client.initiate_refund(
+        &payer,
+        &str(&env, "STAT_SEQ_R1"),
+        &str(&env, "STAT_SEQ_1"),
+        &250,
+        &str(&env, "reason"),
+    );
+    client.approve_refund(&merchant, &str(&env, "STAT_SEQ_R1"));
+    client.execute_refund(&str(&env, "STAT_SEQ_R1"));
+
+    client.initiate_refund(
+        &payer,
+        &str(&env, "STAT_SEQ_R2"),
+        &str(&env, "STAT_SEQ_2"),
+        &500,
+        &str(&env, "reason"),
+    );
+    client.approve_refund(&merchant, &str(&env, "STAT_SEQ_R2"));
+    client.execute_refund(&str(&env, "STAT_SEQ_R2"));
+
+    // One dispute, resolved in the merchant's favour.
+    client.open_dispute(
+        &payer,
+        &str(&env, "STAT_SEQ_D1"),
+        &str(&env, "STAT_SEQ_1"),
+        &str(&env, "dispute reason"),
+    );
+    client.resolve_dispute(&merchant, &str(&env, "STAT_SEQ_D1"), &false);
+
+    let stats = client.get_merchant_stats(&merchant);
+    assert_eq!(stats.total_payments, 2);
+    assert_eq!(stats.total_volume, 3_000);
+    assert_eq!(stats.total_refunds, 2);
+    assert_eq!(stats.total_refund_volume, 750);
+    assert_eq!(stats.total_refunded, 750);
+    assert_eq!(stats.refund_count, 2);
+    assert_eq!(stats.resolved_dispute_count, 1);
+}
+
+/// A failed refund (amount exceeding the original payment) must leave
+/// `total_refunded` and `refund_count` unchanged.
+#[test]
+fn test_merchant_stats_unchanged_after_failed_refund() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+
+    make_payment(&env, &client, &merchant, &payer, &token, "STAT_FAIL_1", 1_000);
+
+    let before = client.get_merchant_stats(&merchant);
+
+    // Attempt a refund larger than the original payment amount.
+    let result = client.try_initiate_refund(
+        &payer,
+        &str(&env, "STAT_FAIL_R1"),
+        &str(&env, "STAT_FAIL_1"),
+        &5_000,
+        &str(&env, "too much"),
+    );
+    assert!(result.is_err(), "refund exceeding payment amount must fail");
+
+    let after = client.get_merchant_stats(&merchant);
+    assert_eq!(after.total_refunded, before.total_refunded);
+    assert_eq!(after.refund_count, before.refund_count);
+    assert_eq!(after.total_refunds, before.total_refunds);
+    assert_eq!(after.total_refund_volume, before.total_refund_volume);
+}
+
+/// A failed dispute resolution (unauthorized resolver) must leave
+/// `resolved_dispute_count` unchanged.
+#[test]
+fn test_merchant_stats_unchanged_after_failed_dispute_resolution() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+
+    make_payment(&env, &client, &merchant, &payer, &token, "STAT_DISP_1", 1_000);
+
+    client.open_dispute(
+        &payer,
+        &str(&env, "STAT_DISP_D1"),
+        &str(&env, "STAT_DISP_1"),
+        &str(&env, "dispute reason"),
+    );
+
+    let before = client.get_merchant_stats(&merchant);
+
+    // An unrelated address must not be able to resolve the dispute.
+    let stranger = Address::generate(&env);
+    let result = client.try_resolve_dispute(&stranger, &str(&env, "STAT_DISP_D1"), &false);
+    assert_eq!(result, Err(Ok(PaymentError::Unauthorized)));
+
+    let after = client.get_merchant_stats(&merchant);
+    assert_eq!(after.resolved_dispute_count, before.resolved_dispute_count);
 }
 
 // ── Idempotent create_escrow tests (issue #1704) ──────────────────────────────
