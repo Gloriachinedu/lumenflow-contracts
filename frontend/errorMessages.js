@@ -260,6 +260,13 @@ export const ERROR_MESSAGES = {
     retryable: true,
   },
 
+  // Network / RPC (9000)
+  9000: {
+    message: 'Unable to connect to the network.',
+    hint: 'Check your internet connection and that the Stellar RPC endpoint is reachable, then retry.',
+    retryable: true,
+  },
+
   // Escrow (100–105)
   100: {
     message: 'Escrow record not found.',
@@ -294,6 +301,12 @@ export const ERROR_MESSAGES = {
 };
 
 /**
+ * Error code used for network / RPC connectivity failures.
+ * @type {number}
+ */
+export const NETWORK_ERROR = 9000;
+
+/**
  * Extracts a numeric error code from a raw Soroban error string.
  * Handles formats like "Error(Contract, #23)" or plain numbers.
  *
@@ -323,11 +336,36 @@ export function getErrorMessage(rawError) {
   if (code !== null && ERROR_MESSAGES[code]) {
     return ERROR_MESSAGES[code];
   }
+  if (isNetworkError(rawError)) {
+    return ERROR_MESSAGES[NETWORK_ERROR];
+  }
   return {
     message: 'Something went wrong.',
     hint: 'Please try again or contact support if the problem persists.',
     retryable: true,
   };
+}
+
+/**
+ * Heuristically detects whether a raw error represents a network / RPC failure
+ * (e.g. fetch failures, timeouts, unreachable RPC endpoints).
+ *
+ * @param {unknown} rawError
+ * @returns {boolean}
+ */
+export function isNetworkError(rawError) {
+  if (!rawError) return false;
+  const str = String(rawError && rawError.message ? rawError.message : rawError).toLowerCase();
+  return (
+    str.includes('failed to fetch') ||
+    str.includes('networkerror') ||
+    str.includes('network error') ||
+    str.includes('network request failed') ||
+    str.includes('econnrefused') ||
+    str.includes('etimedout') ||
+    str.includes('timeout') ||
+    str.includes('rpc') && (str.includes('unreachable') || str.includes('unavailable') || str.includes('connection'))
+  );
 }
 
 // ── Toast notification system ─────────────────────────────────────────────────
