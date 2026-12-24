@@ -928,6 +928,81 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+// ---------------------------------------------------------------------------
+// RFC 7807 Problem Details
+//
+// All API error responses use the RFC 7807 "Problem Details" media type
+// (`application/problem+json`) with the standard members:
+//
+//   type     URI pointing to documentation for this error class
+//   title    Short, human-readable summary of the problem type
+//   status   HTTP status code
+//   detail   Human-readable explanation specific to this occurrence
+//   instance Correlation ID for the request
+//
+// Reference: docs/api-reference.md
+// ---------------------------------------------------------------------------
+
+const PROBLEM_TYPE_BASE = 'https://docs.lumenflow.io/problems/';
+
+/**
+ * Derives the correlation ID for a request, preferring an inbound
+ * `X-Correlation-ID` / `X-Request-ID` header and generating one if absent.
+ *
+ * @param {http.IncomingMessage} [req]
+ * @returns {string}
+ */
+function getCorrelationId(req) {
+  const headers = (req && req.headers) || {};
+  const incoming = headers['x-correlation-id'] || headers['x-request-id'];
+  if (typeof incoming === 'string' && incoming.trim().length > 0) {
+    return incoming.trim();
+  }
+  return crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex');
+}
+
+/**
+ * Builds an RFC 7807 Problem Details object.
+ *
+ * @param {number} status       HTTP status code.
+ * @param {string} title        Short summary of the problem type.
+ * @param {string} detail       Occurrence-specific explanation.
+ * @param {string} typeSlug     Slug appended to the documentation URI base.
+ * @param {http.IncomingMessage} [req]
+ * @returns {{type: string, title: string, status: number, detail: string, instance: string}}
+ */
+function buildProblemDetails(status, title, detail, typeSlug, req) {
+  const slug = String(typeSlug || 'error').replace(/^\/+/, '');
+  return {
+    type: `${PROBLEM_TYPE_BASE}${slug}`,
+    title,
+    status,
+    detail,
+    instance: getCorrelationId(req),
+  };
+}
+
+/**
+ * Sends an RFC 7807 Problem Details error response, applying the standard
+ * security headers and echoing the correlation ID back to the client.
+ *
+ * @param {http.ServerResponse} res
+ * @param {number} status
+ * @param {string} title
+ * @param {string} detail
+ * @param {string} typeSlug
+ * @param {http.IncomingMessage} [req]
+ */
+function sendProblem(res, status, title, detail, typeSlug, req) {
+  const problem = buildProblemDetails(status, title, detail, typeSlug, req);
+  const headers = applySecurityHeaders({
+    'Content-Type': 'application/problem+json',
+    'X-Correlation-ID': problem.instance,
+  });
+  res.writeHead(status, headers);
+  res.end(JSON.stringify(problem));
+}
+
 /**
  * Reads and JSON-parses the request body (best effort).
  *
@@ -1031,13 +1106,23 @@ function createServer() {
         getHeader: (name) => res.getHeader(name),
         end: (payload) => {
           rejected = true;
-          const headers = applySecurityHeaders(
-            res.getHeader('Content-Type')
-              ? {}
-              : { 'Content-Type': 'application/json' },
+          const status = res.statusCode || 403;
+          let detail = 'Request rejected by CSRF protection.';
+          try {
+            const parsed = payload ? JSON.parse(payload) : null;
+            if (parsed && typeof parsed.error === 'string') detail = parsed.error;
+            else if (parsed && typeof parsed.message === 'string') detail = parsed.message;
+          } catch {
+            if (typeof payload === 'string' && payload.length > 0) detail = payload;
+          }
+          sendProblem(
+            res,
+            status,
+            status === 403 ? 'Forbidden' : 'CSRF validation failed',
+            detail,
+            'csrf-validation-failed',
+            req,
           );
-          res.writeHead(res.statusCode || 403, headers);
-          res.end(payload);
         },
       };
 
@@ -1051,7 +1136,14 @@ function createServer() {
       return sendJson(res, 202, { accepted: true });
     }
 
-    return sendJson(res, 404, { error: 'Not found' });
+    return sendProblem(
+      res,
+      404,
+      'Not Found',
+      `No route matches ${method} ${url.pathname}.`,
+      'not-found',
+      req,
+    );
   });
 }
 
@@ -1203,6 +1295,9 @@ module.exports = {
   applySecurityHeaders,
   SECURITY_HEADERS,
   resolveMerchantPublicKey,
+  getCorrelationId,
+  buildProblemDetails,
+  sendProblem,
   parseMerchantApiKeys,
   authenticateMerchant,
   ReplayRateLimiter,

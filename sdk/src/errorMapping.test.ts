@@ -2,6 +2,7 @@ import {
   ERROR_TYPES,
   PaymentErrorCode,
   errorFromCode,
+  errorFromProblemDetails,
   LumenFlowError,
   RateLimitError,
   SignatureError,
@@ -131,6 +132,104 @@ describe("errorFromCode returns correct subclass", () => {
       if (expectedClass) {
         expect(error).toBeInstanceOf(expectedClass);
       }
+    }
+  });
+});
+
+describe("RFC 7807 Problem Details error mapping", () => {
+  const problemTypeFor = (code: PaymentErrorCode): string =>
+    `https://docs.lumenflow.io/errors/${code}`;
+
+  it("maps a known type URI to the expected PaymentErrorCode and subclass", () => {
+    const codes = Object.values(PaymentErrorCode).filter(
+      (value): value is PaymentErrorCode => typeof value === "number"
+    );
+    for (const code of codes) {
+      const error = errorFromProblemDetails({
+        type: problemTypeFor(code),
+        title: "Contract error",
+        status: 400,
+        detail: `contract error ${code}`,
+        instance: "corr-123",
+      });
+      expect(error).toBeInstanceOf(LumenFlowError);
+      expect(error.code).toBe(code);
+      const expectedClass = ERROR_TYPES[code];
+      if (expectedClass) {
+        expect(error).toBeInstanceOf(expectedClass);
+      }
+    }
+  });
+
+  it("preserves instance (correlation ID) and detail in error details", () => {
+    const code = PaymentErrorCode.InsufficientBalance;
+    const error = errorFromProblemDetails({
+      type: problemTypeFor(code),
+      title: "Insufficient balance",
+      status: 402,
+      detail: "Account balance is too low",
+      instance: "corr-abc-456",
+    });
+    expect(error.code).toBe(code);
+    expect(error.message).toBe("Account balance is too low");
+    expect(error.details).toEqual(
+      expect.objectContaining({
+        instance: "corr-abc-456",
+        detail: "Account balance is too low",
+        type: problemTypeFor(code),
+      })
+    );
+  });
+
+  it("falls back to legacy code-based mapping when type is unknown", () => {
+    const code = PaymentErrorCode.InsufficientBalance;
+    const error = errorFromProblemDetails({
+      type: "https://docs.lumenflow.io/errors/unknown",
+      title: "Unknown",
+      status: 400,
+      detail: "unknown error",
+      instance: "corr-789",
+      code,
+    });
+    expect(error.code).toBe(code);
+    const expectedClass = ERROR_TYPES[code];
+    if (expectedClass) {
+      expect(error).toBeInstanceOf(expectedClass);
+    }
+  });
+
+  it("falls back to legacy code-based mapping when type is missing", () => {
+    const code = PaymentErrorCode.InsufficientBalance;
+    const error = errorFromProblemDetails({
+      title: "Missing type",
+      status: 400,
+      detail: "no type provided",
+      instance: "corr-000",
+      code,
+    });
+    expect(error.code).toBe(code);
+    const expectedClass = ERROR_TYPES[code];
+    if (expectedClass) {
+      expect(error).toBeInstanceOf(expectedClass);
+    }
+  });
+
+  it("handles malformed payloads gracefully", () => {
+    const malformedPayloads: unknown[] = [
+      null,
+      undefined,
+      "not an object",
+      42,
+      [],
+      {},
+      { type: 123, status: "bad" },
+    ];
+    for (const payload of malformedPayloads) {
+      const error = errorFromProblemDetails(payload as never);
+      expect(error).toBeInstanceOf(LumenFlowError);
+      expect(typeof error.code).toBe("number");
+      expect(typeof error.retryable).toBe("boolean");
+      expect(typeof error.message).toBe("string");
     }
   });
 });
