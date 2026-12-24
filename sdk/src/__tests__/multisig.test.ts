@@ -246,4 +246,100 @@ describe("LumenFlowClient — multisig lifecycle", () => {
       )
     ).rejects.toThrow("signer");
   });
+
+  test("getPendingMultisigPayments sends correct contract method and params", async () => {
+    mockSimulate.mockResolvedValue(makeSimulationOk({ items: [], total: 0 }));
+
+    const client = makeClient();
+    client.setSigner(async (tx) => { tx.sign(signer1); return tx; });
+
+    await client.getPendingMultisigPayments(signer1.publicKey(), 0, 10);
+
+    expect(mockSimulate).toHaveBeenCalledTimes(1);
+    const tx = mockSimulate.mock.calls[0][0];
+    const invocation = tx.operations[0];
+    expect(invocation.func.invokeContract().functionName().toString()).toBe(
+      "get_pending_multisig_payments",
+    );
+    const args = invocation.func.invokeContract().args();
+    expect(args).toHaveLength(3);
+    expect(args[0].address().toString()).toBe(signer1.publicKey());
+    expect(args[1].u32().toString()).toBe("0");
+    expect(args[2].u32().toString()).toBe("10");
+  });
+
+  test("getPendingMultisigPayments decodes a paginated response into typed results", async () => {
+    const paymentA = {
+      payment_id: "MS-PEND-001",
+      merchant: MERCHANT,
+      token: TOKEN,
+      amount: 25_000_000n,
+      required_signers: [signer1.publicKey(), signer2.publicKey()],
+      signatures: [signer2.publicKey()],
+      threshold: 2,
+      executed: false,
+    };
+    const paymentB = {
+      payment_id: "MS-PEND-002",
+      merchant: MERCHANT,
+      token: TOKEN,
+      amount: 75_000_000n,
+      required_signers: [signer1.publicKey(), signer2.publicKey()],
+      signatures: [],
+      threshold: 2,
+      executed: false,
+    };
+
+    mockSimulate.mockResolvedValue(
+      makeSimulationOk({ items: [paymentA, paymentB], total: 2 }),
+    );
+
+    const client = makeClient();
+    client.setSigner(async (tx) => { tx.sign(signer1); return tx; });
+
+    const page = await client.getPendingMultisigPayments(signer1.publicKey(), 0, 10);
+
+    expect(page.total).toBe(2);
+    expect(page.items).toHaveLength(2);
+    expect(page.items[0].paymentId).toBe("MS-PEND-001");
+    expect(page.items[0].amount).toBe(25_000_000n);
+    expect(page.items[0].requiredSigners).toEqual([
+      signer1.publicKey(),
+      signer2.publicKey(),
+    ]);
+    expect(page.items[0].signatures).toEqual([signer2.publicKey()]);
+    expect(page.items[0].threshold).toBe(2);
+    expect(page.items[0].executed).toBe(false);
+    expect(page.items[1].paymentId).toBe("MS-PEND-002");
+    expect(page.items[1].signatures).toEqual([]);
+  });
+
+  test("getPendingMultisigPayments handles an empty page", async () => {
+    mockSimulate.mockResolvedValue(makeSimulationOk({ items: [], total: 0 }));
+
+    const client = makeClient();
+    client.setSigner(async (tx) => { tx.sign(signer1); return tx; });
+
+    const page = await client.getPendingMultisigPayments(signer1.publicKey(), 0, 10);
+
+    expect(page.items).toEqual([]);
+    expect(page.total).toBe(0);
+  });
+
+  test("getPendingMultisigPayments surfaces Unauthorized contract error", async () => {
+    mockSimulate.mockResolvedValue({
+      error: `Error(Contract, #${PaymentErrorCode.Unauthorized})`,
+    });
+
+    const client = makeClient();
+    const stranger = ActualKeypair.random();
+    client.setSigner(async (tx) => { tx.sign(stranger); return tx; });
+
+    const err = await client
+      .getPendingMultisigPayments(stranger.publicKey(), 0, 10)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(LumenFlowError);
+    expect((err as LumenFlowError).code).toBe(PaymentErrorCode.Unauthorized);
+  });
 });

@@ -92,6 +92,13 @@ pub enum PaymentError {
     MultisigCancelled = 45,
     /// The multi-signature payment has expired. Remediation: Create a new multisig payment.
     MultisigExpired = 46,
+    /// The pagination cursor supplied to a pending-multisig query is malformed or out of range.
+    /// Remediation: Omit the cursor to start from the beginning, or pass a cursor returned by a
+    /// previous `get_pending_multisig_payments` call.
+    InvalidMultisigCursor = 48,
+    /// The pagination limit supplied to a pending-multisig query is invalid (e.g. zero).
+    /// Remediation: Provide a limit between 1 and the maximum allowed (100).
+    InvalidMultisigLimit = 49,
 
     // Merchant limits
     /// The payment amount exceeds the merchant's configured `max_payment_amount`.

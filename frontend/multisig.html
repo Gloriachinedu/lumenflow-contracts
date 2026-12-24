@@ -371,6 +371,34 @@
   <button class="btn btn-primary btn-full" id="submit-btn" onclick="submitForm()" disabled>Initiate Payment</button>
 </div>
 
+<!-- Pending approvals panel (issue #1679) -->
+<div class="card" id="pending-panel" aria-labelledby="pending-heading">
+  <div class="progress-header">
+    <h2 id="pending-heading">Awaiting Your Approval</h2>
+    <button type="button" class="btn-link" id="pending-refresh-btn" onclick="loadPendingPayments(true)"
+            aria-label="Refresh pending multisig payments">↻ Refresh</button>
+  </div>
+
+  <p id="pending-status" class="progress-label" role="status" aria-live="polite">
+    Connect a wallet to see payments awaiting your signature.
+  </p>
+
+  <ul class="signer-status-list" id="pending-list" aria-labelledby="pending-heading"
+      aria-busy="false"></ul>
+
+  <div id="pending-empty" class="hint" style="display:none" role="note">
+    No payments are currently awaiting your signature.
+  </div>
+
+  <div id="pending-error" class="alert alert-error" style="display:none" role="alert" aria-live="assertive"></div>
+
+  <button type="button" class="btn btn-full" id="pending-load-more-btn"
+          onclick="loadPendingPayments(false)" style="display:none;margin-top:0.75rem"
+          aria-label="Load more pending multisig payments">
+    Load more
+  </button>
+</div>
+
 <!-- Progress panel (shown after initiation) -->
 <div class="card" id="progress-panel">
   <div class="progress-header">
