@@ -14,17 +14,30 @@ This is the contract's primary duplicate-prevention mechanism. It is enforced at
 | **Immutable** | Once a payment is recorded the order ID can never be reused, even after a full refund. |
 | **Case-sensitive** | `ORDER_001` and `order_001` are treated as different IDs. |
 | **Max length** | 64 bytes (contract enforced). |
+| **Allowed characters** | ASCII letters (`A-Z`, `a-z`), digits (`0-9`), hyphen (`-`) and underscore (`_`). Any other character is rejected. |
 
 ### Recommended format
 
-Use a format that is naturally unique in your system, for example:
+Use a format that is naturally unique in your system. **UUID v4 is recommended**, optionally with a namespace prefix:
 
 ```
 <your-system-prefix>-<uuid-v4>
 # e.g. shop42-018f1c2d-4a3b-7c6d-8e9f-0a1b2c3d4e5f
 ```
 
+Example order IDs:
+
+```
+018f1c2d-4a3b-7c6d-8e9f-0a1b2c3d4e5f        # bare UUID v4
+shop42-018f1c2d-4a3b-7c6d-8e9f-0a1b2c3d4e5f  # prefixed UUID v4
+ORDER_001                                   # simple sequential ID (unique per system)
+```
+
 UUIDs, nanoids, or database primary keys combined with a namespace prefix all work well.
+
+## Duplicate submissions
+
+Submitting an order ID that has already been recorded fails with error code `21` (`PaymentAlreadyExists`). The contract does not overwrite or modify the existing record; the original payment remains the source of truth. Handle this error by treating the original payment as successful (or by using one of the idempotency helpers below).
 
 ## Idempotency in the SDK
 
@@ -105,7 +118,9 @@ The contract enforces order ID constraints and returns distinct typed errors:
 | Condition | Error code | `PaymentError` variant |
 |-----------|-----------|------------------------|
 | `order_id` is empty | 55 | `InvalidOrderId` |
-| `order_id` exceeds 64 characters | 56 | `OrderIdTooLong` |
+| `order_id` exceeds 64 bytes | 56 | `OrderIdTooLong` |
+| `order_id` contains a character outside `A-Z a-z 0-9 - _` | 55 | `InvalidOrderId` |
+| `order_id` already recorded | 21 | `PaymentAlreadyExists` |
 
 Both errors can be caught by name in the SDK's error mapping. See [`docs/errors.md`](errors.md) for the full error catalogue.
 

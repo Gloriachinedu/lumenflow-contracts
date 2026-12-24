@@ -1,4 +1,5 @@
-import { subscribe, LumenFlowEvent } from './events';
+import { subscribe, LumenFlowEvent, deserializeEvent, UnknownEvent } from './events';
+import { EVENT_CATALOG } from './eventCatalog';
 
 // Minimal EventSource mock
 class MockEventSource {
@@ -121,4 +122,65 @@ test('emits an error and stops after five failed reconnect attempts', () => {
 
   unsub();
   jest.useRealTimers();
+});
+
+// Serialized fixtures for every event in eventCatalog.ts. Each catalog event
+// name must appear literally below so the CI coverage check can detect it.
+const EVENT_FIXTURES: Record<string, object> = {
+  payment_processed: { payment_id: 'pay_1', amount: '1000', asset: 'XLM' },
+  refund_approved: { refund_id: 'ref_1', payment_id: 'pay_1', amount: '500' },
+  refund_rejected: { refund_id: 'ref_2', payment_id: 'pay_1', reason: 'insufficient_funds' },
+  subscription_created: { subscription_id: 'sub_1', subscriber: 'GABC', plan_id: 'plan_1' },
+  subscription_renewed: { subscription_id: 'sub_1', cycle: 2, amount: '1000' },
+  subscription_cancelled: { subscription_id: 'sub_1', cancelled_at: 1700000000 },
+  subscription_paused: { subscription_id: 'sub_1', paused_at: 1700000000 },
+  subscription_resumed: { subscription_id: 'sub_1', resumed_at: 1700000000 },
+  escrow_expired: { escrow_id: 'esc_1', expired_at: 1700000000, beneficiary: 'GABC' },
+  escrow_released: { escrow_id: 'esc_1', released_at: 1700000000, amount: '1000' },
+  global_suspension_activated: { reason: 'emergency', activated_at: 1700000000 },
+  global_suspension_lifted: { lifted_at: 1700000000 },
+};
+
+describe('deserializeEvent', () => {
+  test('covers every event in eventCatalog.ts', () => {
+    const catalogNames = EVENT_CATALOG.map((e: any) => e.name ?? e.eventName ?? e);
+    for (const name of catalogNames) {
+      expect(Object.prototype.hasOwnProperty.call(EVENT_FIXTURES, name)).toBe(true);
+    }
+  });
+
+  test.each(Object.entries(EVENT_FIXTURES))(
+    'round-trips %s fixture',
+    (eventName, payload) => {
+      const serialized = JSON.stringify({
+        id: 'evt_1',
+        type: 'contract',
+        topic: ['lumenflow', eventName],
+        value: JSON.stringify(payload),
+      });
+
+      const parsed = deserializeEvent(serialized);
+
+      expect(parsed).not.toBeInstanceOf(UnknownEvent);
+      expect((parsed as any).eventName).toBe(eventName);
+      expect((parsed as any).payload).toEqual(payload);
+    },
+  );
+
+  test('returns a typed UnknownEvent for unknown event types', () => {
+    const serialized = JSON.stringify({
+      id: 'evt_unknown',
+      type: 'contract',
+      topic: ['lumenflow', 'not_a_real_event'],
+      value: '{}',
+    });
+
+    let parsed: any;
+    expect(() => {
+      parsed = deserializeEvent(serialized);
+    }).not.toThrow();
+
+    expect(parsed).toBeInstanceOf(UnknownEvent);
+    expect(parsed.eventName).toBe('not_a_real_event');
+  });
 });
