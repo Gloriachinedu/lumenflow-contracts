@@ -318,3 +318,50 @@ for (const { name, path: pagePath } of KEYBOARD_PAGES) {
     await assertKeyActivatesButton(page, ' ');
   });
 }
+
+// ── Skip-to-main-content link (Issue #1641) ─────────────────────────────────
+
+for (const { name, path: pagePath } of AUDITED_PAGES) {
+  test(`${name} skip link is first focusable element and targets main content`, async ({
+    page,
+  }) => {
+    await page.goto(`http://127.0.0.1:${port}${pagePath}`);
+    await page.waitForLoadState('networkidle');
+
+    // Press Tab once — the skip link must be the first focusable element.
+    await page.keyboard.press('Tab');
+    const focused = await page.evaluate(() => {
+      const el = document.activeElement;
+      if (!el || el === document.body) return null;
+      return {
+        tag: el.tagName.toLowerCase(),
+        href: el.getAttribute('href'),
+        text: (el.textContent || '').trim(),
+        isSkipLink: el.classList.contains('skip-link'),
+      };
+    });
+
+    expect(focused, 'Expected a focusable element after first Tab').not.toBeNull();
+    expect(focused.tag).toBe('a');
+    expect(focused.href).toBe('#main-content');
+    expect(focused.isSkipLink).toBe(true);
+    expect(focused.text.toLowerCase()).toContain('skip');
+
+    // Activate the link and verify focus moves to the #main-content landmark.
+    await page.keyboard.press('Enter');
+    const target = await page.evaluate(() => {
+      const main = document.getElementById('main-content');
+      if (!main) return null;
+      const active = document.activeElement;
+      return {
+        exists: true,
+        isMain: main.tagName.toLowerCase() === 'main',
+        focused: active === main || main.contains(active),
+      };
+    });
+
+    expect(target, 'Expected a #main-content landmark element').not.toBeNull();
+    expect(target.isMain).toBe(true);
+    expect(target.focused).toBe(true);
+  });
+}

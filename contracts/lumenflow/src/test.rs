@@ -10993,3 +10993,118 @@ fn test_differential_v03_to_v04_empty_state_upgrade() {
     assert_eq!(before.payments.len(), 0);
     assert_eq!(before.refunds.len(), 0);
 }
+
+// ── Idempotent create_escrow tests (issue #1704) ──────────────────────────────
+
+/// Re-submitting `create_escrow` with identical parameters returns the existing
+/// record and does not create a duplicate or move funds a second time.
+#[test]
+fn test_create_escrow_duplicate_submission_returns_existing() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    mint(&env, &token, &_admin, &payer, 10_000);
+
+    let escrow_id = str(&env, "ESC_IDEMP_001");
+    let unlock_at = env.ledger().timestamp() + 1_000;
+
+    let first = client.create_escrow(
+        &payer,
+        &escrow_id,
+        &merchant,
+        &token,
+        &500,
+        &unlock_at,
+    );
+    let balance_after_first = TokenClient::new(&env, &token).balance(&payer);
+
+    // Re-submit with identical parameters.
+    let second = client.create_escrow(
+        &payer,
+        &escrow_id,
+        &merchant,
+        &token,
+        &500,
+        &unlock_at,
+    );
+
+    assert_eq!(first, second, "duplicate submission must return existing record");
+    assert_eq!(second.escrow_id, escrow_id);
+    assert_eq!(second.amount, 500);
+    assert_eq!(second.merchant, merchant);
+    assert_eq!(second.token, token);
+    assert_eq!(second.unlock_at, unlock_at);
+
+    // Funds must not have been moved a second time.
+    let balance_after_second = TokenClient::new(&env, &token).balance(&payer);
+    assert_eq!(balance_after_first, balance_after_second);
+}
+
+/// Re-submitting `create_escrow` with the same `escrow_id` but differing
+/// parameters returns `ConflictingEscrowId` and leaves the original unchanged.
+#[test]
+fn test_create_escrow_conflicting_parameters_fails() {
+    let (env, client, _admin, merchant, payer, token) = setup_payment_env();
+    mint(&env, &token, &_admin, &payer, 10_000);
+
+    let escrow_id = str(&env, "ESC_CONFLICT_001");
+    let unlock_at = env.ledger().timestamp() + 1_000;
+
+    let original = client.create_escrow(
+        &payer,
+        &escrow_id,
+        &merchant,
+        &token,
+        &500,
+        &unlock_at,
+    );
+
+    // Differing amount.
+    let result = client.try_create_escrow(
+        &payer,
+        &escrow_id,
+        &merchant,
+        &token,
+        &999,
+        &unlock_at,
+    );
+    assert_eq!(result, Err(Ok(PaymentError::ConflictingEscrowId)));
+
+    // Differing merchant.
+    let other_merchant = Address::generate(&env);
+    let result = client.try_create_escrow(
+        &payer,
+        &escrow_id,
+        &other_merchant,
+        &token,
+        &500,
+        &unlock_at,
+    );
+    assert_eq!(result, Err(Ok(PaymentError::ConflictingEscrowId)));
+
+    // Differing token.
+    let other_token_admin = Address::generate(&env);
+    let other_token = create_token(&env, &other_token_admin);
+    let result = client.try_create_escrow(
+        &payer,
+        &escrow_id,
+        &merchant,
+        &other_token,
+        &500,
+        &unlock_at,
+    );
+    assert_eq!(result, Err(Ok(PaymentError::ConflictingEscrowId)));
+
+    // Differing unlock_at.
+    let result = client.try_create_escrow(
+        &payer,
+        &escrow_id,
+        &merchant,
+        &token,
+        &500,
+        &(unlock_at + 1),
+    );
+    assert_eq!(result, Err(Ok(PaymentError::ConflictingEscrowId)));
+
+    // Original record must be unchanged.
+    let stored = client.get_escrow(&escrow_id);
+    assert_eq!(stored, original);
+}

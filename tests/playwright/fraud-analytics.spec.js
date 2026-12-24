@@ -132,3 +132,30 @@ test('merchant category distribution pie chart renders in the overview panel wit
     expect(label.trim()).not.toMatch(/^[a-z0-9]+(_[a-z0-9]+)+$/);
   }
 });
+
+test('flagged accounts panel lists flagged accounts with human-readable reason labels', async ({ page }) => {
+  await page.goto(FRAUD_URL);
+
+  const flaggedPanel = page.locator('#flaggedAccountsPanel');
+  await expect(flaggedPanel).toBeVisible();
+
+  const flaggedRows = flaggedPanel.locator('#flaggedAccountsTableBody tr');
+  await expect(flaggedRows.first()).toBeVisible();
+  expect(await flaggedRows.count()).toBeGreaterThan(0);
+
+  // Accounts flagged for each abuse detection rule should be present.
+  const panelText = await flaggedPanel.textContent();
+  expect(panelText).toMatch(/payment velocity/i);
+  expect(panelText).toMatch(/high refund rate/i);
+  expect(panelText).toMatch(/rapid round trip/i);
+
+  // Reason labels rendered in the panel should be human-readable, not raw reason codes.
+  const reasonCells = flaggedPanel.locator('[data-flag-reason-label]');
+  const reasonCount = await reasonCells.count();
+  expect(reasonCount).toBeGreaterThan(0);
+  for (let i = 0; i < reasonCount; i++) {
+    const text = (await reasonCells.nth(i).textContent()).trim();
+    expect(text.length).toBeGreaterThan(0);
+    expect(text).not.toMatch(/^[a-z0-9]+(_[a-z0-9]+)+$/);
+  }
+});

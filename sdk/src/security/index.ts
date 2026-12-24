@@ -19,3 +19,24 @@ export {
   setCsrfCookie,
   csrfCookieOptions,
 } from "./csrfProtection";
+
+// Payment-abuse detection public surface (issue #1645). The wildcard export
+// above already re-exports these, but they are listed explicitly so the
+// public API is documented and stable for consumers (webhook relay, admin
+// dashboard) that import from `@lumenflow/sdk/security`.
+export {
+  PaymentAbuseDetector,
+  PAYMENT_ABUSE_RULES,
+  PAYMENT_VELOCITY_WINDOW_MS,
+  PAYMENT_VELOCITY_MAX_PAYMENTS,
+  MERCHANT_REFUND_RATE_WINDOW_MS,
+  MERCHANT_REFUND_RATE_THRESHOLD,
+  ROUND_TRIP_WINDOW_MS,
+} from "./abuseDetection";
+export type {
+  SuspiciousActivityEvent,
+  SuspiciousActivityReasonCode,
+  PaymentAbuseDetectorOptions,
+  PaymentRecord,
+  RefundRecord,
+} from "./abuseDetection";
