@@ -42,12 +42,44 @@ admin-only entry points:
 - `add_allowed_issuer(admin, issuer)` / `remove_allowed_issuer(admin, issuer)`
   — maintain the optional approved-issuer list that `add_allowed_token`
   checks against.
+- `get_allowed_tokens(page, limit)` — read-only, **no auth required**.
+  Returns a paginated list of the `Address` values currently on the
+  allowlist. `page` is a 0-based page index and `limit` is the maximum
+  number of addresses to return per page; out-of-range pages return an
+  empty list. Use it to inspect the allowlist without reading raw storage
+  (for example, to verify a whitelisting call landed, or to render the
+  supported-asset list in a dashboard).
 
 Every payment, batch payment, payment-request, and refund code path checks
 `is_token_allowed` and rejects unlisted tokens with
 [`PaymentError::TokenNotAllowed`]. There is no separate "config file"
 whitelist for these flows — the allowlist is contract storage, set only
 through the calls above.
+
+### Inspecting the allowlist
+
+`get_allowed_tokens(page, limit)` needs no admin key or signature, so it can
+be called from any read-only context:
+
+```bash
+stellar contract invoke \
+  --id $CONTRACT_ID \
+  --network-passphrase "$NETWORK_PASSPHRASE" \
+  --rpc-url $RPC_URL \
+  -- get_allowed_tokens \
+  --page 0 \
+  --limit 20
+```
+
+The same call is exposed through the SDK helper:
+
+```ts
+// Page 0, up to 20 allowed token addresses
+const tokens = await client.getAllowedTokens(0, 20);
+```
+
+To walk the full allowlist, increment `page` until a page returns fewer than
+`limit` entries (or an empty list).
 
 > **Known issue — do not rely on the CLI signature shown by `--help` alone.**
 > `contracts/lumenflow/src/lib.rs` currently contains **two** definitions of
@@ -164,6 +196,21 @@ full payment-and-refund cycle in USDC (see Step 2) before promoting.
    Omit `--issuer` (pass `null`) if no issuers are registered on this
    contract instance yet.
 
+5. Confirm the token now appears in the allowlist (no admin key needed):
+
+   ```bash
+   stellar contract invoke \
+     --id $CONTRACT_ID \
+     --network-passphrase "$NETWORK_PASSPHRASE" \
+     --rpc-url $RPC_URL \
+     -- get_allowed_tokens \
+     --page 0 \
+     --limit 20
+   ```
+
+   If the list is longer than `limit`, increment `--page` until the token
+   shows up or a page comes back empty.
+
 ## Step 2 — Smoke test the new token
 
 Run the standard smoke test, but override `TOKEN_ADDRESS` with the new
@@ -253,5 +300,6 @@ Do not promote to mainnet until each item below is explicitly checked off:
 | `InvalidIssuer` on `add_allowed_token` | An issuer allowlist exists (via `add_allowed_issuer`) and the supplied `issuer` isn't on it, or was omitted |
 | `TokenNotAllowed` on a payment after whitelisting | Whitelisted on the wrong network/contract instance, or the token address is the testnet SAC while paying against mainnet (or vice versa) |
 | `Unauthorized` on `add_allowed_token` / `add_allowed_issuer` | Caller is not the configured admin address; see [admin-key-rotation.md](admin-key-rotation.md) |
+| `get_allowed_tokens` returns an empty list | `page` is out of range (pages are 0-based), or the token was whitelisted on a different contract instance/network |
 | CLI rejects the argument list for `add_allowed_token` | The build resolved the older 2-argument definition — see "Known issue" above; confirm the actual deployed ABI |
 | Refund to a clawback-frozen USDC address fails | Issuer clawback froze the destination; refund cannot complete — reconcile out-of-band (see "Clawback-aware refund behavior") |

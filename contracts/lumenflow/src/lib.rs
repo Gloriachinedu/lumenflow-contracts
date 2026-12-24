@@ -494,6 +494,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the platform fee in basis points and the fee recipient address (admin only).
     /// Fee is deducted from each payment processed via `process_payment_with_signature`.
     pub fn set_platform_fee(
@@ -625,6 +634,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the default expiry duration (seconds) for new multisig payments. Admin only.
     pub fn set_multisig_expiry_duration(
         env: Env,
@@ -638,6 +656,15 @@ impl PaymentProcessingContract {
         storage::set_multisig_expiry_duration(&env, duration);
         Self::append_audit(&env, AdminActionType::SetMultisigExpiryDuration, &admin, String::from_str(&env, ""));
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set the maximum number of signers allowed per multisig payment (issue #1269).
@@ -665,6 +692,15 @@ impl PaymentProcessingContract {
         Self::append_audit(&env, AdminActionType::SetMaxSigners, &admin, String::from_str(&env, ""));
         env.events().publish(("lumenflow", "max_signers_updated"), max_signers);
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set (or clear) the optional maximum payment amount for a merchant (Issue #1592).
@@ -715,6 +751,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the refund window in seconds (default 30 days). Admin only.
     pub fn set_refund_window(
         env: Env,
@@ -730,6 +775,15 @@ impl PaymentProcessingContract {
         env.events()
             .publish(("lumenflow", "refund_window_set"), window_secs);
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set a merchant-specific refund window in seconds (issue #1517). Merchant only.
@@ -768,6 +822,15 @@ impl PaymentProcessingContract {
             (merchant, window_secs),
         );
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Pause the contract. All state-mutating functions will return ContractPaused. Admin only.
@@ -907,6 +970,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the minimum refund amount (default 100 stroops). Admin only.
     pub fn set_min_refund_amount(
         env: Env,
@@ -918,6 +990,15 @@ impl PaymentProcessingContract {
         storage::set_min_refund_amount(&env, amount);
         Self::append_audit(&env, AdminActionType::SetMinRefundAmount, &admin, String::from_str(&env, ""));
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set the signature expiry window in seconds (default 300 s = 5 minutes). Admin only.
@@ -991,6 +1072,15 @@ impl PaymentProcessingContract {
         env.events()
             .publish(("lumenflow", "auth_lockout_reset"), address);
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set the per-merchant payment rate limit (max payments per 300-ledger window). Admin only.
@@ -1086,6 +1176,13 @@ impl PaymentProcessingContract {
                 storage::set_merchant_rate_limit_approaching_notified(env, merchant, false);
             }
         }
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set the maximum number of merchants that may be registered (issue #1510).
@@ -1261,6 +1358,22 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    ///
+    /// # Arguments
+    /// * `page` - Zero-based page index.
+    /// * `limit` - Maximum number of token addresses to return per page.
+    ///
+    /// # Returns
+    /// A `Vec<Address>` of allowlisted token addresses for the requested page.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Register an issuer address as an approved token issuer (admin only).
     ///
     /// Once at least one issuer is registered, `add_allowed_token` validates
@@ -1292,6 +1405,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the maximum number of payments a merchant may receive within one
     /// rate-limit window.  Admin only.  Default: 100.
     pub fn set_payment_rate_limit(
@@ -1309,6 +1431,15 @@ impl PaymentProcessingContract {
         storage::clear_merchant_limit_approaching_flags(&env);
         Self::append_audit(&env, AdminActionType::SetPaymentRateLimit, &admin, String::from_str(&env, ""));
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set the duration of the rate-limit window in seconds.  Admin only.
@@ -1349,6 +1480,24 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the platform fee in basis points (e.g. 100 = 1%). Admin only.
     /// Emits a `lumenflow/config_updated` event with the old and new values.
     pub fn set_platform_fee(
@@ -1372,6 +1521,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the refund window in seconds. Admin only.
     /// Emits a `lumenflow/config_updated` event with the old and new values.
     pub fn set_refund_window(
@@ -1393,6 +1551,15 @@ impl PaymentProcessingContract {
             ),
         );
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set the minimum allowed refund amount. Admin only.
@@ -1419,6 +1586,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the per-merchant minimum escrow lock period in seconds (issue #1624). Admin only.
     ///
     /// Overrides [`MIN_LOCK_SECS`] for escrows created by `merchant`. A value of
@@ -1441,6 +1617,15 @@ impl PaymentProcessingContract {
         Ok(())
     }
 
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
+    }
+
     /// Set the escrow expiry warning lead time in seconds (issue #1623). Admin only.
     ///
     /// Escrow queries emit an `escrow_expiry_warning` event once an escrow is
@@ -1458,6 +1643,15 @@ impl PaymentProcessingContract {
         env.events()
             .publish(("lumenflow", "escrow_warning_lead_time_set"), secs);
         Ok(())
+    }
+
+    /// Return a paginated list of allowlisted token addresses (issue #1671).
+    ///
+    /// Read-only and requires no authentication. `page` is zero-based and
+    /// `limit` is clamped to a sane maximum. When `page` is past the end of
+    /// the allowlist an empty vector is returned.
+    pub fn get_allowed_tokens(env: Env, page: u32, limit: u32) -> Vec<Address> {
+        storage::get_allowed_tokens_page(&env, page, limit)
     }
 
     /// Set the multisig payment expiry duration in seconds. Admin only.

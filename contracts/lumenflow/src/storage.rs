@@ -201,6 +201,9 @@ pub enum DataKey {
     LPT,
     /// Replaced verbose `AllowedToken` — short code `AT`.
     AT(Address),
+    /// Ordered index of allowed token addresses (short code `ATL`) used by
+    /// `get_allowed_tokens` pagination.
+    ATL,
     /// Replaced verbose `MultisigExpiryDuration` — short code `MED`.
     MED,
     /// Replaced verbose `MinRefundAmount` — short code `MRA`.
@@ -1518,6 +1521,10 @@ pub fn decrement_merchant_active_requests(env: &Env, merchant: &Address) {
 
 // ── Allowed Tokens ────────────────────────────────────────────────────────────
 
+/// Maximum number of allowed-token addresses returned by a single
+/// `get_allowed_tokens` page. Larger `limit` values are clamped to this cap.
+pub const MAX_ALLOWED_TOKENS_PAGE_LIMIT: u32 = 100;
+
 pub fn is_token_allowed(env: &Env, token: &Address) -> bool {
     env.storage().instance().has(&DataKey::AT(token.clone()))
 }
@@ -1530,6 +1537,63 @@ pub fn set_token_allowed(env: &Env, token: &Address, allowed: bool) {
     } else {
         env.storage().instance().remove(&DataKey::AT(token.clone()));
     }
+}
+
+/// Return the full list of allowed token addresses in insertion order.
+///
+/// The allowlist is maintained as a `Vec<Address>` under `DataKey::ATL` so it
+/// can be paginated without scanning raw storage.  Entries written by older
+/// deployments via `set_token_allowed` (which only set the per-token `AT` key)
+/// are not represented here; `set_token_allowed` keeps both in sync.
+pub fn get_allowed_token_list(env: &Env) -> Vec<Address> {
+    env.storage()
+        .instance()
+        .get(&DataKey::ATL)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+/// Persist the allowlist index.  Callers are responsible for authorization.
+pub fn set_allowed_token_list(env: &Env, list: &Vec<Address>) {
+    env.storage().instance().set(&DataKey::ATL, list);
+}
+
+/// Return a page of allowed token addresses.
+///
+/// `page` is zero-based and `limit` is the maximum number of addresses to
+/// return; `limit` is clamped to [`MAX_ALLOWED_TOKENS_PAGE_LIMIT`].  A `limit`
+/// of 0, or a `page` beyond the end of the list, yields an empty vector.
+///
+/// No authorization is required — the allowlist is public information.
+pub fn get_allowed_tokens(env: &Env, page: u32, limit: u32) -> Vec<Address> {
+    let mut result = Vec::new(env);
+    let effective_limit = if limit > MAX_ALLOWED_TOKENS_PAGE_LIMIT {
+        MAX_ALLOWED_TOKENS_PAGE_LIMIT
+    } else {
+        limit
+    };
+    if effective_limit == 0 {
+        return result;
+    }
+
+    let list = get_allowed_token_list(env);
+    let total = list.len();
+    let start = match page.checked_mul(effective_limit) {
+        Some(v) => v,
+        None => return result,
+    };
+    if start >= total {
+        return result;
+    }
+
+    let end = start.saturating_add(effective_limit).min(total);
+    let mut i = start;
+    while i < end {
+        if let Some(token) = list.get(i) {
+            result.push_back(token);
+        }
+        i += 1;
+    }
+    result
 }
 
 // ── Multisig Expiry ───────────────────────────────────────────────────────────
