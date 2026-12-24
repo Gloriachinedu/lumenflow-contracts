@@ -109,7 +109,7 @@ jobs:
           echo "All preview pages verified publicly accessible at $PREVIEW_URL"
 
       - name: Post preview URL as PR comment
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           github-token: ${{ secrets.PREVIEW_BOT_TOKEN || secrets.GITHUB_TOKEN }}
 =======
@@ -209,7 +209,7 @@ jobs:
           fi
 
       - name: Update PR comment to reflect cleanup
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           github-token: ${{ secrets.PREVIEW_BOT_TOKEN || secrets.GITHUB_TOKEN }}
           script: |

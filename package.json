@@ -30,7 +30,7 @@
     "@axe-core/playwright": "^4.10.2",
     "@commitlint/cli": "^19.6.1",
     "@commitlint/config-conventional": "^19.6.0",
-    "@html-eslint/eslint-plugin": "^0.67.0",
+    "@html-eslint/eslint-plugin": "^0.70.0",
     "@playwright/test": "^1.63.0",
     "@semantic-release/changelog": "^6.0.3",
     "@semantic-release/commit-analyzer": "^13.0.1",
@@ -38,7 +38,7 @@
     "@semantic-release/github": "^11.0.1",
     "@semantic-release/release-notes-generator": "^14.0.3",
     "eslint": "^10.17.0",
-    "globals": "^17.13.0",
+    "globals": "^17.15.0",
     "htmlhint": "^1.9.2",
     "semantic-release": "^25.0.9"
   }

@@ -28,6 +28,12 @@ export type RefundStatus = 'Pending' | 'Processing' | 'Completed' | 'Failed' | '
 export interface RefundRecord {
   refundId: string;
   status: RefundStatus;
+  /**
+   * Timestamp (seconds since epoch) when the linked payment was created.
+   * Optional for backwards compatibility with records created before this
+   * field was added; may be `null` when unavailable.
+   */
+  paymentCreatedAt?: bigint | null;
   [key: string]: unknown;
 }
 
@@ -160,6 +166,12 @@ export interface RefundConfirmationPrompt {
   /** Merchant-supplied reason for the refund. */
   reason: string;
   /**
+   * Timestamp (seconds since epoch) when the linked payment was created, if
+   * known.  Surfaced for auditing so the user can compare against the refund
+   * timestamp.
+   */
+  paymentCreatedAt?: bigint | null;
+  /**
    * Localised warning message explaining that the action cannot be undone.
    * Suitable for rendering directly in the UI.
    */
@@ -211,6 +223,7 @@ export function buildRefundConfirmationPrompt(params: {
   amountStroops: bigint;
   orderId: string;
   reason: string;
+  paymentCreatedAt?: bigint | null;
 }): RefundConfirmationPrompt {
   return {
     refundId: params.refundId,
@@ -219,6 +232,9 @@ export function buildRefundConfirmationPrompt(params: {
     amountDisplay: formatStroops(params.amountStroops),
     orderId: params.orderId,
     reason: params.reason,
+    ...(params.paymentCreatedAt !== undefined
+      ? { paymentCreatedAt: params.paymentCreatedAt }
+      : {}),
     warningMessage: ACTION_WARNINGS[params.action],
   };
 }

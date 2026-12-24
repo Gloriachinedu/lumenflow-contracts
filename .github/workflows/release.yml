@@ -65,7 +65,7 @@ jobs:
           persist-credentials: false
 
       - name: Scan ${{ matrix.image }} with Trivy
-        uses: aquasecurity/trivy-action@0.24.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ matrix.image }}
           format: sarif
@@ -271,7 +271,7 @@ jobs:
           "$BIN" --help
 
       - name: Upload CLI artifact
-        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v4
         with:
           name: cli-${{ matrix.target }}
           path: |
