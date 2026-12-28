@@ -32,7 +32,7 @@
     "@commitlint/config-conventional": "^19.6.0",
     "@html-eslint/eslint-plugin": "^0.70.0",
     "@playwright/test": "^1.63.0",
-    "@semantic-release/changelog": "^6.0.3",
+    "@semantic-release/changelog": "^8.0.0",
     "@semantic-release/commit-analyzer": "^13.0.1",
     "@semantic-release/git": "^10.0.1",
     "@semantic-release/github": "^11.0.1",
